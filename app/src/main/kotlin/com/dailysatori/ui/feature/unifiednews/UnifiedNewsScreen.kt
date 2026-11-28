@@ -24,7 +24,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Lightbulb
+import com.dailysatori.ui.component.appbar.PageAction
 import com.dailysatori.ui.theme.MoreActionsIcon
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
@@ -295,11 +298,14 @@ private fun UnifiedNewsSummaryPage(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
+            val activeSelection = pages.getOrNull(pagerState.currentPage) ?: state.sourceSelection
             UnifiedNewsTopBar(
                 state = state,
                 viewModel = viewModel,
+                activeSelection = activeSelection,
                 tabs = headerTabs,
                 selectedTabIndex = pagerState.currentPage,
+                onOpportunities = onOpportunities,
             )
         },
     ) { innerPadding ->
@@ -383,8 +389,10 @@ private fun performanceScreen(selection: UnifiedNewsSourceSelection): Performanc
 private fun UnifiedNewsTopBar(
     state: UnifiedNewsState,
     viewModel: UnifiedNewsViewModel,
+    activeSelection: UnifiedNewsSourceSelection,
     tabs: List<HomeCompactTab>,
     selectedTabIndex: Int,
+    onOpportunities: () -> Unit,
 ) {
     if (state.isSearchVisible) {
         UnifiedNewsSearchTopBar(
@@ -393,13 +401,55 @@ private fun UnifiedNewsTopBar(
             onClose = viewModel::closeSearch,
         )
     } else {
+        val extraActions = unifiedNewsTabMenuActions(
+            activeSelection = activeSelection,
+            state = state,
+            onOpportunities = onOpportunities,
+            onSelectHotNewsPlatform = viewModel::selectHotNewsPlatform,
+        )
         NewsFocusHeader(
             tabs = tabs,
             selectedTabIndex = selectedTabIndex,
             onSearch = viewModel::toggleSearch,
             onRefresh = viewModel::refreshSelectedSource,
+            extraActions = extraActions,
         )
     }
+}
+
+@Composable
+internal fun unifiedNewsTabMenuActions(
+    activeSelection: UnifiedNewsSourceSelection,
+    state: UnifiedNewsState,
+    onOpportunities: () -> Unit,
+    onSelectHotNewsPlatform: (com.dailysatori.service.hotnews.HotNewsPlatform?) -> Unit,
+): List<PageAction> = when (activeSelection) {
+    UnifiedNewsSourceSelection.Opportunities -> listOf(
+        PageAction(
+            label = stringResource(R.string.my_space_recommendations_title),
+            icon = Icons.Outlined.Lightbulb,
+            onClick = onOpportunities,
+        ),
+    )
+    UnifiedNewsSourceSelection.Hotlists -> if (state.hotNewsBoards.isEmpty()) emptyList() else buildList {
+        add(
+            PageAction(
+                label = stringResource(R.string.news_hotnews_all_platforms),
+                icon = Icons.Default.Check.takeIf { state.selectedHotNewsPlatform == null },
+                onClick = { onSelectHotNewsPlatform(null) },
+            ),
+        )
+        state.hotNewsBoards.forEach { board ->
+            add(
+                PageAction(
+                    label = board.platform.displayName,
+                    icon = Icons.Default.Check.takeIf { state.selectedHotNewsPlatform == board.platform },
+                    onClick = { onSelectHotNewsPlatform(board.platform) },
+                ),
+            )
+        }
+    }
+    else -> emptyList()
 }
 
 @Composable

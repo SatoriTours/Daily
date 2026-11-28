@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.dailysatori.R
 import com.dailysatori.shared.db.Unified_news_source
 import com.dailysatori.shared.db.Unified_news_summary
@@ -347,12 +348,14 @@ internal fun HeadlineStoryBlock(
                         )
                     }
                 }
-                story.paragraphs.forEach { paragraph ->
+                story.paragraphs.firstOrNull()?.let { preview ->
                     Text(
-                        text = paragraph,
+                        text = preview,
                         modifier = Modifier.fillMaxWidth().padding(end = Spacing.xs + Spacing.xxs),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = StorySummaryInkAlpha),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

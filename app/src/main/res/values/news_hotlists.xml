@@ -24,9 +24,14 @@
     <string name="news_hotnews_feed_more">查看全部订阅 · %1$d 条</string>
     <string name="news_hotnews_less">收起榜单</string>
     <string name="news_hotnews_retry">重试</string>
+    <string name="news_hotnews_retry_translation">重试翻译</string>
+    <string name="news_hotnews_configure_short">配置</string>
     <string name="news_hotnews_collected">已收录精选</string>
     <string name="news_hotnews_rank">%1$s · 第 %2$d 名</string>
-    <string name="news_hotnews_growth">今日新增 %1$s 个星标</string>
+    <string name="news_hotnews_growth">今日新增 %1$s 星标</string>
+    <string name="news_hotnews_all_platforms">全部平台</string>
+    <string name="news_hotnews_feed_order">订阅顺序</string>
+    <string name="news_hotnews_x_sample">互动样本</string>
     <string name="news_hotnews_points">%1$s 分</string>
     <string name="news_hotnews_comments">%1$d 条讨论</string>
     <string name="news_hotnews_original">打开原文</string>
@@ -50,6 +55,8 @@
     <string name="news_hotnews_original_source">原文</string>
     <string name="news_hotnews_status_processing">正文翻译中</string>
     <string name="news_hotnews_status_incomplete">未译完</string>
+    <string name="news_hotnews_status_original">原文</string>
+    <string name="news_hotnews_status_translating">翻译中</string>
     <string name="news_hotnews_original_title_prefix">原标题：%1$s</string>
     <string name="news_hotnews_ai_disclaimer">以上为 AI 整理，分析不等于来源事实。完整信息请以原文为准。</string>
     <string name="news_hotnews_back">返回热榜</string>

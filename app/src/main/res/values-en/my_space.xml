@@ -62,6 +62,13 @@
     <string name="my_space_caveat">What to validate</string>
     <string name="my_space_evidence">View source evidence</string>
     <string name="my_space_original">Open source</string>
+    <string name="my_space_idea_detail">Idea details</string>
+    <string name="my_space_read_original">Read original</string>
+    <string name="my_space_expand_evidence">Expand news evidence</string>
+    <string name="my_space_collapse_evidence">Collapse news evidence</string>
+    <string name="my_space_evidence_empty">No saved news facts or excerpts</string>
+    <string name="my_space_source_link_missing">Source link unavailable</string>
+    <string name="my_space_caveat_inline">Note: %1$s</string>
     <string name="my_space_view_opportunity">View opportunity</string>
     <string name="my_space_save">Save</string>
     <string name="my_space_unsave">Unsave</string>

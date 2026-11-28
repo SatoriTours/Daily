@@ -62,6 +62,13 @@
     <string name="my_space_caveat">还需验证什么</string>
     <string name="my_space_evidence">查看原文依据</string>
     <string name="my_space_original">打开原文</string>
+    <string name="my_space_idea_detail">点子详情</string>
+    <string name="my_space_read_original">阅读原文</string>
+    <string name="my_space_expand_evidence">展开新闻依据</string>
+    <string name="my_space_collapse_evidence">收起新闻依据</string>
+    <string name="my_space_evidence_empty">暂无已保存的新闻事实或原文摘录</string>
+    <string name="my_space_source_link_missing">暂缺原文链接</string>
+    <string name="my_space_caveat_inline">注意：%1$s</string>
     <string name="my_space_view_opportunity">查看机会</string>
     <string name="my_space_save">收藏</string>
     <string name="my_space_unsave">取消收藏</string>

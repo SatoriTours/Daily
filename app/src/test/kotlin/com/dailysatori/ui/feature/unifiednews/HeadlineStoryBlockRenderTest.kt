@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
 import com.dailysatori.shared.db.Unified_news_source
 import com.dailysatori.shared.db.Unified_news_summary
 import com.dailysatori.ui.theme.DailySatoriTheme
@@ -36,11 +37,12 @@ class HeadlineStoryBlockRenderTest {
     @Test
     fun singleSourceStoryTapsWholeRowWithoutStandaloneSourceFooter() {
         val source = source(11, "H1", "VoiceStudio")
+        val preview = "国常会将资本市场定位升至事关经济发展大局，并要求提供充足流动性保障。".repeat(5)
         val story = DailyHeadlineStory(
             title = "单来源事件",
-            description = "第一段完整正文。",
+            description = preview,
             source = source,
-            paragraphs = listOf("第一段完整正文。", "第二段补充细节，不应被行数或字数静默截断。"),
+            paragraphs = listOf(preview, "第二段补充细节留在阅读页。"),
             sources = listOf(source),
             citations = listOf("H1"),
         )
@@ -48,12 +50,18 @@ class HeadlineStoryBlockRenderTest {
         setThemedContent { HeadlineStoryBlock(story, onSourceClick = { clicked = it }, index = 1) }
 
         compose.onNodeWithText("单来源事件").assertExists()
-        compose.onNodeWithText("第一段完整正文。").assertExists()
-        compose.onNodeWithText("第二段补充细节", substring = true).assertExists()
+        val previewNode = compose.onNodeWithText(preview, useUnmergedTree = true).fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.runOnIdle {
+            previewNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        }
+        assertEquals(3, layouts.single().lineCount)
+        assertTrue(layouts.single().isLineEllipsized(2))
+        compose.onNodeWithText("第二段补充细节留在阅读页。").assertDoesNotExist()
         compose.onNodeWithText("example.com", substring = true).assertDoesNotExist()
         compose.onNodeWithText("查看来源", substring = true).assertDoesNotExist()
 
-        val rowNode = compose.onNodeWithText("第二段补充细节", substring = true)
+        val rowNode = compose.onNodeWithText(preview)
         assertEquals("查看来源", rowNode.fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick)?.label)
         rowNode.performClick()
         assertEquals(source, clicked)

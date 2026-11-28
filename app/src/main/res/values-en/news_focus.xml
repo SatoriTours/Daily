@@ -49,4 +49,5 @@
     <string name="news_focus_empty_hint">Refresh the news to see summaries and reports here.</string>
     <string name="news_focus_news_list">Top stories</string>
     <string name="news_focus_no_summary">No summary available. Open the article to read more.</string>
+    <string name="news_focus_no_opportunity_matches">No matching ideas</string>
 </resources>

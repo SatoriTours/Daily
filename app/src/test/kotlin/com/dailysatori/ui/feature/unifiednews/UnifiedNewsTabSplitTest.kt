@@ -53,12 +53,11 @@ class UnifiedNewsTabSplitTest {
     }
 
     @Test
-    fun headlineReadingSurfaceShowsOverviewAndAllParagraphsWithoutLineClamp() {
+    fun headlineReadingSurfaceKeepsFullOverviewAndBriefingEntry() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsHeadlinesContent.kt").readText()
 
         assertTrue(source.contains("dailyHeadlineDigest("))
         assertTrue(source.contains("headlineOverviewLayout("))
-        assertTrue(source.contains("story.paragraphs.forEach"))
         assertTrue(source.contains("digest.remaining"))
         assertTrue(source.contains("R.string.news_focus_read_briefing"))
         assertTrue(source.contains("R.string.news_focus_view_source"))
@@ -72,67 +71,37 @@ class UnifiedNewsTabSplitTest {
     }
 
     @Test
-    fun opportunityReadingSurfaceUsesInferenceAndEvidenceButDropsValidationSteps() {
+    fun opportunityDirectoryUsesQuietIndexAndConciseSummaryWithoutReportClutter() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsOpportunitiesContent.kt").readText()
 
-        assertTrue(source.contains("R.string.news_focus_opportunity_point"))
-        assertTrue(source.contains("R.string.news_focus_why_watch"))
-        assertTrue(source.contains("R.string.news_focus_news_basis"))
-        assertTrue(source.contains("item.relevance"))
-        assertTrue(source.contains("item.fact"))
-        assertTrue(source.contains("opportunityEvidenceText(item)"), "新闻事实单独作为依据展示")
-        assertTrue(source.contains("R.string.my_space_fact"))
-        assertFalse(source.contains("item.action"), "先验证/最小版本不入阅读面")
-        assertFalse(source.contains("item.caveat"), "验证提示不混入为什么值得关注")
-        assertFalse(source.contains("先验证"))
-        assertFalse(source.contains("成功指标"))
-        assertFalse(source.contains("如何切入"))
+        assertTrue(source.contains("opportunityIndexTitle(item)"))
+        assertTrue(source.contains("opportunityIndexSummary(item)"))
+        assertFalse(source.contains("R.string.news_focus_opportunities_intro"), "不再渲染独立 intro 页头")
+        assertFalse(source.contains("R.string.news_focus_opportunity_point"), "不再渲染机会色块标题")
+        assertFalse(source.contains("R.string.news_focus_why_watch"), "不再渲染推荐理由区块")
+        assertFalse(source.contains("R.string.news_focus_news_basis"), "列表页不再渲染逐条新闻依据链接")
+        assertFalse(source.contains("HorizontalDivider"), "点子目录不再添加逐条分割线")
     }
 
     @Test
-    fun opportunityFieldsFallBackToPreviewForOlderGeneratedItems() {
-        val item = newsOpportunityWith(relevance = "", fact = "", preview = OpportunityPreviewFixture("标题", "原因", "机会"))
-        assertEquals("机会", opportunityText(item))
-        assertEquals("原因", opportunityWhyText(item))
-    }
-
-    @Test
-    fun newOpportunityUsesInferenceForWhyAndFactOnlyForEvidence() {
-        val item = newsOpportunityWith(
-            relevance = "独立开发者：需要在设备之间临时传文字。\n与关注方向相关；推断：现有步骤多，轻量中转可减少操作。",
+    fun opportunityIndexUsesPreviewTitleAndPurposeWithLegacyFallbackAndNeverArticleTitle() {
+        val withPreview = newsOpportunityWith(
+            relevance = "独立开发者：需要在设备之间临时传文字。\n推断：现有步骤多。",
             fact = "Text Dropbox 通过浏览器同步纯文本。",
             preview = OpportunityPreviewFixture("临时文本中转", "值得尝试", "无需安装的临时中转"),
         )
+        assertEquals("临时文本中转", opportunityIndexTitle(withPreview))
+        assertEquals("无需安装的临时中转", opportunityIndexSummary(withPreview))
 
-        assertEquals("独立开发者：需要在设备之间临时传文字。\n\n无需安装的临时中转", opportunityText(item))
-        assertEquals("与关注方向相关；推断：现有步骤多，轻量中转可减少操作。\n\n值得尝试", opportunityWhyText(item))
-        assertEquals("Text Dropbox 通过浏览器同步纯文本。", opportunityEvidenceText(item))
-        assertFalse(opportunityWhyText(item).contains(item.fact), "新闻事实不能冒充为什么值得关注")
-    }
-
-    @Test
-    fun oldInlineInferenceIsSplitOutOfTheOpportunityPoint() {
-        val item = newsOpportunityWith(
+        val legacy = newsOpportunityWith(
             relevance = "独立开发者：需要跨设备传文字；推断：现有步骤过多。",
             fact = "客观新闻事实。",
             preview = null,
         )
-
-        assertEquals("独立开发者：需要跨设备传文字", opportunityText(item))
-        assertEquals("现有步骤过多。", opportunityWhyText(item))
-    }
-
-    @Test
-    fun oldOpportunityWithoutJudgmentLeavesWhyEmptyInsteadOfReusingFact() {
-        val item = newsOpportunityWith(
-            relevance = "独立开发者：需要在设备之间临时传文字。",
-            fact = "客观新闻事实。",
-            preview = null,
-        )
-
-        assertEquals("独立开发者：需要在设备之间临时传文字。", opportunityText(item))
-        assertEquals("", opportunityWhyText(item))
-        assertEquals("客观新闻事实。", opportunityEvidenceText(item))
+        assertEquals("机会标题", opportunityIndexTitle(legacy))
+        assertEquals("独立开发者：需要跨设备传文字", opportunityIndexSummary(legacy))
+        assertFalse(opportunityIndexTitle(legacy).contains(legacy.article.title))
+        assertFalse(opportunityIndexSummary(legacy).contains(legacy.fact))
     }
 
     private fun newsOpportunityWith(

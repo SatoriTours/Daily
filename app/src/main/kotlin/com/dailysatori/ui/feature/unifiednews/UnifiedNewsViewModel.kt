@@ -88,6 +88,7 @@ data class UnifiedNewsState(
     val isSearchVisible: Boolean = false,
     val searchQuery: String = "",
     val hotNewsBoards: List<HotNewsBoard> = emptyList(),
+    val selectedHotNewsPlatform: HotNewsPlatform? = null,
     val selectedHotNews: HotNewsItem? = null,
     val selectedHotNewsArticle: Article? = null,
     val hotNewsDetailLoading: Boolean = false,
@@ -217,7 +218,14 @@ class UnifiedNewsViewModel(
         hotNewsObservation = viewModelScope.launch(Dispatchers.IO) {
             combine(hotNews.boards, hotNews.preferences) { boards, prefs ->
                 boards.filter { prefs.source(it.platform).enabled }
-            }.collect { boards -> _state.update { it.copy(hotNewsBoards = boards) } }
+            }.collect { boards ->
+                _state.update { current ->
+                    val selectedPlatform = current.selectedHotNewsPlatform?.takeIf { selected ->
+                        boards.any { it.platform == selected }
+                    }
+                    current.copy(hotNewsBoards = boards, selectedHotNewsPlatform = selectedPlatform)
+                }
+            }
         }
     }
 
@@ -265,6 +273,13 @@ class UnifiedNewsViewModel(
         observeHotNews()
         _state.update { it.copy(sourceSelection = UnifiedNewsSourceSelection.Hotlists, searchQuery = "") }
         refreshHotNews()
+    }
+
+    fun selectHotNewsPlatform(platform: HotNewsPlatform?) {
+        _state.update { current ->
+            val resolved = platform?.takeIf { target -> current.hotNewsBoards.any { it.platform == target } }
+            current.copy(selectedHotNewsPlatform = resolved)
+        }
     }
 
     fun refreshHotNews(force: Boolean = false, platform: HotNewsPlatform? = null) {
@@ -513,7 +528,7 @@ class UnifiedNewsViewModel(
 
     fun refreshSelectedSource() {
         when (_state.value.sourceSelection) {
-            UnifiedNewsSourceSelection.Hotlists -> refreshHotNews(force = true)
+            UnifiedNewsSourceSelection.Hotlists -> refreshHotNews(force = true, platform = _state.value.selectedHotNewsPlatform)
             UnifiedNewsSourceSelection.Summary -> regenerateCurrentWindow()
             UnifiedNewsSourceSelection.Opportunities -> _state.update {
                 it.copy(opportunityRefreshRequestKey = it.opportunityRefreshRequestKey + 1)

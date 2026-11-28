@@ -8,6 +8,7 @@ import com.dailysatori.ui.component.appbar.PageAction
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,14 +17,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dailysatori.R
@@ -35,6 +45,8 @@ import com.dailysatori.service.ideatopic.opportunityIdeaCaptureInput
 import com.dailysatori.ui.feature.ideatopic.IdeaTopicCaptureSheet
 import com.dailysatori.ui.component.scaffold.AppScaffold
 import com.dailysatori.ui.feature.article.openArticleUrl
+import com.dailysatori.ui.feature.unifiednews.opportunityTargetText
+import com.dailysatori.ui.feature.unifiednews.relevanceInferenceText
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 import kotlinx.coroutines.launch
@@ -287,51 +299,52 @@ fun NewsOpportunityDetailScreen(id: String, onBack: () -> Unit, onChat: () -> Un
     val isCaptured = topicId != null
     val context = LocalContext.current
     val i18n: I18nService = koinInject()
+    val pageActions = if (item != null) {
+        listOf(
+            PageAction(
+                label = i18n.t(opportunityActionLabelKey(isCaptured)),
+                icon = Icons.Outlined.Lightbulb,
+                onClick = {
+                    if (topicId != null) onTopic(topicId) else capturingOpportunity = item
+                },
+            ),
+            PageAction(
+                label = stringResource(if (item.ignored) R.string.my_space_restore else R.string.my_space_irrelevant),
+                icon = if (item.ignored) Icons.Outlined.Restore else Icons.Outlined.VisibilityOff,
+                onClick = { viewModel.setIgnored(id, !item.ignored) },
+            ),
+        )
+    } else emptyList()
     BackHandler(onBack = onBack)
-    AppScaffold(title = stringResource(R.string.my_space_useful), onBack = onBack, bottomBar = {
-        if (item != null) Surface(color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxWidth()) {
-                HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outline)
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(Spacing.m), horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {
-                    OutlinedButton(onClick = onChat, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.my_space_discuss)) }
-                    Button(onClick = { reminder = true }, modifier = Modifier.weight(1f)) { Text(stringResource(if (opportunityReminderId(id) in activeReminders || item.reminderId in activeReminders) R.string.my_space_view_reminder else R.string.my_space_convert)) }
-                }
+    AppScaffold(
+        title = stringResource(R.string.my_space_idea_detail),
+        onBack = onBack,
+        pageActions = pageActions,
+        showAssistant = false,
+        bottomBar = {
+            if (item != null) {
+                OpportunityDetailBottomBar(
+                    hasActiveReminder = opportunityReminderId(id) in activeReminders || item.reminderId in activeReminders,
+                    onChat = onChat,
+                    onConvert = { reminder = true },
+                )
             }
-        }
-    }) { modifier ->
-        if (item == null) Text(stringResource(R.string.my_space_unavailable), modifier.padding(Spacing.l))
-        else LazyColumn(modifier.fillMaxSize().performanceContent(), contentPadding = PaddingValues(Spacing.l), verticalArrangement = Arrangement.spacedBy(Spacing.l)) {
-            item { Text(item.category, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium); Text(item.title, style = MaterialTheme.typography.headlineSmall.editorial()) }
-            item { Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                TextButton(onClick = {
-                    if (topicId != null) {
-                        onTopic(topicId)
-                    } else {
-                        capturingOpportunity = item
-                    }
-                }) {
-                    Text(i18n.t(opportunityActionLabelKey(isCaptured)))
-                }
-                TextButton(onClick = { viewModel.setIgnored(id, !item.ignored) }) {
-                    Text(stringResource(if (item.ignored) R.string.my_space_restore else R.string.my_space_irrelevant))
-                }
-            } }
-            if (failure) item { Text(stringResource(R.string.my_space_error), color = MaterialTheme.colorScheme.error) }
-            item { OpportunityParagraph(stringResource(R.string.my_space_fact), item.fact) }
-            item {
-                TextButton(onClick = { evidence = !evidence }) { Text(stringResource(R.string.my_space_evidence)) }
-                if (evidence) Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                    Text(item.article.title, style = MaterialTheme.typography.titleSmall)
-                    Text(item.quote, style = MaterialTheme.typography.bodyMedium)
-                    Text(listOfNotNull(item.article.source, item.article.publishedAt).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (item.article.localArticleId != null || item.article.url?.startsWith("https://") == true || item.article.url?.startsWith("http://") == true) {
-                        TextButton(onClick = { item.article.localArticleId?.let(onArticle) ?: openArticleUrl(context, item.article.url) }) { Text(stringResource(R.string.my_space_original)) }
-                    } else Text(stringResource(R.string.my_space_source_unavailable), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            item { OpportunityParagraph(stringResource(R.string.my_space_relevance), item.relevance) }
-            item { OpportunityParagraph(stringResource(R.string.my_space_action), item.action) }
-            item { OpportunityParagraph(stringResource(R.string.my_space_caveat), item.caveat) }
+        },
+    ) { modifier ->
+        if (item == null) {
+            Text(stringResource(R.string.my_space_unavailable), modifier.padding(Spacing.l))
+        } else {
+            NewsOpportunityDetailBody(
+                item = item,
+                failure = failure,
+                evidenceExpanded = evidence,
+                onToggleEvidence = { evidence = !evidence },
+                onOpenOriginal = {
+                    val localId = item.article.localArticleId
+                    if (localId != null) onArticle(localId) else openArticleUrl(context, item.article.url)
+                },
+                modifier = modifier.fillMaxSize().performanceContent(),
+            )
         }
     }
     if (reminder && item != null) OpportunityReminderSheet(item, viewModel) { reminder = false }
@@ -350,10 +363,271 @@ fun NewsOpportunityDetailScreen(id: String, onBack: () -> Unit, onChat: () -> Un
 }
 
 @Composable
-private fun OpportunityParagraph(title: String, body: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
-        HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outline)
-        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        Text(body, style = MaterialTheme.typography.bodyLarge)
+internal fun OpportunityDetailBottomBar(
+    hasActiveReminder: Boolean,
+    onChat: () -> Unit,
+    onConvert: () -> Unit,
+) {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outline)
+            Row(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Spacing.l, vertical = Spacing.m),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+            ) {
+                OutlinedButton(
+                    onClick = onChat,
+                    modifier = Modifier.weight(1f).heightIn(min = Height.button),
+                    shape = RoundedCornerShape(Radius.circular),
+                ) {
+                    Text(stringResource(R.string.my_space_discuss))
+                }
+                Button(
+                    onClick = onConvert,
+                    modifier = Modifier.weight(1f).heightIn(min = Height.button),
+                    shape = RoundedCornerShape(Radius.circular),
+                ) {
+                    Text(stringResource(if (hasActiveReminder) R.string.my_space_view_reminder else R.string.my_space_convert))
+                }
+            }
+        }
+    }
+}
+
+internal data class OpportunityDetailModel(
+    val category: String,
+    val title: String,
+    val paragraphs: List<String>,
+    val caveat: String,
+)
+
+internal fun buildOpportunityDetailModel(item: NewsOpportunity): OpportunityDetailModel {
+    val title = item.preview?.title?.trim()?.takeIf { it.isNotBlank() } ?: item.title.trim()
+    val lead = mergeDetailSegments(
+        listOf(item.preview?.opportunity.orEmpty(), opportunityTargetText(item.relevance))
+            .filterNot { it.trim() == title },
+    ).ifBlank { item.title.trim().takeIf { it != title }.orEmpty() }
+    val why = mergeDetailSegments(
+        listOf(relevanceInferenceText(item.relevance), item.preview?.reason.orEmpty())
+            .filterNot { seg -> val t = seg.trim(); t == title || (lead.isNotBlank() && lead.contains(t)) },
+    )
+    val nextStep = item.action.trim().takeUnless {
+        it == title || (lead.isNotBlank() && lead.contains(it)) || (why.isNotBlank() && why.contains(it))
+    }.orEmpty()
+    val paragraphs = listOf(lead, why, nextStep).filter(String::isNotBlank)
+    return OpportunityDetailModel(
+        category = item.category.trim(),
+        title = title,
+        paragraphs = paragraphs,
+        caveat = item.caveat.trim(),
+    )
+}
+
+private fun mergeDetailSegments(parts: List<String>): String {
+    val merged = mutableListOf<String>()
+    parts.map(String::trim).filter(String::isNotBlank).forEach { part ->
+        if (merged.any { it.contains(part) }) return@forEach
+        merged.removeAll { part.contains(it) }
+        merged += part
+    }
+    return merged.joinToString("\n")
+}
+
+@Composable
+internal fun NewsOpportunityDetailBody(
+    item: NewsOpportunity,
+    failure: Boolean,
+    evidenceExpanded: Boolean,
+    onToggleEvidence: () -> Unit,
+    onOpenOriginal: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val detail = remember(item) { buildOpportunityDetailModel(item) }
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(start = Spacing.l, end = Spacing.l, top = Spacing.m, bottom = Spacing.xxl),
+        verticalArrangement = Arrangement.spacedBy(Spacing.m),
+    ) {
+        item(key = "detail-header") {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                if (detail.category.isNotBlank()) {
+                    Text(
+                        text = detail.category,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (detail.title.isNotBlank()) {
+                    Text(
+                        text = detail.title,
+                        style = MaterialTheme.typography.headlineLarge.editorial(),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+        if (failure) {
+            item(key = "detail-failure") {
+                Text(
+                    text = stringResource(R.string.my_space_error),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        itemsIndexed(detail.paragraphs, key = { index, _ -> "detail-paragraph-$index" }) { index, paragraph ->
+            Text(
+                text = paragraph,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (index == 0) FontWeight.Medium else FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (detail.caveat.isNotBlank()) {
+            item(key = "detail-caveat") {
+                val caveatText = if (detail.caveat.startsWith("注意") || detail.caveat.startsWith("风险") ||
+                    detail.caveat.startsWith("Note", ignoreCase = true) || detail.caveat.startsWith("Caveat", ignoreCase = true)
+                ) detail.caveat else stringResource(R.string.my_space_caveat_inline, detail.caveat)
+                Text(
+                    text = caveatText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        item(key = "detail-evidence") {
+            OpportunityEvidenceSection(
+                item = item,
+                expanded = evidenceExpanded,
+                onToggle = onToggleEvidence,
+                onOpenOriginal = onOpenOriginal,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OpportunityEvidenceSection(
+    item: NewsOpportunity,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onOpenOriginal: () -> Unit,
+) {
+    val toggleLabel = stringResource(if (expanded) R.string.my_space_collapse_evidence else R.string.my_space_expand_evidence)
+    Column(Modifier.fillMaxWidth().padding(top = Spacing.s)) {
+        HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = Height.touchTarget)
+                .clip(RoundedCornerShape(Radius.inset))
+                .clickable(role = Role.Button, onClickLabel = toggleLabel, onClick = onToggle)
+                .padding(vertical = Spacing.s),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+            Text(
+                text = stringResource(R.string.news_focus_news_basis),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (item.article.title.isNotBlank()) {
+                Text(
+                    text = item.article.title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = toggleLabel,
+                modifier = Modifier.size(IconSize.m),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (expanded) {
+            val fact = item.fact.trim()
+            val quote = item.quote.trim()
+            val sourceMeta = listOfNotNull(
+                item.article.source.trim().takeIf { it.isNotBlank() },
+                item.article.publishedAt?.trim()?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            val hasOriginal = item.article.localArticleId != null ||
+                item.article.url?.startsWith("https://") == true ||
+                item.article.url?.startsWith("http://") == true
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = Spacing.xs, bottom = Spacing.s),
+                verticalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                if (fact.isNotBlank()) {
+                    Text(
+                        text = fact,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (quote.isNotBlank() && quote != fact) {
+                    Text(
+                        text = quote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (fact.isBlank() && quote.isBlank()) {
+                    Text(
+                        text = stringResource(R.string.my_space_evidence_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (sourceMeta.isNotBlank()) {
+                    Text(
+                        text = sourceMeta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (hasOriginal) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = Height.touchTarget)
+                            .clip(RoundedCornerShape(Radius.inset))
+                            .clickable(role = Role.Button, onClick = onOpenOriginal)
+                            .padding(end = Spacing.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.my_space_read_original),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.CallMade,
+                            contentDescription = null,
+                            modifier = Modifier.size(IconSize.xs),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = stringResource(
+                            if (fact.isNotBlank() || quote.isNotBlank()) R.string.my_space_source_unavailable
+                            else R.string.my_space_source_link_missing,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }

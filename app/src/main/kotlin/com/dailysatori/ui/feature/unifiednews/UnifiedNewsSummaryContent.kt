@@ -44,6 +44,7 @@ internal fun NewsFocusHeader(
     selectedTabIndex: Int,
     onSearch: () -> Unit,
     onRefresh: () -> Unit,
+    extraActions: List<PageAction> = emptyList(),
 ) {
     Column(Modifier.fillMaxWidth().statusBarsPadding().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -108,7 +109,7 @@ internal fun NewsFocusHeader(
                 listOf(
                     PageAction(stringResource(R.string.news_focus_search), Icons.Default.Search, onClick = onSearch),
                     PageAction(stringResource(R.string.news_focus_refresh), Icons.Default.Refresh, onClick = onRefresh),
-                ),
+                ) + extraActions,
             )
             AssistantTopBarAction()
         }
