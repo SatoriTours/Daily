@@ -1,115 +1,108 @@
 package com.dailysatori.ui.feature.myspace
 
 import android.app.Application
-import android.os.Looper
-import android.view.View
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import com.dailysatori.service.opportunity.NewsOpportunity
 import com.dailysatori.service.opportunity.OpportunityPreview
 import com.dailysatori.service.opportunity.ReadNewsArticle
 import com.dailysatori.ui.theme.DailySatoriTheme
-import org.junit.After
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [28], application = Application::class, qualifiers = "zh-rCN-w400dp-h2400dp")
+@Config(sdk = [28], application = Application::class, qualifiers = "zh-rCN-w360dp-h800dp-xhdpi")
 class NewsOpportunityDetailRenderTest {
-    private val controllers = mutableListOf<org.robolectric.android.controller.ActivityController<ComponentActivity>>()
-
-    @After
-    fun close() {
-        controllers.forEach { it.pause().stop().destroy() }
-    }
+    @get:Rule
+    val compose = createComposeRule()
 
     @Test
     fun detailRendersContinuousParagraphsWithoutSectionHeadingsAndTogglesEvidenceInline() {
         val item = sampleItem()
         var openedOriginal = 0
-        var expandedState by mutableStateOf(false)
-        val harness = createHarness {
-            NewsOpportunityDetailBody(
-                item = item,
-                failure = false,
-                evidenceExpanded = expandedState,
-                onToggleEvidence = { expandedState = !expandedState },
-                onOpenOriginal = { openedOriginal++ },
-                modifier = Modifier.fillMaxSize(),
-            )
+        compose.setContent {
+            var expandedState by remember { mutableStateOf(false) }
+            DailySatoriTheme {
+                Surface {
+                    NewsOpportunityDetailBody(
+                        item = item,
+                        failure = false,
+                        evidenceExpanded = expandedState,
+                        onToggleEvidence = { expandedState = !expandedState },
+                        onOpenOriginal = { openedOriginal++ },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
         }
 
-        val initial = harness.snapshot()
-        assertTrue(initial.any { it.text() == "AI 供应链安全工具" })
-        assertEquals(1, initial.count { it.text() == "GGUF 模型文件预检工具" }, "标题不应重复显示")
-        assertTrue(initial.any { it.text().contains("加载前核对模型来源和完整性") })
-        assertTrue(initial.any { it.text().contains("开发者下载后常直接加载") })
-        assertTrue(initial.any { it.text().contains("第一版先做文件校验和风险提示") })
-        assertTrue(initial.any { it.text().contains("注意：需确认开发者是否愿意多一步预检。") })
-        assertFalse(initial.any { it.text() == "新闻里的信号" }, "不应保留每段蓝色小标题")
-        assertFalse(initial.any { it.text() == "最小可做版本" }, "不应保留每段蓝色小标题")
-        assertFalse(initial.any { it.text() == "还需验证什么" }, "不应保留每段蓝色小标题")
-        assertFalse(initial.any { it.text() == "谁需要它，为什么适合我 · 推断" }, "不应保留每段蓝色小标题")
+        val list = compose.onNode(hasScrollAction())
+        compose.onNodeWithText("AI 供应链安全工具").assertIsDisplayed()
+        compose.onAllNodesWithText("GGUF 模型文件预检工具").assertCountEquals(1)
+        compose.onNodeWithText("加载前核对模型来源和完整性", substring = true).assertExists()
+        compose.onNodeWithText("开发者下载后常直接加载", substring = true).assertExists()
+        list.performScrollToNode(hasText("第一版先做文件校验和风险提示", substring = true))
+        compose.onNodeWithText("第一版先做文件校验和风险提示", substring = true).assertIsDisplayed()
+        list.performScrollToNode(hasText("注意：需确认开发者是否愿意多一步预检。", substring = true))
+        compose.onNodeWithText("注意：需确认开发者是否愿意多一步预检。", substring = true).assertIsDisplayed()
+
+        compose.onNodeWithText("新闻里的信号").assertDoesNotExist()
+        compose.onNodeWithText("最小可做版本").assertDoesNotExist()
+        compose.onNodeWithText("还需验证什么").assertDoesNotExist()
+        compose.onNodeWithText("谁需要它，为什么适合我 · 推断").assertDoesNotExist()
 
         // Evidence is collapsed by default.
-        assertTrue(initial.any { it.text() == "新闻依据" })
-        assertTrue(initial.any { it.text() == item.article.title })
-        assertFalse(initial.any { it.text() == item.fact }, "默认收起时不应展开新闻事实")
-        assertFalse(initial.any { it.text() == "阅读原文" }, "默认收起时不应显示阅读原文入口")
+        list.performScrollToNode(hasText("新闻依据"))
+        compose.onNodeWithText("新闻依据").assertIsDisplayed()
+        compose.onNodeWithText(item.article.title).assertIsDisplayed()
+        compose.onNodeWithText(item.fact).assertDoesNotExist()
+        compose.onNodeWithText("阅读原文").assertDoesNotExist()
 
         // Tap evidence row -> expands inline without opening original.
-        val toggleNode = initial.single { it.text() == "新闻依据" }
-        generateSequence(toggleNode) { it.parent }
-            .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
-            .config[SemanticsActions.OnClick].action!!.invoke()
-        val expanded = harness.snapshot()
+        compose.onNodeWithText("新闻依据").performClick()
+        compose.waitForIdle()
         assertEquals(0, openedOriginal, "展开新闻依据不应打开原文或新页面")
-        assertTrue(expanded.any { it.text() == item.fact })
-        assertTrue(expanded.any { it.text() == item.quote })
-        assertTrue(expanded.any { it.text() == "Hacker News · 2026-11-28" })
-        assertTrue(expanded.any { it.text() == "阅读原文" })
+
+        list.performScrollToNode(hasText(item.fact))
+        compose.onNodeWithText(item.fact).assertIsDisplayed()
+        list.performScrollToNode(hasText(item.quote))
+        compose.onNodeWithText(item.quote).assertIsDisplayed()
+        list.performScrollToNode(hasText("Hacker News · 2026-11-28"))
+        compose.onNodeWithText("Hacker News · 2026-11-28").assertIsDisplayed()
+        list.performScrollToNode(hasText("阅读原文"))
+        compose.onNodeWithText("阅读原文").assertIsDisplayed()
 
         // Tap 阅读原文 -> triggers original route.
-        val originalNode = expanded.single { it.text() == "阅读原文" }
-        generateSequence(originalNode) { it.parent }
-            .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
-            .config[SemanticsActions.OnClick].action!!.invoke()
+        compose.onNodeWithText("阅读原文").performClick()
+        compose.waitForIdle()
         assertEquals(1, openedOriginal)
 
         // Tap evidence row again -> collapses inline.
-        val collapseNode = expanded.single { it.text() == "新闻依据" }
-        generateSequence(collapseNode) { it.parent }
-            .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
-            .config[SemanticsActions.OnClick].action!!.invoke()
-        val collapsedAgain = harness.snapshot()
-        assertFalse(collapsedAgain.any { it.text() == item.fact })
-        assertFalse(collapsedAgain.any { it.text() == "阅读原文" })
+        list.performScrollToNode(hasText("新闻依据"))
+        compose.onNodeWithText("新闻依据").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(item.fact).assertDoesNotExist()
+        compose.onNodeWithText("阅读原文").assertDoesNotExist()
     }
 
     @Test
@@ -128,20 +121,27 @@ class NewsOpportunityDetailRenderTest {
                 localArticleId = null,
             ),
         )
-        val harness = createHarness {
-            NewsOpportunityDetailBody(
-                item = item,
-                failure = false,
-                evidenceExpanded = true,
-                onToggleEvidence = {},
-                onOpenOriginal = {},
-                modifier = Modifier.fillMaxSize(),
-            )
+        compose.setContent {
+            DailySatoriTheme {
+                Surface {
+                    NewsOpportunityDetailBody(
+                        item = item,
+                        failure = false,
+                        evidenceExpanded = true,
+                        onToggleEvidence = {},
+                        onOpenOriginal = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
         }
-        val nodes = harness.snapshot()
-        assertTrue(nodes.any { it.text() == "暂无已保存的新闻事实或原文摘录" })
-        assertTrue(nodes.any { it.text() == "暂缺原文链接" })
-        assertFalse(nodes.any { it.text() == "阅读原文" })
+
+        val list = compose.onNode(hasScrollAction())
+        list.performScrollToNode(hasText("暂无已保存的新闻事实或原文摘录"))
+        compose.onNodeWithText("暂无已保存的新闻事实或原文摘录").assertIsDisplayed()
+        list.performScrollToNode(hasText("暂缺原文链接"))
+        compose.onNodeWithText("暂缺原文链接").assertIsDisplayed()
+        compose.onNodeWithText("阅读原文").assertDoesNotExist()
     }
 
     private fun sampleItem() = NewsOpportunity(
@@ -170,44 +170,4 @@ class NewsOpportunityDetailRenderTest {
             opportunity = "给下载开源模型的开发者做本地预检工具，加载前核对模型来源和完整性。",
         ),
     )
-
-    private fun createHarness(content: @Composable () -> Unit): Harness {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
-        controllers += controller
-        val view = ComposeView(controller.get())
-        view.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
-                DailySatoriTheme {
-                    Surface {
-                        content()
-                    }
-                }
-            }
-        }
-        controller.get().setContentView(view)
-        return Harness(view)
-    }
-
-    private class Harness(private val view: ComposeView) {
-        fun snapshot(): List<SemanticsNode> {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-            view.requestLayout()
-            view.measure(
-                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
-            )
-            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
-            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-            val root = view.getChildAt(0) as ViewRootForTest
-            root.measureAndLayoutForTest()
-            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-            root.measureAndLayoutForTest()
-            fun collect(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::collect)
-            return collect(root.semanticsOwner.unmergedRootSemanticsNode)
-        }
-    }
-
-    private fun SemanticsNode.text() =
-        config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
 }
