@@ -16,7 +16,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.dailysatori.R
 import com.dailysatori.core.util.diaryMonthKey
 import com.dailysatori.core.util.diaryPreviewText
-import com.dailysatori.core.util.diaryTags
 import com.dailysatori.shared.db.Diary_record as Diary
 import com.dailysatori.ui.theme.*
 import com.mikepenz.markdown.m3.Markdown
@@ -27,17 +26,14 @@ import java.util.Locale
 internal fun diaryReviewMonthLabel(monthKey: String, locale: Locale): String = YearMonth.parse(monthKey)
     .format(DateTimeFormatter.ofPattern(if (locale.language == "zh") "yyyy年M月" else "MMMM yyyy", locale))
 
-internal data class DiaryMonthReviewContent(val summary: String?, val tags: List<String>, val excerpt: String?)
+internal data class DiaryMonthReviewContent(val summary: String?, val excerpt: String?)
 
 internal fun diaryMonthReviewContent(diaries: List<Diary>, summary: String?): DiaryMonthReviewContent =
     DiaryMonthReviewContent(
         summary = summary?.trim()?.takeIf { it.isNotEmpty() && diaries.isNotEmpty() },
-        tags = diaries.flatMap { diaryTags(it.tags) }.map { it.removePrefix("#").trim() }
-            .filter { it.isNotEmpty() && it != "null" }.distinct().take(3),
         excerpt = diaries.firstNotNullOfOrNull { diaryPreviewText(it.content).takeIf(String::isNotBlank) },
     )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DiaryMonthHeader(
     diaries: List<Diary>,
@@ -109,27 +105,6 @@ internal fun DiaryMonthHeader(
                         typography = MarkdownStyles.cardTypography(),
                         padding = MarkdownStyles.cardPadding(),
                     )
-                    if (review.tags.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        ) {
-                            review.tags.forEach { tag ->
-                                Surface(
-                                    shape = RoundedCornerShape(Radius.circular),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outline),
-                                ) {
-                                    Text(
-                                        "#$tag",
-                                        Modifier.padding(horizontal = Spacing.s, vertical = Spacing.xxs),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         } else if (showMonthTitle) {

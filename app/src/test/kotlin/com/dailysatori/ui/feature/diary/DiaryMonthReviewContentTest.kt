@@ -15,7 +15,6 @@ class DiaryMonthReviewContentTest {
         ), "  我给自己留了一点时间。  ")
 
         assertEquals("我给自己留了一点时间。", review.summary)
-        assertEquals(listOf("生活", "散步", "读书"), review.tags)
         assertEquals("晚风刚刚好。", review.excerpt)
     }
 
@@ -25,7 +24,6 @@ class DiaryMonthReviewContentTest {
 
         assertNull(review.summary)
         assertNull(review.excerpt)
-        assertEquals(emptyList(), review.tags)
     }
 
     @Test
@@ -34,7 +32,6 @@ class DiaryMonthReviewContentTest {
 
         assertNull(review.summary)
         assertNull(review.excerpt)
-        assertEquals(emptyList(), review.tags)
     }
 
     @Test
