@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -106,6 +107,36 @@ class ArticleIntakeRegressionTest {
         }
     }
 
+    @Test fun saveTaskPausesAtMissingArticleAiConfigurationAndDoesNotRetry() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val articles = ArticleRepository(db)
+            val tasks = AsyncTaskRepository(db)
+            val url = "https://example.com/paused"
+            val id = articles.createPendingFromUrl(url)
+            val original = "# 测试文章\n" + "这是保存下来的原始正文，需要后台整理。".repeat(20)
+            db.dailySatoriQueries.updateArticleOriginalMarkdownContent(original, 1L, id)
+            HttpClient(MockEngine { error("缺少文章 AI 配置时不应访问网络") }).use { client ->
+                val parser = WebpageParserService(articles, TagRepository(db), ImageRepository(db),
+                    AiService(client), AiConfigService(AIConfigRepository(db)), WebViewLoader(), FileManager(),
+                    client, ExternalFavoriteSourceRepository(db), XBookmarksConnector(),
+                    settingRepo = com.dailysatori.data.repository.SettingRepository(db))
+                val taskId = tasks.enqueue("save_article", saveArticleTaskPayloadJson(url),
+                    uniqueKey = "save_article:$url", maxAttempts = 2)
+                val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(SaveArticleTaskHandler(parser, tasks))))
+                assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(taskId), "缺配置不是可重试的瞬时失败")
+                val saved = assertNotNull(articles.getById(id))
+                assertEquals("paused_configuration", saved.status)
+                assertEquals(original, saved.original_markdown_content)
+                assertEquals(original, saved.ai_markdown_content)
+                assertNull(saved.ai_content)
+                assertNull(articleProcessingCardMessage("paused_configuration"), "不能继续显示等待自动重试")
+                assertEquals("succeeded", tasks.getById(taskId)?.status)
+            }
+        }
+    }
+
     @Test fun saveTaskKeepsRetryVisibleAndOnlyMarksFinalFailure() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
@@ -116,7 +147,8 @@ class ArticleIntakeRegressionTest {
             val id = articles.createPendingFromUrl(url)
             val original = "# 测试文章\n" + "这是保存下来的原始正文，需要后台整理。".repeat(20)
             db.dailySatoriQueries.updateArticleOriginalMarkdownContent(original, 1L, id)
-            HttpClient(MockEngine { error("已保存原文时不应访问网络") }).use { client ->
+            AIConfigRepository(db).insert("deepseek", "https://example.com/v1", "test-key", "deepseek-flash", isDefault = 1)
+            HttpClient(MockEngine { error("模拟瞬时网络故障") }).use { client ->
                 val parser = WebpageParserService(articles, TagRepository(db), ImageRepository(db),
                     AiService(client), AiConfigService(AIConfigRepository(db)), WebViewLoader(), FileManager(),
                     client, ExternalFavoriteSourceRepository(db), XBookmarksConnector(),

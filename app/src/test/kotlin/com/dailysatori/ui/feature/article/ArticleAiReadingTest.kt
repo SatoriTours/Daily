@@ -22,10 +22,13 @@ class ArticleAiReadingTest {
         val retranslate: () -> Unit = { events += "replace translation" }
         assertNotNull(savedReadingRetry("retry_saved_summary", process, retranslate)).invoke()
         assertNotNull(savedReadingRetry("retranslation_failed", process, retranslate)).invoke()
-        for (key in listOf("paused_configuration", "paused_auth", "paused_rate", "fetch_failed")) {
+        for (key in listOf("paused_auth", "paused_rate", "fetch_failed")) {
             assertNull(savedReadingRetry(key, process, retranslate))
         }
         assertNull(savedReadingRetry("retry_saved_translation", null, null))
+        // A local article paused for missing configuration retries from its saved body after a restart.
+        assertNotNull(savedReadingRetry("paused_configuration", process, retranslate)).invoke()
+        assertEquals(listOf("fill missing", "replace translation", "fill missing"), events)
 
         val failed = ArticleAiView(ArticleBodyKind.BODY, ArticleLanguage.FOREIGN, 20, null, null,
             false, false, false, "failed", ArticleAiMode.TRANSLATION, null, "", shortBody = true)
@@ -34,7 +37,8 @@ class ArticleAiReadingTest {
         assertNull(remoteReadingRetry(failed.copy(blocked = "configuration"), false, process, retranslate))
         assertNull(remoteReadingRetry(failed.copy(jobState = "running"), false, process, retranslate))
         assertNull(remoteReadingRetry(failed, true, process, retranslate))
-        assertEquals(listOf("fill missing", "replace translation", "fill missing", "replace translation"), events)
+        assertEquals(listOf("fill missing", "replace translation", "fill missing", "fill missing", "replace translation"),
+            events)
     }
 
     @Test fun missingTranslatedTitleUsesTheCurrentTranslateButton() {

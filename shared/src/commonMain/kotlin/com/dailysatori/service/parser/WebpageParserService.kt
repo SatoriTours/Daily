@@ -519,6 +519,13 @@ class WebpageParserService(
 
     private fun recordProcessingFailure(articleId: Long, error: Exception, retryOnFailure: Boolean): Boolean {
         val article = articleRepo.getById(articleId) ?: return false
+        if (error is ArticleAiConfigurationMissingException) {
+            // The original is already saved. Missing configuration cannot fix itself, so the article
+            // waits in a stable state instead of being reported as retrying or resumed at startup.
+            articleRepo.updateStatus(articleId, ARTICLE_STATUS_PAUSED_CONFIGURATION)
+            setProcessingState(articleId, ARTICLE_STATUS_PAUSED_CONFIGURATION, error.message.orEmpty())
+            return true
+        }
         val errorMessage = articleProcessingErrorMessage(error)
         val status = if (retryOnFailure) "retrying" else "error"
         articleRepo.updateStatus(articleId, status)
@@ -708,6 +715,8 @@ class WebpageParserService(
             processAiTasks(articleId, extracted, retranslate = retranslate)
 
             val processed = articleRepo.getById(articleId) ?: throw IllegalStateException("Processed article disappeared")
+            // The saved body is safe, but explicit reprocessing did not finish. Settle any sync mapping.
+            if (processed.status == ARTICLE_STATUS_PAUSED_CONFIGURATION) throw ArticleAiConfigurationMissingException()
             if ((plan?.summary == true && articleNeedsTranslation(processed.ai_content.orEmpty())) ||
                 ((retranslate || plan?.translation == true) &&
                     hasMissingEnglishArticleTranslation(body, processed.ai_content, processed.ai_markdown_content))) {
@@ -737,7 +746,8 @@ class WebpageParserService(
     }
 
     private fun shouldRetryExistingArticleSave(status: String?): Boolean = when (status) {
-        "pending", "webContentFetched", "aiProcessing", "retrying", "error" -> true
+        "pending", "webContentFetched", "aiProcessing", "retrying", "error",
+        ARTICLE_STATUS_PAUSED_CONFIGURATION -> true
         else -> false
     }
 

@@ -16,7 +16,7 @@ internal fun isArticleProcessing(status: String?): Boolean = when (status) {
 }
 
 internal fun shouldReloadArticleAfterProcessingState(status: String?, progress: String? = null): Boolean = when (status) {
-    "completed", "error" -> true
+    "completed", "error", "paused_configuration" -> true
     "webContentFetched" -> progress == "Original saved"
     else -> progress in setOf("Summary ready", "Content ready", "Cover saved")
 }

@@ -3,6 +3,7 @@ package com.dailysatori.core.service
 import com.dailysatori.core.worker.ArticleProcessingScheduler
 import com.dailysatori.data.repository.ArticleAiRepository
 import com.dailysatori.data.repository.ArticleRepository
+import com.dailysatori.service.parser.ArticleAiConfigurationMissingException
 import com.dailysatori.service.parser.WebpageParserService
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -192,7 +193,12 @@ internal fun Route.setupArticleRoutes() {
                 call.respondText(respondFail("Not found"), ContentType.Application.Json, HttpStatusCode.NotFound)
                 return@post
             }
-            get<WebpageParserService>(WebpageParserService::class.java).reprocessArticle(id)
+            try {
+                get<WebpageParserService>(WebpageParserService::class.java).reprocessArticle(id)
+            } catch (_: ArticleAiConfigurationMissingException) {
+                call.respondText(respondFail("未配置文章 AI"), ContentType.Application.Json, HttpStatusCode.Conflict)
+                return@post
+            }
             call.respondText(respondOk(buildJsonObject { put("queued", JsonPrimitive(true)) }), ContentType.Application.Json)
         }
 

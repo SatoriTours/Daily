@@ -910,6 +910,9 @@ class ArticleProcessingContentTest {
 
         assertEquals(false, isRecoverableArticleStatus("completed"))
         assertEquals(false, isRecoverableArticleStatus("error"))
+        // Waiting for article AI configuration must survive a restart without being resumed as work.
+        assertEquals(false, isRecoverableArticleStatus(ARTICLE_STATUS_PAUSED_CONFIGURATION))
+        assertEquals(false, isRecoverableArticleForProcessing(ARTICLE_STATUS_PAUSED_CONFIGURATION, null, "正文"))
         assertEquals(false, isRecoverableArticleStatus(""))
         assertEquals(false, isRecoverableArticleStatus("unknown"))
     }

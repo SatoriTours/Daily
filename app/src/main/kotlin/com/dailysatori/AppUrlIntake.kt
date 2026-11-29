@@ -18,7 +18,8 @@ internal fun articleUrlExists(url: String, existingUrls: List<String>): Boolean 
 }
 
 internal fun shouldRetryExistingSharedArticle(status: String?): Boolean = when (status) {
-    "error" -> true
+    // Sharing the same URL again resumes from the saved body; it never needs a new page fetch.
+    "error", com.dailysatori.service.parser.ARTICLE_STATUS_PAUSED_CONFIGURATION -> true
     else -> false
 }
 

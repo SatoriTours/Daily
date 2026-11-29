@@ -70,7 +70,8 @@ internal fun ArticleAiView.canRequestReading(): Boolean {
 
 internal fun savedReadingRetry(key: String, process: (() -> Unit)?, retranslate: (() -> Unit)?): (() -> Unit)? =
     when (key) {
-        "retry_saved_reading", "retry_saved_summary", "retry_saved_translation", "reading_failed", "reading_busy" -> process
+        "retry_saved_reading", "retry_saved_summary", "retry_saved_translation", "reading_failed", "reading_busy",
+        "paused_configuration" -> process
         "retranslation_failed" -> retranslate
         else -> null
     }

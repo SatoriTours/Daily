@@ -68,6 +68,12 @@ class ArticleAiProcessingException(
 
 class ArticleAiConfigurationMissingException : IllegalStateException("AI config not set")
 
+/**
+ * Persisted article status after the body was saved but article AI is not configured. It is a stable
+ * reason to show and retry from the saved body, never a transient state that background work resumes.
+ */
+const val ARTICLE_STATUS_PAUSED_CONFIGURATION = "paused_configuration"
+
 class ArticleBodyMissingException(
     message: String = "文章缺少原文，已停止自动重试；补齐正文后可重新整理",
 ) : IllegalStateException(message)

@@ -111,9 +111,11 @@ fun ArticleDetailScreen(
     val remoteBusy = ai?.jobState in setOf("queued", "running")
     val translation = if (isRemote) ai?.translation else state.article?.let(::localReaderTranslation)
     val hasOriginal = state.article?.reusableOriginalBody()?.isNotBlank() == true
+    // A persisted pause or the last refresh error must not disable the saved-body retry forever:
+    // if configuration is still missing, the retry simply records the same stable pause again.
     val canProcess = !state.isRefreshing && if (isRemote) {
         ai?.canRequestReading() == true && !remoteBusy && ai.blocked.isEmpty()
-    } else state.article?.let(::canProcessLocalArticle) == true && state.refreshError != "paused_configuration"
+    } else state.article?.let(::canProcessLocalArticle) == true
     val openOriginal = { showOriginalSheet = true }
     val processSavedBody: () -> Unit = {
         if (isRemote) aiViewModel?.request() else viewModel.processWithExistingBody()
@@ -131,8 +133,7 @@ fun ArticleDetailScreen(
             onOriginalClick = openOriginal,
             onRetranslate = retranslate,
             onCaptureIdeaClick = { showCaptureSheet = true },
-            busy = state.isRefreshing || remoteBusy || !ai?.blocked.isNullOrEmpty() ||
-                state.refreshError == "paused_configuration",
+            busy = state.isRefreshing || remoteBusy || !ai?.blocked.isNullOrEmpty(),
             onRefreshClick = { showRefreshConfirm = true }, onDeleteClick = { showDeleteConfirm = true }),
     ) { modifier ->
         val article = state.article
@@ -379,19 +380,35 @@ private fun ArticleDetailLoadedContent(
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         val article = state.article ?: return@Column
-        val errorKey = state.refreshError ?: if (article.status == "error" && !state.isRefreshing) {
-            when {
-                canProcessLocalArticle(article) -> "retry_saved_reading"
-                localReaderTranslation(article) != null -> "retranslation_failed"
-                else -> "reading_failed"
-            }
-        } else null
+        val errorKey = articleDetailErrorKey(state.refreshError, article.status, state.isRefreshing,
+            canProcessLocalArticle(article), localReaderTranslation(article) != null)
         errorKey?.let { ArticleRefreshError(it, savedReadingRetry(it, onProcess, onRetranslate)) }
         val coverImage = article.cover_image ?: article.cover_image_url
         if (state.isRefreshing) ArticleProcessingStepper(state.processingStage, state.processingProgress,
             modifier = Modifier.padding(Spacing.m))
         ArticleDetailPage(article, coverImage, coverHeightDp, onCoverHeightChange, density)
     }
+}
+
+/**
+ * The reason shown above the reader. A persisted configuration pause is a stable reason that survives a
+ * restart, so it must not depend on the last refresh attempt.
+ */
+internal fun articleDetailErrorKey(
+    refreshError: String?,
+    status: String?,
+    isRefreshing: Boolean,
+    canProcessBody: Boolean,
+    hasTranslation: Boolean,
+): String? = refreshError ?: if (isRefreshing) null else when (status) {
+    com.dailysatori.service.parser.ARTICLE_STATUS_PAUSED_CONFIGURATION ->
+        com.dailysatori.service.parser.ARTICLE_STATUS_PAUSED_CONFIGURATION
+    "error" -> when {
+        canProcessBody -> "retry_saved_reading"
+        hasTranslation -> "retranslation_failed"
+        else -> "reading_failed"
+    }
+    else -> null
 }
 
 @Composable

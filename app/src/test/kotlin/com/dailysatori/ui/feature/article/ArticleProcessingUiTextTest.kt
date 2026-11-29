@@ -47,13 +47,30 @@ class ArticleProcessingUiTextTest {
         assertTrue(isArticleProcessing("aiProcessing"))
         assertFalse(isArticleProcessing("completed"))
         assertFalse(isArticleProcessing("error"))
+        assertFalse(isArticleProcessing("paused_configuration"))
         assertFalse(isArticleProcessing(null))
+    }
+
+    @Test
+    fun configurationPauseIsAStableReasonNotAProcessingState() {
+        assertNull(articleProcessingCardMessage("paused_configuration"))
+        assertNull(articleProcessingMessage("paused_configuration"))
+        assertEquals("paused_configuration", articleDetailErrorKey(null, "paused_configuration", false, true, false))
+        assertEquals("paused_configuration", articleDetailErrorKey(null, "paused_configuration", false, false, false))
+        assertEquals("retry_saved_reading", articleDetailErrorKey(null, "error", false, true, false))
+        assertEquals("retranslation_failed", articleDetailErrorKey(null, "error", false, false, true))
+        assertEquals("reading_failed", articleDetailErrorKey(null, "error", false, false, false))
+        assertEquals("paused_configuration",
+            articleDetailErrorKey("paused_configuration", "completed", false, true, true))
+        assertNull(articleDetailErrorKey(null, "paused_configuration", true, true, false))
+        assertNull(articleDetailErrorKey(null, "completed", false, true, true))
     }
 
     @Test
     fun reloadsArticleWhenProcessingReachesTerminalState() {
         assertTrue(shouldReloadArticleAfterProcessingState("completed"))
         assertTrue(shouldReloadArticleAfterProcessingState("error"))
+        assertTrue(shouldReloadArticleAfterProcessingState("paused_configuration"))
         assertFalse(shouldReloadArticleAfterProcessingState("aiProcessing"))
         assertFalse(shouldReloadArticleAfterProcessingState(null))
     }

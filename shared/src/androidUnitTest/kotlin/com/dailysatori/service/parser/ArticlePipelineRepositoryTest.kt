@@ -453,6 +453,72 @@ class ArticlePipelineRepositoryTest {
         }
     }
 
+    @Test fun missingArticleAiConfigPausesTheSaveInsteadOfRetrying() = runBlocking {
+        withArticleWithoutAiConfig { db, articles, id, original ->
+            HttpClient(MockEngine { error("No AI request is sent without configuration") }).use { client ->
+                assertEquals(id, parser(db, client).saveWebpage(
+                    "https://example.com/article", null, null, null, retryOnFailure = true))
+                val saved = assertNotNull(articles.getById(id))
+                assertEquals(ARTICLE_STATUS_PAUSED_CONFIGURATION, saved.status)
+                assertEquals(original, saved.original_markdown_content)
+                assertEquals(original, saved.ai_markdown_content)
+                assertNull(saved.ai_content)
+                assertNull(saved.ai_title)
+            }
+        }
+    }
+
+    @Test fun explicitReprocessWithoutConfigDoesNotReportSuccessOrLeaveMappingRunning() = runBlocking {
+        withArticleWithoutAiConfig { db, articles, id, original ->
+            val sources = RemoteNewsSourceRepository(db)
+            sources.save(null, "Technology", "https://example.com/feed", "", true)
+            val mappings = RemoteArticleSyncRepository(db)
+            mappings.upsertMapping(sources.getEnabled().single().id, 1, id, "https://example.com/article", "2026-11-29", 1)
+            mappings.recordSourceSnapshot(id, "source-hash", requiresProcessing = true)
+            HttpClient(MockEngine { error("No AI request is sent without configuration") }).use { client ->
+                assertFailsWith<ArticleAiConfigurationMissingException> {
+                    parser(db, client, remoteSync = mappings).reprocessArticle(id)
+                }
+            }
+            assertEquals(REMOTE_PROCESSING_FAILED, mappings.findByArticleId(id)?.processing_state)
+            assertEquals(ARTICLE_STATUS_PAUSED_CONFIGURATION, articles.getById(id)?.status)
+            assertEquals(original, articles.getById(id)?.original_markdown_content)
+        }
+    }
+
+    @Test fun configuredArticleAiResumesTheSavedBodyWithoutFetchingAgain() = runBlocking {
+        withArticleWithoutAiConfig { db, articles, id, _ ->
+            val body = "The kido runtime boots a Linux VM in under a second."
+            val translation = "kido 运行时能在一秒内启动 Linux 虚拟机。"
+            articles.updateOriginalMarkdownContent(id, body)
+            articles.update(id, "Kido Runtime Preview", null, null, body, "https://example.com/article",
+                0L, null, "pending", null, null, null)
+            HttpClient(MockEngine { error("No AI request is sent without configuration") }).use { client ->
+                parser(db, client).saveWebpage("https://example.com/article", null, null, null, retryOnFailure = true)
+            }
+            assertEquals(ARTICLE_STATUS_PAUSED_CONFIGURATION, articles.getById(id)?.status)
+
+            AIConfigRepository(db).insert("deepseek", "https://example.com/v1", "test-key", "deepseek-flash", isDefault = 1)
+            HttpClient(MockEngine { request ->
+                val text = request.body.toByteArray().decodeToString()
+                when {
+                    text.contains("中文标题译者") -> respondCompletion("""{"title":"kido 运行时预览"}""")
+                    text.contains("忠实翻译") -> respondCompletion(
+                        buildJsonObject { put("complete", true); put("markdown", translation) }.toString())
+                    else -> respondCompletion("""{"title":"kido 运行时","facts":"kido 运行时可在不到一秒内启动 Linux 虚拟机。"}""")
+                }
+            }).use { client ->
+                // The reading entry reprocesses the saved body; it must not fetch the page again.
+                parser(db, client).reprocessArticle(id)
+                val saved = assertNotNull(articles.getById(id))
+                assertEquals("completed", saved.status)
+                assertEquals(translation, saved.ai_markdown_content)
+                assertEquals("kido 运行时预览", saved.ai_title)
+                assertEquals(body, saved.original_markdown_content)
+            }
+        }
+    }
+
     @Test fun aiFailureKeepsOriginalAndDoesNotPretendToBeCompleted() = runBlocking {
         withArticle { db, articles, id, original ->
             HttpClient(MockEngine { respondCompletion("invalid json") }).use { client ->
@@ -495,6 +561,20 @@ class ArticlePipelineRepositoryTest {
         }
     }
 
+    private suspend fun withArticleWithoutAiConfig(
+        test: suspend (DailySatoriDatabase, ArticleRepository, Long, String) -> Unit,
+    ) {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val articles = ArticleRepository(db)
+            val id = articles.createPendingFromUrl("https://example.com/article")
+            val original = "# 中文文章\n\n" + "完整保存正文。".repeat(500) + "\n\n末尾结论。"
+            articles.updateOriginalMarkdownContent(id, original)
+            test(db, articles, id, original)
+        }
+    }
+
     private suspend fun withArticle(test: suspend (DailySatoriDatabase, ArticleRepository, Long, String) -> Unit) {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
@@ -509,11 +589,14 @@ class ArticlePipelineRepositoryTest {
         }
     }
 
-    private fun parser(db: DailySatoriDatabase, client: HttpClient, covers: ArticleCoverScheduler = ArticleCoverScheduler {}) =
+    private fun parser(
+        db: DailySatoriDatabase, client: HttpClient, covers: ArticleCoverScheduler = ArticleCoverScheduler {},
+        remoteSync: RemoteArticleSyncRepository? = null,
+    ) =
         WebpageParserService(ArticleRepository(db), TagRepository(db), ImageRepository(db), AiService(client),
             AiConfigService(AIConfigRepository(db)), WebViewLoader(), FileManager(), client,
             ExternalFavoriteSourceRepository(db), XBookmarksConnector(),
-            settingRepo = SettingRepository(db), coverScheduler = covers)
+            settingRepo = SettingRepository(db), coverScheduler = covers, remoteArticleSyncRepo = remoteSync)
 
     private fun MockRequestHandleScope.respondCompletion(content: String) = respond(buildJsonObject {
         put("choices", buildJsonArray { add(buildJsonObject {
