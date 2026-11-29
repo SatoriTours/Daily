@@ -1,8 +1,10 @@
 package com.dailysatori.service.remotenews
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.dailysatori.data.repository.ArticleAiRepository
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
+import com.dailysatori.data.repository.SettingRepository
 import com.dailysatori.data.repository.REMOTE_PROCESSING_PENDING
 import com.dailysatori.data.repository.REMOTE_PROCESSING_STALE
 import com.dailysatori.shared.db.DailySatoriDatabase
@@ -143,6 +145,68 @@ class RemoteArticleSyncServiceTest {
             assertTrue(result.needsReprocessing)
             assertTrue(syncRepo.findByArticleId(saved.id)?.favorited_at != null)
         }
+    }
+
+    @Test
+    fun substantiveForeignPreviewIsQueuedAutomaticallyButShortTeaserIsNot() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        DailySatoriDatabase.Schema.create(driver)
+        val db = DailySatoriDatabase(driver)
+        val now = 1_800_000_000_000
+        db.dailySatoriQueries.insertRemoteNewsSource("Tech", "https://remote.example", "token", 1, now, now)
+        val sourceId = db.dailySatoriQueries.selectRemoteNewsSources().executeAsList().single().id
+        val articleRepo = ArticleRepository(db)
+        val syncRepo = RemoteArticleSyncRepository(db)
+        val queued = mutableListOf<Long>()
+        val service = RemoteArticleSyncService(articleRepo, syncRepo, ArticleAiRepository(db, SettingRepository(db))) {
+            queued += it.id
+        }
+        val preview = RemoteArticle(1, "Introducing kido, a sub-second macOS micro-VM runtime",
+            "https://example.com/preview",
+            content = "A complete paragraph about the new runtime and its trade-offs. ".repeat(60),
+            bodyKind = com.dailysatori.service.articleai.ArticleBodyKind.PREVIEW)
+        val teaser = RemoteArticle(2, "Short release note", "https://example.com/teaser",
+            content = "A short release note in English.", bodyKind = com.dailysatori.service.articleai.ArticleBodyKind.PREVIEW)
+
+        runBlocking { service.syncSourceArticles(sourceId, "2026-11-28", listOf(preview, teaser), now, null, enqueueAi = true) }
+
+        val previewId = syncRepo.findByRemoteIdentity(sourceId, 1)?.article_id
+        assertEquals(listOf(previewId), queued)
+        driver.close()
+    }
+
+    @Test
+    fun readableForeignPreviewWithShortBodyIsQueuedButSingleSentenceTeaserIsNot() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        DailySatoriDatabase.Schema.create(driver)
+        val db = DailySatoriDatabase(driver)
+        val now = 1_800_000_000_000
+        db.dailySatoriQueries.insertRemoteNewsSource("Tech", "https://remote.example", "token", 1, now, now)
+        val sourceId = db.dailySatoriQueries.selectRemoteNewsSources().executeAsList().single().id
+        val articleRepo = ArticleRepository(db)
+        val syncRepo = RemoteArticleSyncRepository(db)
+        val queued = mutableListOf<Long>()
+        val service = RemoteArticleSyncService(articleRepo, syncRepo, ArticleAiRepository(db, SettingRepository(db))) {
+            queued += it.id
+        }
+        val preview = RemoteArticle(1, "Introducing kido, a sub-second macOS micro-VM runtime",
+            "https://example.com/kido", content = READABLE_PREVIEW,
+            bodyKind = com.dailysatori.service.articleai.ArticleBodyKind.PREVIEW)
+        val teaser = RemoteArticle(2, "Short release note", "https://example.com/teaser",
+            content = "A short release note in English.", bodyKind = com.dailysatori.service.articleai.ArticleBodyKind.PREVIEW)
+
+        runBlocking { service.syncSourceArticles(sourceId, "2026-11-28", listOf(preview, teaser), now, null, enqueueAi = true) }
+
+        assertEquals(listOfNotNull(syncRepo.findByRemoteIdentity(sourceId, 1)?.article_id), queued)
+        driver.close()
+    }
+
+    private companion object {
+        const val READABLE_PREVIEW = "Introducing kido, a sub-second macOS micro-VM runtime that runs unmodified " +
+            "Linux binaries on Apple silicon. Each machine boots in well under a second and stays isolated from the host.\n\n" +
+            "kido talks to Apple's Virtualization framework directly instead of shipping a custom hypervisor. A small " +
+            "CLI starts, pauses and snapshots machines, and everything runs locally.\n\n" +
+            "The project is open source, with API documentation and examples at https://github.com/example/kido."
     }
 
     private fun withSyncService(

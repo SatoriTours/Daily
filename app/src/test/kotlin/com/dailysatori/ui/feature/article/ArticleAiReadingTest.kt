@@ -37,6 +37,16 @@ class ArticleAiReadingTest {
         assertEquals(listOf("fill missing", "replace translation", "fill missing", "replace translation"), events)
     }
 
+    @Test fun missingTranslatedTitleUsesTheCurrentTranslateButton() {
+        val translated = ArticleAiView(ArticleBodyKind.BODY, ArticleLanguage.FOREIGN, 20, null, "译文",
+            false, false, false, "succeeded", ArticleAiMode.TRANSLATION, null, "", shortBody = true)
+        assertFalse(translated.canRequestReading())
+        assertTrue(translated.copy(titleMissing = true).canRequestReading())
+        val sourceSummary = translated.copy(kind = ArticleBodyKind.SOURCE_SUMMARY, translation = null,
+            titleMissing = false)
+        assertTrue(sourceSummary.canRequestReading(), "来源摘要仍需手动处理入口")
+    }
+
     @Test fun bodyAndSummaryRetainTheirOwnReadingNotes() {
         val loading = ArticleAiView(ArticleBodyKind.BODY, ArticleLanguage.FOREIGN, 20, null, null,
             false, false, false, "running", null, null, "")

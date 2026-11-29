@@ -46,6 +46,14 @@ class ArticleReaderAiLiveTest {
                 assertTrue(translation.contains("https://example.com/library") && translation.contains("max_books = 5"))
                 assertTrue(translation.contains("儿童"))
 
+                // A foreign title travels with the same translation request and comes back in Chinese.
+                val titled = request(service, config, short, english,
+                    title = "Introducing kido, a sub-second macOS micro-VM runtime")
+                val translatedTitle = assertNotNull(titled.title, "Translation request must return the translated title")
+                assertTrue(translatedTitle.any { it in '\u4e00'..'\u9fff' })
+                assertFalse(translatedTitle.any { it == '\n' })
+                assertNotNull(titled.translation)
+
                 val longEnglish = english + "\n\n" + """
                     The city council approved a renovation plan after public consultation. Staff will offer guided tours
                     of the restored building during the first month. The basement now houses the local history collection,
@@ -71,9 +79,15 @@ class ArticleReaderAiLiveTest {
         }
     }
 
-    private suspend fun request(service: ArticleAiRemote, config: Ai_config, mode: ArticleAiMode, body: String): ArticleAiOutput {
+    private suspend fun request(
+        service: ArticleAiRemote,
+        config: Ai_config,
+        mode: ArticleAiMode,
+        body: String,
+        title: String? = null,
+    ): ArticleAiOutput {
         val limits = articleModelLimits(config.model_name)
-        val inputs = assertNotNull(articleReadingInputs(body, mode, limits))
+        val inputs = assertNotNull(articleReadingInputs(body, mode, limits, title))
         // Do not emit the provider error or HTTP payload to the test report.
         return try {
             requestFullArticleReading(limits, inputs) { sectionMode, input -> service.request(config, sectionMode, input) }

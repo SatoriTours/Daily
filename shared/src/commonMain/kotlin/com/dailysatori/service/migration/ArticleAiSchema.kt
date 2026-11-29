@@ -34,6 +34,7 @@ internal object ArticleAiSchema {
           id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
           article_id INTEGER NOT NULL,
           body_hash TEXT NOT NULL,
+          title_key TEXT NOT NULL DEFAULT '',
           mode TEXT NOT NULL,
           version INTEGER NOT NULL,
           target TEXT NOT NULL,

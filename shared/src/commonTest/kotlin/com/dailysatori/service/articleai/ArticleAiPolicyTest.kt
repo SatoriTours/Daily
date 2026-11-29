@@ -2,6 +2,14 @@ package com.dailysatori.service.articleai
 
 import kotlin.test.*
 
+private val READABLE_PREVIEW = """
+Introducing kido, a sub-second macOS micro-VM runtime that runs unmodified Linux binaries on Apple silicon. Each machine boots in well under a second and stays isolated from the host.
+
+kido talks to Apple's Virtualization framework directly instead of shipping a custom hypervisor. A small CLI starts, pauses and snapshots machines, and everything runs locally.
+
+The project is open source, with API documentation and examples at https://github.com/example/kido.
+""".trimIndent()
+
 class ArticleAiPolicyTest {
     @Test fun readingPlanUsesBodyLengthAndOnlyRequestsMissingResults() {
         assertNull(analyzeArticleBody("图".repeat(300)).automatic(false))
@@ -55,6 +63,45 @@ class ArticleAiPolicyTest {
     @Test fun ignoresLayoutButNotLinkTargetsInFingerprint() {
         assertEquals(analyzeArticleBody("新闻  正文\n\n测试").hash, analyzeArticleBody("新闻 正文 测试").hash)
         assertNotEquals(analyzeArticleBody("[正文](https://a.com)").hash, analyzeArticleBody("[正文](https://b.com)").hash)
+    }
+
+    @Test fun readableForeignPreviewIsAutoTranslatableSeparatelyFromTheSummaryLengthThreshold() {
+        // 真实样本量级：约 60 词、三段、末尾 URL，按正文阈值仍算短文。
+        val preview = analyzeArticleBody(READABLE_PREVIEW, ArticleBodyKind.PREVIEW, analyzeIncomplete = true)
+        assertEquals(ArticleBodyKind.PREVIEW, preview.kind)
+        assertTrue(preview.isShort)
+        assertEquals(ArticleAiMode.TRANSLATION, preview.automatic(hasSummary = false))
+        val teaser = analyzeArticleBody("A short preview paragraph in English.", ArticleBodyKind.PREVIEW,
+            analyzeIncomplete = true)
+        assertNull(teaser.automatic(hasSummary = false))
+        assertNull(analyzeArticleBody("A release note with two sentences. Still far too little prose.",
+            ArticleBodyKind.PREVIEW, analyzeIncomplete = true).automatic(false))
+        assertNull(analyzeArticleBody(READABLE_PREVIEW, ArticleBodyKind.UNVERIFIED, analyzeIncomplete = true)
+            .automatic(false))
+        assertNull(analyzeArticleBody("中文预览。".repeat(60), ArticleBodyKind.PREVIEW, analyzeIncomplete = true)
+            .automatic(false))
+        assertNull(analyzeArticleBody("# Access denied\nPlease verify you are human",
+            ArticleBodyKind.PREVIEW, analyzeIncomplete = true).automatic(false))
+    }
+
+    @Test fun titleIdentitySeparatesDifferentTitlesAndIgnoresBrandNames() {
+        assertEquals(articleTitleKey("Library Reopens Today"), articleTitleKey("  Library   Reopens Today "))
+        assertNotEquals(articleTitleKey("Library Reopens Today"), articleTitleKey("Library Reopens Tomorrow"))
+        assertEquals("", articleTitleKey("GPT-5"))
+        assertEquals("", articleTitleKey(null))
+    }
+
+    @Test fun onlyForeignTitlesNeedTranslatedTitles() {
+        assertTrue(articleTitleNeedsTranslation("Introducing kido, a sub-second macOS micro-VM runtime"))
+        assertTrue(articleTitleNeedsTranslation("Library Reopens Today"))
+        assertTrue(articleTitleNeedsTranslation("Seoul Biosys"))
+        assertTrue(articleTitleNeedsTranslation("東京大学が新研究を発表"))
+        assertFalse(articleTitleNeedsTranslation("英伟达发布 Blackwell 新平台"))
+        assertFalse(articleTitleNeedsTranslation("GPT-5"))
+        assertFalse(articleTitleNeedsTranslation("Kindo"))
+        assertFalse(articleTitleNeedsTranslation("macOS 26"))
+        assertFalse(articleTitleNeedsTranslation(""))
+        assertFalse(articleTitleNeedsTranslation(null))
     }
 
     @Test fun budgetUsesCompletePrefix() {

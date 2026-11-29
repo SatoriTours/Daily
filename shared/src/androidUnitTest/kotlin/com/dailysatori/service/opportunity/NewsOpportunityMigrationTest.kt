@@ -30,7 +30,7 @@ class NewsOpportunityMigrationTest {
         settings.upsert(LEGACY_KEY, original)
         migrate(driver, settings)
 
-        assertEquals("55", settings.get(SettingKeys.schemaVersion))
+        assertEquals(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString(), settings.get(SettingKeys.schemaVersion))
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { fresh ->
             DailySatoriDatabase.Schema.create(fresh)
             assertEquals(opportunityDdl(fresh), opportunityDdl(driver))
@@ -55,7 +55,7 @@ class NewsOpportunityMigrationTest {
         }
         withV54 { driver, settings ->
             migrate(driver, settings)
-            assertEquals("55", settings.get(SettingKeys.schemaVersion))
+            assertEquals(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString(), settings.get(SettingKeys.schemaVersion))
             assertEquals(OpportunityArchive(), store(driver).load())
         }
     }
@@ -101,7 +101,7 @@ class NewsOpportunityMigrationTest {
 
         settings.upsert(LEGACY_KEY, manifest)
         migrate(driver, settings)
-        assertEquals("55", settings.get(SettingKeys.schemaVersion))
+        assertEquals(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString(), settings.get(SettingKeys.schemaVersion))
         assertEquals(expected, store(driver).load())
     }
 
@@ -134,7 +134,7 @@ class NewsOpportunityMigrationTest {
             "News_opportunity_archive_v1:chunk:0")
         unrelated.forEach { settings.upsert(it, "不相关") }
         migrate(driver, settings)
-        assertEquals("55", settings.get(SettingKeys.schemaVersion))
+        assertEquals(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString(), settings.get(SettingKeys.schemaVersion))
         assertEquals(OpportunityArchive(), store(driver).load())
         unrelated.forEach { assertEquals("不相关", settings.get(it)) }
     }

@@ -52,10 +52,26 @@ class ArticleAiOutputValidationTest {
         assertEquals(translated, request(translated).translation)
     }
 
-    private suspend fun request(translation: String, original: String = source, extra: Boolean = false): ArticleAiOutput {
+    @Test fun translatedTitleComesFromTheSameTranslationRequest() = runBlocking<Unit> {
+        val title = "Introducing kido, a sub-second macOS micro-VM runtime"
+        val translated = "翻修后重新开放的公共图书馆"
+        assertEquals(translated, request(complete, requestedTitle = title, responseTitle = translated).title)
+        assertFailsWith<InvalidArticleAiOutput> { request(complete, requestedTitle = title) }
+        assertFailsWith<InvalidArticleAiOutput> { request(complete, requestedTitle = title, responseTitle = title) }
+        assertFailsWith<InvalidArticleAiOutput> { request(complete, responseTitle = translated) }
+    }
+
+    private suspend fun request(
+        translation: String,
+        original: String = source,
+        extra: Boolean = false,
+        requestedTitle: String? = null,
+        responseTitle: String? = null,
+    ): ArticleAiOutput {
         val content = buildJsonObject {
             put("summary", "图书馆重新开放。")
             put("translation", translation)
+            responseTitle?.let { put("title", it) }
             if (extra) put("unexpected", "extra")
         }.toString()
         val response = buildJsonObject {
@@ -68,7 +84,7 @@ class ArticleAiOutputValidationTest {
             HttpClient(MockEngine { respond(response.toString()) }).use { http ->
                 val remote = ConfiguredArticleAiRemote(AiConfigService(AIConfigRepository(DailySatoriDatabase(driver))), AiService(http))
                 remote.request(Ai_config(1, "openai", "https://example.org/v1", "test", "test", 1, 0, 0),
-                    ArticleAiMode.BOTH, ArticleAiInput(original, false, 500, 2000))
+                    ArticleAiMode.BOTH, ArticleAiInput(original, false, 500, 2000, requestedTitle))
             }
         }
     }

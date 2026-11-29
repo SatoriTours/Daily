@@ -253,6 +253,10 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
         q.updateArticleMarkdownIfOriginalMatches(markdown, kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), id, original)
     }
 
+    fun updateAiTitleIfOriginalMatches(id: Long, original: String, title: String) {
+        q.updateArticleAiTitleIfOriginalMatches(title, kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), id, original)
+    }
+
     fun updateStatusIfOriginalMatches(id: Long, original: String, status: String) {
         q.updateArticleStatusIfOriginalMatches(status, kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), id, original)
     }

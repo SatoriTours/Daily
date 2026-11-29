@@ -5,6 +5,7 @@ import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.service.ai.AiHttpFailure
 import com.dailysatori.service.asynctask.*
+import com.dailysatori.shared.db.Ai_config
 import com.dailysatori.shared.db.Article
 import com.dailysatori.shared.db.Article_ai_job
 import kotlinx.coroutines.CancellationException
@@ -89,11 +90,13 @@ class ArticleAiQueue(
             AsyncTaskExecutionResult.Yield((next - now()).coerceAtLeast(500))
     }
 
-    private fun current(job: Article_ai_job): ArticleBody? =
-        repo.candidates(job).asSequence().mapNotNull(articles::getById).map(repo::input)
-            .firstOrNull {
-                it.hash == job.body_hash && it.manualProcessable() &&
-                    (it.kind == ArticleBodyKind.BODY || job.priority == ArticleAiRepository.MANUAL)
+    private fun current(job: Article_ai_job): Pair<Article, ArticleBody>? =
+        repo.candidates(job).asSequence().mapNotNull { id -> articles.getById(id)?.let { it to repo.input(it) } }
+            .firstOrNull { (article, body) ->
+                body.hash == job.body_hash && articleTitleKey(article.title) == job.title_key &&
+                    body.manualProcessable() &&
+                    (body.kind == ArticleBodyKind.BODY || body.autoTranslatable() ||
+                        job.priority == ArticleAiRepository.MANUAL)
             }
 
     private fun processConfig(job: Article_ai_job) = remote.config().also {
@@ -103,27 +106,39 @@ class ArticleAiQueue(
         }
     }
 
+    private data class JobPlan(
+        val job: Article_ai_job,
+        val config: Ai_config,
+        val inputs: List<Pair<ArticleAiMode, ArticleAiInput>>,
+        val auditId: Long,
+        val sourceTitle: String?,
+    )
+
     private suspend fun process(lease: AsyncTaskExecutionLease?): Long? {
         val start = fenced(lease) {
             if (repo.blocked().isNotEmpty()) return@fenced null
             // The reporter may suspend. Select and start in the same transaction so any new
             // manual intent/priority or history pause is respected before the paid boundary.
             val job = repo.pick(now()) ?: return@fenced null
-            val body = current(job)
-            if (body == null) {
+            val source = current(job)
+            if (source == null) {
                 repo.finish(job, "obsolete")
                 return@fenced null
             }
+            val (article, body) = source
             val config = processConfig(job) ?: return@fenced null
-            val inputs = articleReadingInputs(body.markdown, ArticleAiMode.valueOf(job.mode), articleModelLimits(config.model_name))
+            val mode = ArticleAiMode.valueOf(job.mode)
+            // The translated title rides with the first section, so a legacy translation without one is repaired too.
+            val title = article.title?.takeIf { mode.translation && articleTitleNeedsTranslation(it) }
+            val inputs = articleReadingInputs(body.markdown, mode, articleModelLimits(config.model_name), title)
             if (inputs == null) {
                 repo.finish(job, "failed", "budget")
                 return@fenced null
             }
-            job to Triple(config, inputs, repo.begin(job, now()))
+            JobPlan(job, config, inputs, repo.begin(job, now()), title)
         } ?: return null
-        val (job, prepared) = start
-        val (config, inputs, auditId) = prepared
+        val (job, config, inputs, auditId) = start
+        val sourceTitle = start.sourceTitle
         val usages = mutableListOf<ArticleAiUsage>()
         try {
             val output = requestFullArticleReading(articleModelLimits(config.model_name), inputs) { mode, input ->
@@ -133,7 +148,8 @@ class ArticleAiQueue(
             fenced(lease) {
                 val valid = current(job) != null
                 repo.audit(auditId, if (valid) "succeeded" else "obsolete", combinedUsage(usages))
-                if (valid) repo.save(job, output, partial = false)
+                // Saving under the request-time title keeps a title edit during the request out of this row.
+                if (valid) repo.save(job, output, sourceTitle, partial = false)
                 repo.finish(job, if (valid) "succeeded" else "obsolete")
             }
         } catch (cancelled: CancellationException) {
@@ -184,7 +200,7 @@ internal suspend fun requestFullArticleReading(
     val summary = if (summaries.size <= 1) summaries.singleOrNull()
         else summarizeSections(limits, summaries, request)
     val translation = outputs.mapNotNull { it.translation }.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
-    return ArticleAiOutput(summary, translation, ArticleAiUsage())
+    return ArticleAiOutput(summary, translation, ArticleAiUsage(), outputs.firstNotNullOfOrNull { it.title })
 }
 
 private suspend fun summarizeSections(

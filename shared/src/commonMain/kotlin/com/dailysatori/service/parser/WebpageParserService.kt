@@ -1,6 +1,7 @@
 package com.dailysatori.service.parser
 
 import com.dailysatori.service.articleai.analyzeArticleBody
+import com.dailysatori.service.articleai.articleDisplayTitleNeedsTranslation
 
 import com.dailysatori.data.repository.reusableOriginalBody
 
@@ -400,11 +401,16 @@ class WebpageParserService(
             val needsSummary = !retranslate && plan?.summary == true
             val needsTranslation = retranslate || (plan?.translation == true &&
                 (forceAi || !sameOriginal || hasMissingEnglishArticleTranslation(original, article.ai_content, article.ai_markdown_content)))
+            // A stored foreign title (even when it equals the source title) is not a Chinese display title.
+            // A title-only repair must not re-run the whole body translation.
+            val translationPresent = articleTranslationMarkdown(original, article.ai_markdown_content) != null
+            val needsTitle = !needsSummary && (needsTranslation || translationPresent) &&
+                articleDisplayTitleNeedsTranslation(extracted?.title ?: article.title, article.ai_title)
             if (!retranslate && plan?.translation != true) {
                 articleRepo.updateMarkdownIfOriginalMatches(articleId, sourceSnapshot, original)
             }
-            if (needsSummary || needsTranslation) runArticleAi(article, extracted, sourceSnapshot, original,
-                needsSummary, needsTranslation, forceAi || retranslate)
+            if (needsSummary || needsTranslation || needsTitle) runArticleAi(article, extracted, sourceSnapshot, original,
+                needsSummary, needsTranslation, forceAi || retranslate, needsTitle)
             ensureSourceCurrent(articleId, sourceSnapshot)
             articleRepo.updateStatusIfOriginalMatches(articleId, sourceSnapshot, "completed")
             ensureSourceCurrent(articleId, sourceSnapshot)
@@ -419,7 +425,7 @@ class WebpageParserService(
 
     private suspend fun runArticleAi(
         article: Article, extracted: ExtractedContent?, sourceSnapshot: String, original: String,
-        needsSummary: Boolean, needsTranslation: Boolean, forceAi: Boolean,
+        needsSummary: Boolean, needsTranslation: Boolean, forceAi: Boolean, needsTitle: Boolean,
     ) {
         val articleId = article.id
         val config = aiConfigService.getConfig(AiPurpose.EXTERNAL_CONTENT)
@@ -445,6 +451,12 @@ class WebpageParserService(
                 ensureSourceCurrent(articleId, sourceSnapshot)
                 setProcessingState(articleId, "aiProcessing", "Content ready")
             },
+            onTitle = { title ->
+                ensureSourceCurrent(articleId, sourceSnapshot)
+                articleRepo.updateAiTitleIfOriginalMatches(articleId, sourceSnapshot, title)
+                ensureSourceCurrent(articleId, sourceSnapshot)
+                setProcessingState(articleId, "aiProcessing", "Title ready")
+            },
             onProgress = { setProcessingState(articleId, "aiProcessing", it) },
             ensureCurrent = { ensureSourceCurrent(articleId, sourceSnapshot) },
             sourceUrl = article.url.orEmpty(),
@@ -452,6 +464,7 @@ class WebpageParserService(
             keepOverview = !needsSummary,
             keepMarkdown = !needsTranslation,
             translate = needsTranslation,
+            needsTitle = needsTitle,
         )
     }
 
@@ -676,7 +689,12 @@ class WebpageParserService(
             val missingTranslation = hasMissingEnglishArticleTranslation(body, article.ai_content, article.ai_markdown_content)
             if (retranslate && (missingTranslation || articleTranslationMarkdown(body, article.ai_markdown_content) == null)) return
             val plan = analyzeArticleBody(body).automatic(usableSummary)
-            if (!retranslate && article.status == "completed" && plan?.summary != true && !missingTranslation) return
+            // A translated article whose stored title is still the foreign source gets a title-only repair.
+            val titleMissing = !retranslate && plan?.summary != true &&
+                articleTranslationMarkdown(body, article.ai_markdown_content) != null &&
+                articleDisplayTitleNeedsTranslation(article.title, article.ai_title)
+            if (!retranslate && article.status == "completed" && plan?.summary != true &&
+                !missingTranslation && !titleMissing) return
             val expectedSourceHash = remoteArticleSyncRepo?.findByArticleId(articleId)?.source_content_hash.orEmpty()
             remoteArticleSyncRepo?.markProcessing(articleId)
             articleRepo.update(

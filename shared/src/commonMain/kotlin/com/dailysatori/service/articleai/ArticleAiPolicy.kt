@@ -18,8 +18,22 @@ data class ArticleBody(
 ) {
     val isShort: Boolean get() = units <= if (language == ArticleLanguage.FOREIGN) 150 else 300
 
-    fun automatic(hasSummary: Boolean): ArticleAiMode? =
-        if (kind == ArticleBodyKind.BODY) readingMode(hasSummary) else null
+    fun automatic(hasSummary: Boolean): ArticleAiMode? = when {
+        kind == ArticleBodyKind.BODY -> readingMode(hasSummary)
+        autoTranslatable() -> ArticleAiMode.TRANSLATION
+        else -> null
+    }
+
+    /**
+     * A foreign preview or source summary with readable prose is worth translating even though it is not a
+     * full body. This threshold is independent from [isShort], which still decides summary/translation
+     * planning for complete bodies. It stays labeled as a preview; one-line teasers remain manual.
+     */
+    fun autoTranslatable(): Boolean = readableForeignPreview()
+
+    fun readableForeignPreview(): Boolean = markdown.isNotBlank() &&
+        kind in setOf(ArticleBodyKind.PREVIEW, ArticleBodyKind.SOURCE_SUMMARY) &&
+        language == ArticleLanguage.FOREIGN && units >= READABLE_PREVIEW_UNITS
 
     fun readingMode(hasSummary: Boolean): ArticleAiMode? = when {
         language == ArticleLanguage.CHINESE && !isShort && !hasSummary -> ArticleAiMode.SUMMARY
@@ -85,6 +99,40 @@ fun analyzeArticleBody(
         chinese + other.size + words.findAll(prose.replace(han, " ").replace(Regex("[^ぁ-ヿ가-힣]+"), " ")).count())
 }
 
+/**
+ * Only a title with actual foreign prose needs a translated line. A short product or brand name reads
+ * the same in Chinese, and forcing a translation for it would reject a perfectly good translation.
+ */
+fun articleTitleNeedsTranslation(title: String?): Boolean {
+    val value = title?.trim().orEmpty()
+    if (value.isEmpty() || analyzeArticleBody(value).language != ArticleLanguage.FOREIGN) return false
+    // A short phrase such as "Library Reopens Today" is prose and needs a translated line. A single
+    // token such as "GPT-5", "Kindo" or "macOS 26" is a product identifier that reads the same in Chinese.
+    return words.findAll(value).take(2).count() >= 2 || kana.containsMatchIn(value) || hangul.containsMatchIn(value)
+}
+
+/** The normalized original title that title-aware reading tasks use as their identity. */
+fun normalizedArticleTitle(title: String): String = title.trim().replace(whitespace, " ")
+
+/**
+ * Identity of the title a reading task covers: the normalized source-title fingerprint, or "" when no
+ * translated title is needed. Tasks with the same body and identity may merge; different titles may not,
+ * and a title edit must not inherit or overwrite another title's work.
+ */
+fun articleTitleKey(title: String?): String {
+    val value = title?.trim().orEmpty()
+    if (!articleTitleNeedsTranslation(value)) return ""
+    return sha256Hex(normalizedArticleTitle(value))
+}
+
+/** A stored display title is usable when it is not itself a foreign prose title. */
+fun isUsableTranslatedTitle(title: String?): Boolean =
+    !title.isNullOrBlank() && !articleTitleNeedsTranslation(title)
+
+/** A foreign prose title needs its own translated line unless a Chinese display title is already stored. */
+fun articleDisplayTitleNeedsTranslation(sourceTitle: String?, storedTitle: String?): Boolean =
+    articleTitleNeedsTranslation(sourceTitle) && !isUsableTranslatedTitle(storedTitle)
+
 /** A preview or unverified snapshot still carries paragraphs the user may explicitly process. */
 fun ArticleBody.manualProcessable(): Boolean =
     markdown.isNotBlank() && (kind == ArticleBodyKind.BODY || kind == ArticleBodyKind.PREVIEW ||
@@ -101,7 +149,17 @@ private fun fingerprintText(body: String): String = buildString {
 }.trim()
 
 data class ArticleModelLimits(val context: Int, val output: Int)
-data class ArticleAiInput(val body: String, val partial: Boolean, val estimatedTokens: Int, val maxOutput: Int)
+data class ArticleAiInput(
+    val body: String,
+    val partial: Boolean,
+    val estimatedTokens: Int,
+    val maxOutput: Int,
+    /** Source title, present only when the same request must also return its translation. */
+    val title: String? = null,
+)
+
+/** Foreign words that make a preview or source summary readable prose rather than a one-line teaser. */
+private const val READABLE_PREVIEW_UNITS = 40
 
 private const val ARTICLE_HARD_LIMIT = 12_000
 private const val PROMPT_RESERVE = 1024
@@ -111,18 +169,25 @@ private const val JSON_RESERVE = 128
 // No matching tokenizer ships in the app. Byte length conservatively bounds byte-level tokenizers.
 fun articleTokenEstimate(value: String): Int = value.encodeToByteArray().size
 
-fun articleAiInput(body: String, mode: ArticleAiMode, limits: ArticleModelLimits): ArticleAiInput? {
+fun articleAiInput(
+    body: String,
+    mode: ArticleAiMode,
+    limits: ArticleModelLimits,
+    title: String? = null,
+): ArticleAiInput? {
     val fixed = JSON_RESERVE + if (mode.summary) SUMMARY_RESERVE else 0
     if (fixed > limits.output) return null
+    val titleTokens = title?.takeIf { it.isNotBlank() }?.let(::articleTokenEstimate) ?: 0
     // Translation may grow (Chinese UTF-8, escaping, preserved Markdown). Reserve twice the input.
     val limit = minOf(ARTICLE_HARD_LIMIT,
-        (limits.context - PROMPT_RESERVE - fixed) / if (mode.translation) 3 else 1,
+        (limits.context - PROMPT_RESERVE - fixed - titleTokens) / if (mode.translation) 3 else 1,
         if (mode.translation) (limits.output - fixed) / 2 else ARTICLE_HARD_LIMIT)
     if (limit <= 0) return null
     val tokens = articleTokenEstimate(body)
     val prefix = if (tokens <= limit) body else completeArticlePrefix(body, limit) ?: return null
     val used = articleTokenEstimate(prefix)
-    return ArticleAiInput(prefix, tokens > limit, used, fixed + if (mode.translation) used * 2 else 0)
+    return ArticleAiInput(prefix, tokens > limit, used + titleTokens,
+        fixed + if (mode.translation) used * 2 else 0, title?.takeIf { it.isNotBlank() })
 }
 
 /** Partition an over-budget document without treating a valid prefix as a full translation. */
@@ -130,13 +195,17 @@ internal fun articleReadingInputs(
     body: String,
     mode: ArticleAiMode,
     limits: ArticleModelLimits,
+    title: String? = null,
 ): List<Pair<ArticleAiMode, ArticleAiInput>>? {
-    articleAiInput(body, mode, limits)?.takeUnless { it.partial }?.let { return listOf(mode to it) }
+    articleAiInput(body, mode, limits, title)?.takeUnless { it.partial }?.let { return listOf(mode to it) }
     val inputs = mutableListOf<Pair<ArticleAiMode, ArticleAiInput>>()
     var rest = body
+    // A translated title is requested once, with the first section, not once per section.
+    var nextTitle = title
     while (rest.isNotBlank()) {
-        val part = articleAiInput(rest, mode, limits) ?: return null
+        val part = articleAiInput(rest, mode, limits, nextTitle) ?: return null
         inputs += mode to part.copy(partial = false)
+        nextTitle = null
         rest = rest.substring(part.body.length).trimStart()
     }
     return inputs.takeIf { it.isNotEmpty() }

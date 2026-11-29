@@ -79,6 +79,65 @@ class ArticleAiProcessorTest {
         }
     }
 
+    @Test fun translationOnlyRunAlsoPublishesTheChineseTitle() = runBlocking {
+        withProcessor({ request ->
+            when {
+                system(request).contains("中文标题译者") -> """{"title":"可靠的软件处理流程"}"""
+                system(request).contains("忠实翻译") -> translationResponse("可靠的软件处理流程译文。")
+                else -> overviewResponse()
+            }
+        }) { processor, requests, _ ->
+            val source = "This is an English article about reliable software processing and recovery."
+            var title = ""
+            var markdown = ""
+            processor.process(30, source, "Reliable software processing", config,
+                keepOverview = true, needsTitle = true, onTitle = { title = it }, onMarkdown = { markdown = it })
+            assertEquals("可靠的软件处理流程", title)
+            assertEquals("可靠的软件处理流程译文。", markdown)
+            assertEquals(2, requests.size)
+        }
+    }
+
+    @Test fun failedTitleRequestKeepsThePublishedTranslation() = runBlocking {
+        withProcessor({ request ->
+            if (system(request).contains("中文标题译者")) "invalid json"
+            else translationResponse("可靠的软件处理流程译文。")
+        }) { processor, _, _ ->
+            var markdown = ""
+            var title = ""
+            assertFailsWith<ArticleAiProcessingException> {
+                processor.process(31, "This is an English article about reliable software processing.",
+                    "Reliable processing", config, keepOverview = true, needsTitle = true,
+                    onTitle = { title = it }, onMarkdown = { markdown = it })
+            }
+            assertEquals("可靠的软件处理流程译文。", markdown)
+            assertEquals("", title)
+        }
+    }
+
+    @Test fun failedTitleCanBeRetriedWithoutRepeatingTheBodyTranslation() = runBlocking {
+        var titleResponse = "invalid json"
+        val source = "This is an English article about reliable software processing and recovery."
+        withProcessor({ request ->
+            if (system(request).contains("中文标题译者")) titleResponse
+            else translationResponse("可靠的软件处理流程译文。")
+        }) { processor, requests, _ ->
+            var markdown = ""
+            assertFailsWith<ArticleAiProcessingException> {
+                processor.process(32, source, "Reliable software processing", config, keepOverview = true,
+                    needsTitle = true, onTitle = {}, onMarkdown = { markdown = it })
+            }
+            assertEquals("可靠的软件处理流程译文。", markdown)
+            titleResponse = """{"title":"可靠的软件处理流程"}"""
+            var title = ""
+            val paidBefore = requests.size
+            processor.process(32, source, "Reliable software processing", config, keepOverview = true,
+                needsTitle = true, onTitle = { title = it }, onMarkdown = { markdown = it })
+            assertEquals("可靠的软件处理流程", title)
+            assertEquals(paidBefore + 1, requests.size, "标题重试不应重复正文翻译")
+        }
+    }
+
     @Test fun translationDoesNotPublishRepeatedSeoulBiosysParagraphsOrAccidentalTitle() = runBlocking {
         val original = "Seoul Biosys has commenced the production of micro LEDs that generate white light without rare earth elements. " +
             "The technology enables chips smaller than 100 micrometers without additional packaging."

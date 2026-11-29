@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS article_ai_job (
   id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
   article_id INTEGER NOT NULL,
   body_hash TEXT NOT NULL,
+  -- Title identity of the reading task: normalized source-title fingerprint, empty when no title is needed.
+  title_key TEXT NOT NULL DEFAULT '',
   mode TEXT NOT NULL,
   version INTEGER NOT NULL,
   target TEXT NOT NULL,
@@ -76,6 +78,9 @@ ON CONFLICT(body_hash,kind,version,target) DO UPDATE SET markdown=excluded.markd
 articleAiJobs:
 SELECT * FROM article_ai_job WHERE body_hash = ? AND version = ? AND target = ? ORDER BY id DESC;
 
+articleAiJobsForTitle:
+SELECT * FROM article_ai_job WHERE body_hash = ? AND title_key = ? AND version = ? AND target = ? ORDER BY id DESC;
+
 articleAiObserve:
 SELECT article.*, article_ai_source.*, article_ai_job.*, article_ai_result.*
 FROM article LEFT JOIN article_ai_source ON article.id = article_ai_source.article_id
@@ -91,13 +96,13 @@ articleAiLastId:
 SELECT last_insert_rowid();
 
 addArticleAiJob:
-INSERT INTO article_ai_job(article_id, body_hash, mode, version, target, priority) VALUES (?, ?, ?, ?, ?, ?);
+INSERT INTO article_ai_job(article_id, body_hash, title_key, mode, version, target, priority) VALUES (?, ?, ?, ?, ?, ?, ?);
 
 raiseArticleAiPriority:
 UPDATE article_ai_job SET priority = 3 WHERE id = ? AND state = 'queued';
 
 replaceQueuedArticleAiIntent:
-UPDATE article_ai_job SET article_id = ?, mode = ?, priority = 3
+UPDATE article_ai_job SET article_id = ?, title_key = ?, mode = ?, priority = 3
 WHERE id = ? AND state = 'queued' AND requests = 0;
 
 pickArticleAiJob:

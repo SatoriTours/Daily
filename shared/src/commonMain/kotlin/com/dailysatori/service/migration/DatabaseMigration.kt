@@ -186,6 +186,7 @@ class DatabaseMigration(
         if (currentVersion < 53) migrateV52ToV53()
         if (currentVersion < 54) migrateV53ToV54()
         if (currentVersion < 55) migrateV54ToV55()
+        if (currentVersion < 56) migrateV55ToV56()
         DatabaseSchemaInventory.validate(driver)
 
         // Metadata commits only after the complete target is verified.
@@ -1276,6 +1277,45 @@ class DatabaseMigration(
      * V49 -> V50: the gap generation gets its own fixed target, so a later entry document can never
      * widen what a promotion is allowed to close. Only one progress column is added.
      */
+    /**
+     * V55 -> V56: article AI tasks carry their own title identity. A queued task keeps running under the
+     * title its owner has at upgrade time (V55 stored no title snapshot), so a pending manual translation
+     * is not discarded. Job id, state, priority and intent stay untouched; failed and finished rows keep
+     * the empty identity. Per-row updates run inside the migration transaction and are idempotent.
+     */
+    private fun migrateV55ToV56() {
+        try {
+            if (tableExists("article_ai_job")) {
+                addColumnIfMissing("article_ai_job", "title_key", "TEXT NOT NULL DEFAULT ''")
+            } else {
+                // A missing table is rebuilt through the same initializer earlier versions use.
+                ArticleAiSchema.create(driver)
+            }
+            backfillQueuedArticleAiTitleKeys()
+        } catch (error: Exception) {
+            log.e(error) { "Migration V55 -> V56: article AI title identity" }
+            throw error
+        }
+    }
+
+    private fun backfillQueuedArticleAiTitleKeys() {
+        val queued = mutableListOf<Pair<Long, String?>>()
+        driver.executeQuery<Unit>(null,
+            "SELECT job.id, article.title FROM article_ai_job job " +
+                "JOIN article ON article.id = job.article_id " +
+                "WHERE job.title_key = '' AND job.state = 'queued' ORDER BY job.id",
+            { cursor ->
+                while (cursor.next().value) queued += (cursor.getLong(0) ?: 0L) to cursor.getString(1)
+                QueryResult.Value(Unit)
+            }, 0)
+        queued.forEach { (jobId, title) ->
+            val titleKey = com.dailysatori.service.articleai.articleTitleKey(title)
+            if (titleKey.isEmpty()) return@forEach
+            runSql("UPDATE article_ai_job SET title_key = '" + titleKey.sqlEscaped() + "' " +
+                "WHERE id = " + jobId + " AND title_key = '' AND state = 'queued'")
+        }
+    }
+
     private fun migrateV54ToV55() {
         try {
             DatabaseSchemaInventory.createOpportunityObjects(driver)
@@ -1479,6 +1519,9 @@ class DatabaseMigration(
             log.w(e) { "Could not create assistant privacy storage" }
         }
     }
+
+    private fun tableExists(table: String): Boolean =
+        queryLong("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '" + table.sqlEscaped() + "'") > 0
 
     private fun addColumnIfMissing(table: String, column: String, definition: String) {
         var exists = false

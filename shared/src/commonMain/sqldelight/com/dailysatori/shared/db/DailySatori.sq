@@ -1252,6 +1252,9 @@ UPDATE article SET ai_title = ?, ai_content = ?, updated_at = ? WHERE id = ? AND
 updateArticleMarkdownIfOriginalMatches:
 UPDATE article SET ai_markdown_content = ?, updated_at = ? WHERE id = ? AND original_markdown_content = ?;
 
+updateArticleAiTitleIfOriginalMatches:
+UPDATE article SET ai_title = ?, updated_at = ? WHERE id = ? AND original_markdown_content = ?;
+
 updateArticleStatusIfOriginalMatches:
 UPDATE article SET status = ?, updated_at = ? WHERE id = ? AND original_markdown_content = ?;
 

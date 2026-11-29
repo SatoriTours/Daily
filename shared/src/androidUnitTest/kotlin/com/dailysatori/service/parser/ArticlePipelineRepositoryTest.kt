@@ -90,6 +90,138 @@ class ArticlePipelineRepositoryTest {
         }
     }
 
+    @Test fun translationOnlyReprocessAddsAChineseDisplayTitle() = runBlocking {
+        withArticle { db, articles, _, _ ->
+            val body = "The city library reopens on May 13 after repairs.\n\n" +
+                "The children's room is on the second floor."
+            val translation = "市立图书馆在翻修后于五月十三日重新开放。\n\n儿童阅览室位于二楼。"
+            var titleRequests = 0
+            HttpClient(MockEngine {
+                val request = it.body.toByteArray().decodeToString()
+                when {
+                    request.contains("中文标题译者") -> {
+                        titleRequests++
+                        respondCompletion("""{"title":"市立图书馆重新开放"}""")
+                    }
+                    request.contains("忠实翻译") ->
+                        respondCompletion(buildJsonObject { put("complete", true); put("markdown", translation) }.toString())
+                    else -> respondOverview("市立图书馆", "图书馆重新开放。")
+                }
+            }).use { client ->
+                val legacy = articles.insert(title = "Historical library notice for readers",
+                    url = "https://example.com/historical-title", aiContent = "图书馆将在五月重新开放。",
+                    aiMarkdownContent = "图书馆将在五月重新开放。", status = "completed")
+                articles.updateOriginalMarkdownContent(legacy, body)
+                parser(db, client).reprocessArticle(legacy)
+                val saved = assertNotNull(articles.getById(legacy))
+                assertEquals("市立图书馆重新开放", saved.ai_title)
+                assertEquals(1, titleRequests)
+                assertEquals(translation, articleTranslationMarkdown(body, saved.ai_markdown_content))
+                assertEquals("图书馆将在五月重新开放。", saved.ai_content)
+            }
+        }
+    }
+
+    @Test fun storedForeignAiTitleIsNotMistakenForAChineseTitle() = runBlocking {
+        withArticle { db, articles, _, _ ->
+            val body = "The city library reopens on May 13 after repairs.\n\n" +
+                "The children's room is on the second floor."
+            val translation = "市立图书馆在翻修后于五月十三日重新开放。\n\n儿童阅览室位于二楼。"
+            var titleRequests = 0
+            HttpClient(MockEngine {
+                val request = it.body.toByteArray().decodeToString()
+                when {
+                    request.contains("中文标题译者") -> {
+                        titleRequests++
+                        respondCompletion("""{"title":"市立图书馆重新开放"}""")
+                    }
+                    request.contains("忠实翻译") ->
+                        respondCompletion(buildJsonObject { put("complete", true); put("markdown", translation) }.toString())
+                    else -> respondOverview("市立图书馆", "图书馆重新开放。")
+                }
+            }).use { client ->
+                val legacy = articles.insert(title = "Historical library notice for readers",
+                    aiTitle = "Historical library notice for readers",
+                    url = "https://example.com/foreign-ai-title", aiContent = "图书馆将在五月重新开放。",
+                    aiMarkdownContent = "图书馆将在五月重新开放。", status = "completed")
+                articles.updateOriginalMarkdownContent(legacy, body)
+                parser(db, client).reprocessArticle(legacy)
+                assertEquals("市立图书馆重新开放", assertNotNull(articles.getById(legacy)).ai_title)
+                assertEquals(1, titleRequests)
+            }
+        }
+    }
+
+    @Test fun shortForeignProseTitleIsTranslatedInTheLocalPath() = runBlocking {
+        withArticle { db, articles, _, _ ->
+            val body = "The city library reopens on May 13 after repairs.\n\n" +
+                "The children's room is on the second floor."
+            val translation = "市立图书馆在翻修后于五月十三日重新开放。\n\n儿童阅览室位于二楼。"
+            var titleRequests = 0
+            var translationRequests = 0
+            HttpClient(MockEngine {
+                val request = it.body.toByteArray().decodeToString()
+                when {
+                    request.contains("中文标题译者") -> {
+                        titleRequests++
+                        respondCompletion("""{"title":"市立图书馆今日重新开放"}""")
+                    }
+                    request.contains("忠实翻译") -> {
+                        translationRequests++
+                        respondCompletion(buildJsonObject { put("complete", true); put("markdown", translation) }.toString())
+                    }
+                    else -> respondOverview("市立图书馆", "图书馆重新开放。")
+                }
+            }).use { client ->
+                val article = articles.insert(title = "Library Reopens Today",
+                    url = "https://example.com/short-title", status = "completed")
+                articles.updateOriginalMarkdownContent(article, body)
+                parser(db, client).reprocessArticle(article)
+                val saved = assertNotNull(articles.getById(article))
+                assertEquals("市立图书馆今日重新开放", saved.ai_title)
+                assertEquals(translation, saved.ai_markdown_content)
+                assertEquals(1, translationRequests)
+                assertEquals(1, titleRequests)
+            }
+        }
+    }
+
+    @Test fun completedTranslationWithForeignDisplayTitleOnlyRequestsTheTitle() = runBlocking {
+        withArticle { db, articles, _, _ ->
+            val body = "The city library reopens on May 13 after repairs.\n\n" +
+                "The children's room is on the second floor."
+            val translation = "市立图书馆在翻修后于五月十三日重新开放。\n\n儿童阅览室位于二楼。"
+            var titleRequests = 0
+            var translationRequests = 0
+            HttpClient(MockEngine {
+                val request = it.body.toByteArray().decodeToString()
+                when {
+                    request.contains("中文标题译者") -> {
+                        titleRequests++
+                        respondCompletion("""{"title":"市立图书馆重新开放"}""")
+                    }
+                    request.contains("忠实翻译") -> {
+                        translationRequests++
+                        respondCompletion(buildJsonObject { put("complete", true); put("markdown", translation) }.toString())
+                    }
+                    else -> respondOverview("市立图书馆", "图书馆重新开放。")
+                }
+            }).use { client ->
+                val legacy = articles.insert(title = "Historical library notice for readers",
+                    aiTitle = "Historical library notice for readers",
+                    url = "https://example.com/title-only", aiContent = "图书馆将在五月重新开放。",
+                    aiMarkdownContent = translation, status = "completed")
+                articles.updateOriginalMarkdownContent(legacy, body)
+                parser(db, client).reprocessArticle(legacy)
+                val saved = assertNotNull(articles.getById(legacy))
+                assertEquals("市立图书馆重新开放", saved.ai_title)
+                assertEquals(translation, saved.ai_markdown_content)
+                assertEquals(1, titleRequests)
+                assertEquals(0, translationRequests, "已有译文时只补标题")
+            }
+        }
+    }
+
     @Test fun importedXBookmarkTranslatesProseWithoutRejectingEnglishAttribution() = runBlocking {
         withArticle { db, articles, _, _ ->
             val id = importMixedXBookmark(db)
@@ -252,13 +384,21 @@ class ArticlePipelineRepositoryTest {
             val calls = java.util.concurrent.ConcurrentLinkedQueue<String>()
             var translationResponse = translation
             HttpClient(MockEngine {
-                if (it.body.toByteArray().decodeToString().contains("忠实翻译")) {
-                    calls.add("translation")
-                    if (translationResponse.isBlank()) respondCompletion("invalid json")
-                    else respondCompletion(buildJsonObject { put("complete", true); put("markdown", translationResponse) }.toString())
-                } else {
-                    calls.add("overview")
-                    respondOverview("市立图书馆", "图书馆即将重新开放。")
+                val request = it.body.toByteArray().decodeToString()
+                when {
+                    request.contains("中文标题译者") -> {
+                        calls.add("title")
+                        respondCompletion("""{"title":"历史图书馆公告"}""")
+                    }
+                    request.contains("忠实翻译") -> {
+                        calls.add("translation")
+                        if (translationResponse.isBlank()) respondCompletion("invalid json")
+                        else respondCompletion(buildJsonObject { put("complete", true); put("markdown", translationResponse) }.toString())
+                    }
+                    else -> {
+                        calls.add("overview")
+                        respondOverview("市立图书馆", "图书馆即将重新开放。")
+                    }
                 }
             }).use { client ->
                 val service = parser(db, client)
@@ -280,9 +420,9 @@ class ArticlePipelineRepositoryTest {
                 assertEquals("图书馆将在五月重新开放。", repaired.ai_content)
                 assertEquals(body, repaired.original_markdown_content)
                 assertEquals(translation, articleTranslationMarkdown(body, repaired.ai_markdown_content))
-                assertEquals(listOf("translation"), calls.toList())
+                assertEquals(listOf("translation", "title"), calls.toList())
                 service.reprocessArticle(legacy)
-                assertEquals(listOf("translation"), calls.toList())
+                assertEquals(listOf("translation", "title"), calls.toList())
 
                 translationResponse = "市立图书馆将于五月十三日恢复开放。儿童阅览室设在二层。"
                 service.reprocessArticle(legacy, retranslate = true)
@@ -294,7 +434,7 @@ class ArticlePipelineRepositoryTest {
                 assertEquals(replacement, failed.ai_markdown_content)
                 assertEquals(repaired.ai_content, failed.ai_content)
                 assertEquals(body, failed.original_markdown_content)
-                assertEquals(List(3) { "translation" }, calls.toList())
+                assertEquals(listOf("translation", "title", "translation", "translation"), calls.toList())
             }
         }
     }

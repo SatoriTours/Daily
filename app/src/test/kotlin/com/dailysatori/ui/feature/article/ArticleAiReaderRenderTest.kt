@@ -86,6 +86,12 @@ class ArticleAiReaderRenderTest {
                 compose.onNodeWithText("末尾细节完整保留。").assertExists()
                 compose.onNodeWithText("仅处理文章前部", substring = true).assertExists()
                 compose.onNodeWithText(TITLE).assertExists()
+                compose.runOnIdle { readingView.value = cached.copy(translatedTitle = "缓存译文的中文标题") }
+                compose.onNodeWithText("缓存译文的中文标题").assertExists()
+                compose.onNodeWithText(TITLE).assertDoesNotExist()
+                compose.runOnIdle { readingView.value = cached.copy(translation = null, translatedTitle = "缓存译文的中文标题") }
+                compose.onNodeWithText(TITLE).assertExists()
+                compose.runOnIdle { readingView.value = cached }
                 compose.onNodeWithText("查看原文").assertDoesNotExist()
                 compose.onNodeWithText("example.org", substring = true).assertDoesNotExist()
 

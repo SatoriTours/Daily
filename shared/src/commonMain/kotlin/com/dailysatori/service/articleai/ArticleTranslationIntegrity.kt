@@ -39,6 +39,15 @@ internal fun translationLooksComplete(source: String, translation: String): Bool
 internal fun summaryContainsChinese(summary: String): Boolean =
     hanText.containsMatchIn(proseWithoutAnchors(summary.replace(codeFence, "")))
 
+/** A translated title is one short Chinese line, not the untranslated source, a URL or an explanation. */
+internal fun translatedTitleLooksComplete(source: String, title: String): Boolean {
+    val value = title.trim()
+    return value.isNotEmpty() && value.length <= 160 && '\n' !in value &&
+        value != source.trim() && hanText.containsMatchIn(value) &&
+        !webLink.containsMatchIn(value) && fenceLine.find(value) == null &&
+        !value.startsWith("[") && !value.startsWith("#")
+}
+
 private fun fencedSnippets(text: String): Set<String> =
     codeFence.findAll(text).map { it.groupValues[2].trimEnd() }.toSet()
 

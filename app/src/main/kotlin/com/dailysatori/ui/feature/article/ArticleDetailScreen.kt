@@ -552,7 +552,11 @@ private fun canProcessLocalArticle(article: Article): Boolean {
     val hasSummary = !article.ai_content.isNullOrBlank() &&
         !com.dailysatori.service.parser.articleNeedsTranslation(article.ai_content.orEmpty())
     val mode = body.automatic(hasSummary)
-    return mode?.summary == true || (mode?.translation == true && localReaderTranslation(article) == null)
+    // A translated article that still shows the foreign source title is repairable from this button too.
+    val titleMissing = localReaderTranslation(article) != null &&
+        com.dailysatori.service.articleai.articleDisplayTitleNeedsTranslation(article.title, article.ai_title)
+    return mode?.summary == true || titleMissing ||
+        (mode?.translation == true && localReaderTranslation(article) == null)
 }
 
 internal fun copyArticleUrl(context: Context, url: String, i18n: I18nService, monitor: ClipboardMonitorService) {

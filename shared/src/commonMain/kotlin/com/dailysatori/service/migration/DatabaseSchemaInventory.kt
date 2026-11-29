@@ -97,7 +97,7 @@ remote_feed_scan_node:remote_source_id,generation,document_url,fingerprint,creat
 remote_feed_history_state:remote_source_id,entry_url,paging_mode,strategy,status,control_epoch,start_url,cursor_url,last_page_url,last_page_fingerprint,imported_count,target_count,pages_read,requests,last_error,blocked_reason,started_at,completed_at,updated_at
 article_ai_source:article_id,body_hash,body_kind,upstream_summary,cache_hits
 article_ai_result:body_hash,kind,version,target,markdown,partial
-article_ai_job:id,article_id,body_hash,mode,version,target,priority,state,code,not_before,requests,cache_hits
+article_ai_job:id,article_id,body_hash,title_key,mode,version,target,priority,state,code,not_before,requests,cache_hits
 article_ai_attempt:id,job_id,started_at,outcome,input_tokens,output_tokens,cached_input_tokens
 remote_news_source:id,name,base_url,api_token,enabled,history_policy,created_at,updated_at
 session:id,session_id,is_authenticated,username,last_accessed_at,created_at,updated_at
@@ -153,6 +153,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                 version<52 && table=="remote_feed_history_state" -> all-"control_epoch"
                 version<53 && table=="remote_feed_staged_article" -> all-setOf("body_kind","summary_language")
                 version<54 && table=="remote_article_sync_item" -> all-"ai_feed_admission"
+                version<56 && table=="article_ai_job" -> all-"title_key"
                 version<45 && table=="diary" -> all+setOf("tags","images")
                 version<44 && table=="memory_entry" -> all-"content_origin"
                 version<43 && table=="idea_topic_source" && "snapshot_id" !in found -> all-"snapshot_id"+"snapshot_json"

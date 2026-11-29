@@ -55,6 +55,15 @@ class ArticleAiLiveTest {
                 assertTrue(markdown.contains("val attempts = 2\nprintln(attempts)"))
                 assertFalse(articleNeedsTranslation(markdown))
                 assertNotNull(articleTranslationMarkdown(english, markdown))
+
+                // Translation-only processing must also publish a Chinese display title.
+                var translatedTitle = ""
+                processor.process(3, english, "Reliable article processing", config,
+                    sourceUrl = "https://example.com/article", keepOverview = true,
+                    needsTitle = true, onTitle = { translatedTitle = it })
+                assertTrue(translatedTitle.isNotEmpty(), "Translation-only run must produce a Chinese title")
+                assertTrue(translatedTitle.any { it in '\u4e00'..'\u9fff' })
+                assertFalse(translatedTitle.contains('\n'))
             }
         }
     }

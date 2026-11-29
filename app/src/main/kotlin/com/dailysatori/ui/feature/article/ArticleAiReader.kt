@@ -60,7 +60,10 @@ internal fun ArticleAiView.hasPartialTranslation(): Boolean =
     translationPartial || kind != ArticleBodyKind.BODY
 
 internal fun ArticleAiView.canRequestReading(): Boolean {
-    if (kind !in setOf(ArticleBodyKind.BODY, ArticleBodyKind.PREVIEW, ArticleBodyKind.UNVERIFIED)) return false
+    if (kind !in setOf(ArticleBodyKind.BODY, ArticleBodyKind.PREVIEW, ArticleBodyKind.SOURCE_SUMMARY,
+            ArticleBodyKind.UNVERIFIED)) return false
+    // A complete body translation with a still-missing title is repairable from the same button.
+    if (titleMissing) return true
     return (language == ArticleLanguage.FOREIGN && (translation == null || translationPartial)) ||
         (!shortBody && (summary == null || summaryPartial) && language != ArticleLanguage.UNCERTAIN)
 }
@@ -94,13 +97,15 @@ internal fun ArticleAiReader(
 ) {
     val originalBody = view.original ?: original
     val summary = view.summary.takeUnless { view.shortBody && !view.original.isNullOrBlank() }
-    val body = remember(view.translation, title, originalBody) {
-        view.translation?.let { tidyArticleTranslation(it, title) } ?: originalBody
+    // The saved translated title belongs to the translated body; the original sheet keeps the source title.
+    val displayTitle = view.translatedTitle?.takeIf { view.translation != null }?.takeIf { it.isNotBlank() } ?: title
+    val body = remember(view.translation, displayTitle, originalBody) {
+        view.translation?.let { tidyArticleTranslation(it, displayTitle) } ?: originalBody
     }
     LazyColumn(modifier = modifier.fillMaxSize().performanceTab(ArticleReadMode.ORIGINAL.performanceScreen(),
         if (body.isBlank() && summary == null) PerformanceResult.EMPTY else PerformanceResult.OK)) {
         item(key = "reader-title") {
-            ArticleReadingTitle(title)
+            ArticleReadingTitle(displayTitle)
         }
         item(key = "reader-content") {
             val stateKey = when {
