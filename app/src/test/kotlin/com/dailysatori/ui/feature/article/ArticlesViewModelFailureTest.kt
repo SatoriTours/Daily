@@ -91,16 +91,19 @@ class ArticlesViewModelFailureTest {
             val vm = ArticlesViewModel(articles, TagRepository(db), ArticleProcessingScheduler(context),
                 ArticlePostProcessingScheduler(context, AsyncTaskRepository(db)))
             model = vm
-            val initial = withTimeout(3_000) { vm.state.first { !it.isLoading } }
+            // 初始 idle 先于异步查询；dataTrace 只在结果真正交付时更新。
+            val initial = withTimeout(3_000) { vm.state.first { it.dataTrace != null } }
             kotlin.test.assertTrue(initial.articles.size <= 50, "首屏不能加载全部文章")
             kotlin.test.assertTrue(initial.hasMore)
             vm.loadMoreArticles()
             val all = withTimeout(3_000) { vm.state.first { it.articles.size == 76 } }
             assertFalse(all.hasMore)
             vm.setFavoritesOnly(true)
-            withTimeout(3_000) { vm.state.first { !it.isLoading && it.articles.size == 1 } }
+            val favorites = withTimeout(3_000) { vm.state.first { !it.isLoading && it.articles.size == 1 } }
             vm.search("共同关键词")
-            val searched = withTimeout(3_000) { vm.state.first { !it.isLoading && it.searchQuery == "共同关键词" } }
+            val searched = withTimeout(3_000) {
+                vm.state.first { it.dataTrace != favorites.dataTrace && it.searchQuery == "共同关键词" }
+            }
             assertEquals(listOf(favorite), searched.articles.map { it.id })
         } finally {
             model?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
