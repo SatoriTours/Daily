@@ -43,14 +43,19 @@ class ArticlesViewModelFailureTest {
                 ArticlePostProcessingScheduler(context, AsyncTaskRepository(db)))
             viewModel = model
             withTimeout(3_000) { model.state.first { it.articles.isNotEmpty() } }
+            // 初始化订阅先在真实 schema 上完成首次读取，再在临时改表前停止：否则后台 dailyCounts 查询
+            // 可能落在 RENAME 与建视图之间，而应用初始化装上的崩溃处理器会把这条未捕获异常升级为整个
+            // 测试进程退出（其余用例都拿不到结果），不是本用例要验证的行为。
+            withTimeout(3_000) { model.state.first { it.dailyCounts.isNotEmpty() } }
+            val initialLoadJob = loadJobOf(model)
+            model.viewModelScope.coroutineContext[Job]!!.children
+                .filter { it !== initialLoadJob }.toList().forEach { it.cancelAndJoin() }
             // 真实执行生成的 SQL mapper，复现崩溃堆栈中的非空列读取异常。
             driver.execute(null, "ALTER TABLE article RENAME TO stored_article", 0)
             driver.execute(null, "CREATE VIEW article AS SELECT NULL AS id, stored_article.* FROM stored_article", 0)
             assertFailsWith<NullPointerException> { articles.getLocalSync() }
             model.loadArticles()
-            val loadJob = ArticlesViewModel::class.java.getDeclaredField("loadJob").apply { isAccessible = true }
-                .get(model) as Job
-            withTimeout(3_000) { loadJob.join() }
+            withTimeout(3_000) { loadJobOf(model).join() }
             assertFalse(model.state.value.isLoading, "查询失败必须结束加载，而不是让后台异常退出进程")
             assertNotNull(model.state.value.loadError)
             assertEquals(id, model.state.value.articles.single().id, "读取失败不能清空已经显示的数据")
@@ -103,6 +108,9 @@ class ArticlesViewModelFailureTest {
             Dispatchers.resetMain()
         }
     }
+
+    private fun loadJobOf(model: ArticlesViewModel): Job =
+        ArticlesViewModel::class.java.getDeclaredField("loadJob").apply { isAccessible = true }.get(model) as Job
 
     // 调度器在本测试中不执行；绕开 android.jar 的 Context 构造桩。
     private fun unusedContext(): ContextWrapper {
