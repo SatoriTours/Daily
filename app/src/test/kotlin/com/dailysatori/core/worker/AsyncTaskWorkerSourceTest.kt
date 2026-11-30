@@ -48,8 +48,12 @@ class AsyncTaskWorkerSourceTest {
         assertTrue(source.contains("setForeground(foreground)"))
         assertTrue(source.contains("enqueueSequential("))
         assertTrue(source.contains("KEY_CONTINUE_CHAIN_ON_FAILURE"))
-        assertTrue(isLongRunningAsyncTask("remote_article_sync"))
-        assertTrue(isLongRunningAsyncTask("remote_news_fetch"))
+        // These execution deadlines fit in an ordinary WorkManager job.
+        for (type in listOf("remote_article_sync", "remote_news_fetch", "reminder_ai_parse")) {
+            assertTrue(com.dailysatori.service.asynctask.asyncTaskExecutionTimeoutMs(type) < 600_000L)
+            assertEquals(false, isLongRunningAsyncTask(type), type)
+        }
+        assertTrue(isLongRunningAsyncTask("assistant_turn"))
     }
 
     @Test

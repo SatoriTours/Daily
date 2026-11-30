@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import com.dailysatori.core.task.ReminderAiParseTaskHandler
 import com.dailysatori.core.task.reminderAiParseTaskPayloadJson
 import com.dailysatori.core.worker.AsyncTaskScheduler
-import com.dailysatori.core.worker.wakeReminderAiTask
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ReminderAiBatchRepository
 import com.dailysatori.data.repository.ReminderRepository
@@ -65,7 +64,7 @@ class ReminderAiBatchViewModel(
             }
         }
         viewModelScope.launch {
-            batchRepository.observeBatch(batchId).map { it?.taskId }.distinctUntilChanged()
+            state.map { it.batch?.taskId }.distinctUntilChanged()
                 .flatMapLatest { id -> if (id == null) flowOf(null) else asyncTaskRepository.observeTaskById(id) }
                 .collect { task ->
                     _state.update { current -> current.copy(progress = reminderAiProgress(
@@ -129,9 +128,7 @@ class ReminderAiBatchViewModel(
             uniqueKeyForBatch = { "reminder_ai_parse:$it" },
         )
             ?: return null
-        viewModelScope.launch(Dispatchers.IO) {
-            wakeReminderAiTask(submission.taskId, taskScheduler::enqueue)
-        }
+        taskScheduler.wakeCommittedReminder(submission.taskId)
         return submission.batch.id
     }
 

@@ -40,7 +40,7 @@ import com.dailysatori.core.startup.StartupState
 import org.koin.java.KoinJavaComponent.get
 
 open class DailySatoriApplication : Application() {
-    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val firstBusinessFrame = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     /** Schedulers and the debug web server must not compete with the first home frame. */

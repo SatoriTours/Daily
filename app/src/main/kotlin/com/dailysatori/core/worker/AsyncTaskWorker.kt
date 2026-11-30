@@ -13,10 +13,13 @@ import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.await
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.dailysatori.DailySatoriApplication
 import com.dailysatori.core.task.AsyncTaskLogStore
 import com.dailysatori.data.repository.AsyncTaskCancellationTarget
 import com.dailysatori.data.repository.AsyncTaskRepository
@@ -37,20 +40,29 @@ import org.koin.core.context.GlobalContext
 import java.util.concurrent.TimeUnit
 
 class AsyncTaskScheduler(private val context: Context) {
-    fun enqueue(taskId: Long) {
-        val repo = GlobalContext.get().get<AsyncTaskRepository>()
-        val task = repo.getById(taskId) ?: return
-        val now = Clock.System.now().toEpochMilliseconds()
-        if (!task.isPending()) return
-        val runAfter = task.run_after_ms
-        if (runAfter != null && runAfter > now) {
-            enqueueRetry(taskId, runAfter)
+    internal fun wakeCommittedReminder(taskId: Long) {
+        val app = context.applicationContext as DailySatoriApplication
+        app.applicationScope.launchCommittedReminderWakeup(taskId) { id ->
+            enqueuePending(id)?.await()
         }
+    }
+
+    fun enqueue(taskId: Long) {
+        enqueuePending(taskId)
+    }
+
+    private fun enqueuePending(taskId: Long): Operation? {
+        val repo = GlobalContext.get().get<AsyncTaskRepository>()
+        val task = repo.getById(taskId) ?: return null
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (!task.isPending()) return null
+        val runAfter = task.run_after_ms
+        val delayed = if (runAfter != null && runAfter > now) enqueueRetry(taskId, runAfter) else null
         // Enqueue is also a queue kick: a superseded head may have left another target up next.
         val next = if (isSerialAsyncTaskType(task.type)) repo.serialHead(task, now) else task
-        if (next != null && repo.canScheduleNow(next, now)) {
+        return if (next != null && repo.canScheduleNow(next, now)) {
             enqueueWork(asyncTaskWorkName(next.id), next)
-        }
+        } else delayed
     }
 
     fun notifyTerminal(ownerTaskId: Long, recoverOthers: Boolean = false) {
@@ -82,21 +94,20 @@ class AsyncTaskScheduler(private val context: Context) {
         }
     }
 
-    fun enqueueRetry(taskId: Long, runAfterMs: Long) {
+    fun enqueueRetry(taskId: Long, runAfterMs: Long): Operation? {
         val repo = GlobalContext.get().get<AsyncTaskRepository>()
-        val task = repo.getById(taskId)?.takeIf { it.isPending() } ?: return
+        val task = repo.getById(taskId)?.takeIf { it.isPending() } ?: return null
         val now = Clock.System.now().toEpochMilliseconds()
-        enqueueWork(asyncTaskRetryWorkName(taskId, runAfterMs), task, asyncTaskRetryDelayMs(runAfterMs, now))
+        return enqueueWork(asyncTaskRetryWorkName(taskId, runAfterMs), task, asyncTaskRetryDelayMs(runAfterMs, now))
     }
 
     // Release wakes use a name independent of an older WorkManager attempt that's still finishing.
-    private fun enqueueWork(name: String, task: Async_task, delayMs: Long = 0) {
+    private fun enqueueWork(name: String, task: Async_task, delayMs: Long = 0): Operation =
         WorkManager.getInstance(context).enqueueUniqueWork(
             name,
             ExistingWorkPolicy.KEEP,
             buildAsyncTaskWorkRequest(task.id, task.type, initialDelayMs = delayMs),
         )
-    }
 
     fun enqueueSequential(chainName: String, taskIds: List<Long>) {
         if (taskIds.isEmpty()) return
@@ -395,9 +406,6 @@ private val LONG_RUNNING_TASK_TYPES = setOf(
     "save_article",
     "external_favorite_sync",
     "remote_article_reprocess",
-    "remote_article_sync",
-    "remote_news_fetch",
-    "reminder_ai_parse",
 )
 
 internal fun isLongRunningAsyncTask(type: String?): Boolean = type in LONG_RUNNING_TASK_TYPES

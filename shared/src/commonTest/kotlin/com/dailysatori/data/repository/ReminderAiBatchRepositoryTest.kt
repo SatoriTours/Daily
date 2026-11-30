@@ -5,7 +5,10 @@ import com.dailysatori.service.reminder.ReminderAiBatchDraft
 import com.dailysatori.service.reminder.ReminderAiBatchStatus
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlin.test.Test
@@ -43,6 +46,23 @@ class ReminderAiBatchRepositoryTest {
         assertEquals(listOf(1, 2), stored.drafts.map { it.sourceIndex })
         assertEquals("first", stored.drafts.first().sourceText)
         assertEquals(stored, runBlocking { repo.observeBatch(batch.id).first() })
+    }
+
+    @Test
+    fun observedSnapshotRefreshesWhenOnlyADraftChanges() = withRepository { repo ->
+        val batch = repo.enqueueOrReuse("first", TimeZone.UTC, LocalDate(2026, 9, 2))
+        repo.markReady(batch.id, listOf(ReminderAiBatchDraft(0, "first", "{}")))
+        val updated = runBlocking {
+            withTimeout(5_000) {
+                repo.observeBatch(batch.id).filterNotNull().onEach { snapshot ->
+                    if (snapshot.drafts.single().revision == 0L) {
+                        assertTrue(repo.updateDraftUiState(batch.id, 0, "edited", false, false, expectedRevision = 0))
+                    }
+                }.first { it.drafts.single().revision > 0 }
+            }
+        }
+        assertEquals("edited", updated.drafts.single().overrideJson)
+        assertFalse(updated.drafts.single().selected)
     }
 
     @Test

@@ -403,8 +403,12 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
 
         measuredDestination<ReminderEditRoute>(performance) { backStackEntry ->
             val route = backStackEntry.toRoute<ReminderEditRoute>()
+            val isCurrentEditor = remember(navController, backStackEntry) {
+                { navController.currentBackStackEntry === backStackEntry }
+            }
             ReminderEditScreen(
                 reminderId = route.reminderId,
+                isCurrentEntry = isCurrentEditor,
                 onBack = { navController.popBackStack() },
                 onSaved = { id -> navController.navigate(ReminderDetailRoute(id)) { popUpTo<ReminderEditRoute> { inclusive = true } } },
                 onBatchSubmitted = { batchId -> navController.navigate(ReminderAiBatchRoute(batchId)) },

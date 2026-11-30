@@ -1,8 +1,7 @@
 package com.dailysatori.data.repository
 
 import app.cash.sqldelight.coroutines.asFlow
-import app.cash.sqldelight.coroutines.mapToOneOrNull
-import app.cash.sqldelight.coroutines.mapToList
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.combine
 import com.dailysatori.service.reminder.ReminderAiBatch
 import com.dailysatori.service.reminder.ReminderAiBatchDraft
@@ -210,9 +209,9 @@ class ReminderAiBatchRepository(private val db: DailySatoriDatabase) {
     }
 
     fun observeBatch(batchId:String):Flow<ReminderAiBatch?> = combine(
-        q.selectReminderAiBatchById(batchId).asFlow().mapToOneOrNull(Dispatchers.IO),
-        q.selectReminderAiDraftsByBatchId(batchId).asFlow().mapToList(Dispatchers.IO),
-    ) { _,_ -> getBatch(batchId) }
+        q.selectReminderAiBatchById(batchId).asFlow(),
+        q.selectReminderAiDraftsByBatchId(batchId).asFlow(),
+    ) { _, _ -> getBatch(batchId) }.flowOn(Dispatchers.IO)
 
     fun getBatch(batchId:String):ReminderAiBatch?=q.transactionWithResult {
         q.selectReminderAiBatchById(batchId).executeAsOneOrNull()?.let(::toBatch)

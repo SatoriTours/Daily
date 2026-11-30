@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.activity.compose.BackHandler
@@ -36,6 +37,28 @@ import com.dailysatori.ui.component.scaffold.AppScaffold
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 import kotlinx.datetime.toInstant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/** Main-thread clicks claim the slot before launching; recomposition is not a lock. */
+internal class ReminderEditorSubmissions(private val isCurrentEntry: () -> Boolean) {
+    var busy by mutableStateOf(false)
+        private set
+
+    fun launch(scope: CoroutineScope, action: suspend () -> Unit) {
+        if (busy || !scope.isActive || !isCurrentEntry()) return
+        busy = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try { action() } finally { busy = false }
+        }
+    }
+
+    fun ifCurrent(action: () -> Unit) {
+        if (isCurrentEntry()) action()
+    }
+}
 
 @Composable
 fun ReminderEditScreen(
@@ -44,11 +67,13 @@ fun ReminderEditScreen(
     onSaved: (String) -> Unit,
     onBatchSubmitted: (String) -> Unit,
     viewModel: ReminderViewModel = koinViewModel(),
+    isCurrentEntry: () -> Boolean = { true },
 ) {
-    val reminders by viewModel.reminders.collectAsState()
+    val scope = rememberCoroutineScope()
+    val submissions = remember(isCurrentEntry) { ReminderEditorSubmissions(isCurrentEntry) }
     val profiles by viewModel.profiles.collectAsState()
     val ui by viewModel.state.collectAsState()
-    val existing = reminders.firstOrNull { it.id == reminderId }
+    val existing = if (reminderId == null) null else viewModel.reminders.collectAsState().value.firstOrNull { it.id == reminderId }
     val isSms = existing?.id?.startsWith("sms:") == true
     var editor by remember(existing?.id) { mutableStateOf(existing?.let(ReminderEditorState::from) ?: ReminderEditorState.createDefault()) }
     var deadlineText by remember(existing?.id) { mutableStateOf(existing?.deadlineAt?.let { com.dailysatori.ui.feature.settings.sms.formatSmsTime(it) }.orEmpty()) }
@@ -59,12 +84,20 @@ fun ReminderEditScreen(
     var showDiscardDialog by remember { mutableStateOf(false) }
     val batch = ui.aiParse.batch
     val hasUnsavedBatch = batch?.items?.values?.any { it.saveStatus != BatchSaveStatus.SAVED } == true
-    val requestBack = { if (hasUnsavedBatch) showDiscardDialog = true else onBack() }
+    val leave = { submissions.ifCurrent(onBack) }
+    val requestBack = { if (hasUnsavedBatch) showDiscardDialog = true else leave() }
     BackHandler(enabled = hasUnsavedBatch, onBack = requestBack)
+    val canSave = (reminderId == null || existing != null) && editor.canSave && deadlineValid
     val save = {
-        val submitted = editor.copy(deadlineAt = parsedDeadline)
-        editor = submitted.copy(saving = true)
-        viewModel.saveEditor(existing, submitted) { id, next -> editor = next; id?.let(onSaved) }
+        submissions.launch(scope) {
+            if (!canSave) return@launch
+            val submitted = editor.copy(deadlineAt = parsedDeadline)
+            editor = submitted.copy(saving = true)
+            viewModel.saveEditor(existing, submitted) { id, next ->
+                editor = next
+                if (id != null) submissions.ifCurrent { onSaved(id) }
+            }?.join()
+        }
     }
     AppScaffold(
         title = if (existing == null) "新建提醒" else "编辑提醒",
@@ -74,14 +107,14 @@ fun ReminderEditScreen(
                 Column(Modifier.fillMaxWidth()) {
                     HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outline)
                     if (batch == null || isSms) {
-                        Button(onClick = save, enabled = editor.canSave && deadlineValid, modifier = Modifier.fillMaxWidth().padding(Spacing.m)) {
+                        Button(onClick = save, enabled = canSave && !submissions.busy, modifier = Modifier.fillMaxWidth().padding(Spacing.m)) {
                             Text(if (editor.saving) "保存中…" else "保存提醒")
                         }
                     } else {
                         val savingBatch = batch.items.values.any { it.saveStatus == BatchSaveStatus.SAVING }
                         Button(
-                            onClick = { viewModel.saveSelectedBatch { onBack() } },
-                            enabled = batch.saveableCount > 0 && !savingBatch,
+                            onClick = { submissions.launch(scope) { viewModel.saveSelectedBatch(leave)?.join() } },
+                            enabled = batch.saveableCount > 0 && !savingBatch && !submissions.busy,
                             modifier = Modifier.fillMaxWidth().padding(Spacing.m),
                         ) {
                             Text(stringResource(R.string.reminder_batch_save_selected, batch.saveableCount))
@@ -114,8 +147,14 @@ fun ReminderEditScreen(
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(
-                                onClick = { viewModel.submitReminderAiBatch(ui.aiParse.prompt)?.let(onBatchSubmitted) },
-                                enabled = ui.aiParse.prompt.isNotBlank() && !ui.aiParse.isInterpreting,
+                                onClick = {
+                                    submissions.launch(scope) {
+                                        viewModel.submitReminderAiBatch(ui.aiParse.prompt)?.let { id ->
+                                            submissions.ifCurrent { onBatchSubmitted(id) }
+                                        }
+                                    }
+                                },
+                                enabled = ui.aiParse.prompt.isNotBlank() && !ui.aiParse.isInterpreting && !submissions.busy,
                             ) {
                                 Text(if (ui.aiParse.isInterpreting) "提交中…" else "AI 解析")
                             }
@@ -172,7 +211,7 @@ fun ReminderEditScreen(
             title = { Text(stringResource(R.string.reminder_batch_discard_title)) },
             text = { Text(stringResource(R.string.reminder_batch_discard_message)) },
             confirmButton = {
-                TextButton(onClick = onBack) { Text(stringResource(R.string.reminder_batch_discard_confirm)) }
+                TextButton(onClick = leave) { Text(stringResource(R.string.reminder_batch_discard_confirm)) }
             },
             dismissButton = {
                 TextButton(onClick = { showDiscardDialog = false }) { Text(stringResource(R.string.reminder_batch_discard_cancel)) }

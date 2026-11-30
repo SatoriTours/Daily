@@ -34,9 +34,9 @@ import com.dailysatori.service.reminder.ReminderTextInterpreter
 import com.dailysatori.core.task.ReminderAiParseTaskHandler
 import com.dailysatori.core.task.reminderAiParseTaskPayloadJson
 import com.dailysatori.core.worker.AsyncTaskScheduler
-import com.dailysatori.core.worker.wakeReminderAiTask
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -430,25 +430,17 @@ class ReminderViewModel(
     val profiles: StateFlow<List<ReminderProfile>> = repository.observeProfiles()
         .map { custom -> builtInProfiles() + custom }
         .withUiObservationError { _state.update { it.copy(error = context.getString(R.string.reminder_profiles_load_failed)) } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialProfiles())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), builtInProfiles())
     val visibleReminders: StateFlow<List<Reminder>> = combine(reminders, state) { items, ui -> filterReminders(items, ui.filter) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val listState: StateFlow<ReminderListState> = combine(reminders, state, com.dailysatori.ui.feature.profile.localDayTicker()) { items, ui, today ->
-        buildReminderListState(items, today, ui.listMode, ui.listFilter)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), buildReminderListState(emptyList(), Clock.System.todayIn(TimeZone.currentSystemDefault()), ReminderListMode.RECENT, ReminderListFilter()))
-
-    private fun initialProfiles(): List<ReminderProfile> = try {
-        builtInProfiles() + repository.profiles()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        _state.update { it.copy(error = context.getString(R.string.reminder_profiles_load_failed)) }
-        builtInProfiles()
+    val listState: StateFlow<ReminderListState> by lazy {
+        combine(reminders, state, com.dailysatori.ui.feature.profile.localDayTicker()) { items, ui, today ->
+            buildReminderListState(items, today, ui.listMode, ui.listFilter)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), buildReminderListState(emptyList(), Clock.System.todayIn(TimeZone.currentSystemDefault()), ReminderListMode.RECENT, ReminderListFilter()))
     }
 
     init {
         batchStateTransitions.activateRestoredBatch()
-        savedStateHandle[REMINDER_BATCH_STATE_KEY] = encodeReminderBatchState(_state.value.aiParse)
         viewModelScope.launch {
             _state.drop(1).collect { savedStateHandle[REMINDER_BATCH_STATE_KEY] = encodeReminderBatchState(it.aiParse) }
         }
@@ -473,24 +465,28 @@ class ReminderViewModel(
         cancelActiveBatchSave()
     }
 
-    fun submitReminderAiBatch(text: String): String? {
+    suspend fun submitReminderAiBatch(text: String): String? {
         if (text != _state.value.aiParse.prompt) onAiPromptChanged(text)
         cancelActiveBatchSave()
         val request = batchStateTransitions.beginInterpretation()
         return try {
-            val submission = batchRepository.submitOrReuseWithTask(
-                input = request.prompt,
-                timeZone = TimeZone.currentSystemDefault(),
-                localDate = Clock.System.todayIn(TimeZone.currentSystemDefault()),
-                taskType = ReminderAiParseTaskHandler.TYPE,
-                payloadForBatch = ::reminderAiParseTaskPayloadJson,
-                uniqueKeyForBatch = { "reminder_ai_parse:$it" },
-            )
-            viewModelScope.launch(Dispatchers.IO) {
-                wakeReminderAiTask(submission.taskId, taskScheduler::enqueue)
+            val id = withContext(Dispatchers.IO) {
+                val zone = TimeZone.currentSystemDefault()
+                val submission = batchRepository.submitOrReuseWithTask(
+                    input = request.prompt, timeZone = zone, localDate = Clock.System.todayIn(zone),
+                    taskType = ReminderAiParseTaskHandler.TYPE,
+                    payloadForBatch = ::reminderAiParseTaskPayloadJson,
+                    uniqueKeyForBatch = { "reminder_ai_parse:$it" },
+                )
+                taskScheduler.wakeCommittedReminder(submission.taskId)
+                submission.batch.id
             }
+            if (!_state.value.aiParse.acceptsInterpretation(request.token)) return null
             batchStateTransitions.reset()
-            submission.batch.id
+            id
+        } catch (cancelled: CancellationException) {
+            if (_state.value.aiParse.acceptsInterpretation(request.token)) onAiPromptChanged(request.prompt)
+            throw cancelled
         } catch (_: Exception) {
             batchStateTransitions.failInterpretation(request.token, ReminderBatchErrorCode.PARSE_FAILED)
             null
@@ -513,7 +509,7 @@ class ReminderViewModel(
         batchStateTransitions.updateBatch { it.updateItem(id, transform) }
     }
 
-    fun saveSelectedBatch(onFullySaved: () -> Unit = {}) {
+    fun saveSelectedBatch(onFullySaved: () -> Unit = {}): Job? =
         batchSaveLaunchController.launchIfIdle(
             scope = viewModelScope,
             context = Dispatchers.IO,
@@ -566,7 +562,6 @@ class ReminderViewModel(
             }
             if (completed == true) withContext(Dispatchers.Main) { onFullySaved() }
         }
-    }
 
     private fun cancelActiveBatchSave() {
         batchSaveLaunchController.cancelActive()
@@ -704,9 +699,9 @@ class ReminderViewModel(
 
     fun delete(id: String) = mutateAndRecompute(id) { repository.delete(id) }
 
-    fun saveEditor(existing: Reminder?, editor: ReminderEditorState, creationId: String? = null, onResult: (String?, ReminderEditorState) -> Unit) {
-        if (!editor.canSave) return
-        viewModelScope.launch {
+    fun saveEditor(existing: Reminder?, editor: ReminderEditorState, creationId: String? = null, onResult: (String?, ReminderEditorState) -> Unit): Job? {
+        if (!editor.canSave) return null
+        return viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val id = existing?.id ?: creationId ?: UUID.randomUUID().toString()
