@@ -34,6 +34,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -238,7 +239,12 @@ class IdeaTopicViewModelTest {
             val third = fixture.captureTopic("丙 主题")
             fixture.service.setStatus(third, IdeaTopicStatus.Researching)
 
-            withTimeout(5_000) { vm.state.first { it.topics.size == 3 } }
+            // 第三个主题的插入与状态变更是两次提交；先等观察者收到后者再测试筛选。
+            withTimeout(5_000) {
+                vm.state.first { state ->
+                    state.topics.size == 3 && state.topics.any { it.id == third && it.status == IdeaTopicStatus.Researching }
+                }
+            }
             assertEquals(listOf(third, second, first), vm.state.value.topics.map { it.id })
 
             vm.setStatusFilter(IdeaTopicStatus.Researching)
@@ -443,7 +449,8 @@ class IdeaTopicViewModelTest {
 }
 
 private class ViewModelFixture {
-    val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+    private val directory = Files.createTempDirectory("idea-topic-vm").toFile()
+    val driver = JdbcSqliteDriver("jdbc:sqlite:${directory.resolve("topics.db").absolutePath}")
     val db: DailySatoriDatabase
     val repository: IdeaTopicRepository
     val service: IdeaTopicService
@@ -456,11 +463,17 @@ private class ViewModelFixture {
     private var idSeq = 0
 
     init {
-        DailySatoriDatabase.Schema.create(driver)
-        db = DailySatoriDatabase(driver)
-        repository = IdeaTopicRepository(db)
-        service = IdeaTopicService(repository, now = { clockMs }, newId = { "gen-${++idSeq}" })
-        workflow = IdeaTopicAiWorkflow(service, port, newId = { "ai-${++idSeq}" })
+        try {
+            driver.execute(null, "PRAGMA journal_mode=WAL", 0)
+            db = DailySatoriDatabase(driver)
+            db.transaction { DailySatoriDatabase.Schema.create(driver) }
+            repository = IdeaTopicRepository(db)
+            service = IdeaTopicService(repository, now = { clockMs }, newId = { "gen-${++idSeq}" })
+            workflow = IdeaTopicAiWorkflow(service, port, newId = { "ai-${++idSeq}" })
+        } catch (failure: Throwable) {
+            closeDatabase()
+            throw failure
+        }
     }
 
     fun tick() {
@@ -468,8 +481,8 @@ private class ViewModelFixture {
     }
 
     suspend fun captureTopic(title: String, description: String = ""): String {
-        val id = db.dailySatoriQueries.let {
-            it.insertDiary("来源-$title", null, clockMs, clockMs)
+        val id = db.transactionWithResult {
+            db.dailySatoriQueries.insertDiary("来源-$title", null, clockMs, clockMs)
             lastDiaryId()
         }
         return service.capture(
@@ -503,7 +516,12 @@ private class ViewModelFixture {
             clear()
         }
         runBlocking { withTimeout(5_000) { jobs.forEach { it.join() } } }
+        closeDatabase()
+    }
+
+    private fun closeDatabase() {
         driver.close()
+        check(directory.deleteRecursively()) { "无法删除点子测试数据库：$directory" }
     }
 }
 

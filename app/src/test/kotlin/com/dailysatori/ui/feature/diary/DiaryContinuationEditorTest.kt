@@ -1,7 +1,9 @@
 package com.dailysatori.ui.feature.diary
 
 import app.cash.sqldelight.Query
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.ConnectionManager
 import app.cash.sqldelight.driver.jdbc.JdbcDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
@@ -46,6 +48,8 @@ import org.junit.Before
 import java.io.File
 import java.nio.file.Files
 import java.sql.Connection
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -480,9 +484,18 @@ class DiaryContinuationEditorTest {
     private class DiaryTestDriver(
         private val connections: JdbcSqliteDriver,
     ) : JdbcDriver(), ConnectionManager by connections {
+        private val writer = ReentrantLock(true)
+
         override var transaction: ConnectionManager.Transaction?
             get() = connections.transaction
-            set(value) { connections.transaction = value }
+            set(value) {
+                val closingOuter = value == null && connections.transaction != null
+                try {
+                    connections.transaction = value
+                } finally {
+                    if (closingOuter) writer.unlock()
+                }
+            }
 
         override fun close() = connections.close()
 
@@ -491,9 +504,21 @@ class DiaryContinuationEditorTest {
         override fun Connection.rollbackTransaction() = connections.run { rollbackTransaction() }
 
         override fun Connection.beginTransaction() {
-            // 与 Android 写事务一样先取得写锁，避免延迟事务从读升级到写时触发 SQLITE_BUSY。
-            createStatement().use { it.execute("BEGIN IMMEDIATE") }
+            // 只在最外层 BEGIN 取得写锁，直到提交或回滚并归还物理连接。
+            writer.lock()
+            try {
+                createStatement().use { it.execute("BEGIN IMMEDIATE") }
+            } catch (failure: Throwable) {
+                // JdbcDriver 在 BEGIN 之前已登记事务；失败时不会再收到结束回调。
+                transaction = null
+                throw failure
+            }
         }
+
+        // 独立 DML 与事务共用写队列；executeQuery 与监听通知不经过它。
+        override fun execute(identifier: Int?, sql: String, parameters: Int,
+            binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<Long> =
+            writer.withLock { super.execute(identifier, sql, parameters, binders) }
 
         override fun addListener(vararg queryKeys: String, listener: Query.Listener) =
             connections.addListener(*queryKeys, listener = listener)
