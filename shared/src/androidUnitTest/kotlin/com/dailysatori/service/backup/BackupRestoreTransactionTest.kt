@@ -1,11 +1,28 @@
 package com.dailysatori.service.backup
 
+import com.dailysatori.service.security.PreparationProgress
+import com.dailysatori.service.security.PreparationReporter
+import com.dailysatori.service.security.PreparationStep.*
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.test.*
 
 class BackupRestoreTransactionTest {
+    @Test fun restoredFilesAreNotReportedAsCompletedWhenCommitMarkerFails() = withFiles { root ->
+        val pending = File(root, "pending")
+        val db = File(root, "db").apply { writeText("original") }
+        val txn = BackupRestoreTransaction(pending, File(root, "app"), db, File(root, "life"), File(root, "password"))
+        txn.stage(prepare(root))
+        assertTrue(File(pending, "committed.tmp").mkdir())
+        val events = mutableListOf<PreparationProgress>()
+        val progress = PreparationReporter(events::add)
+        assertEquals("恢复失败，已还原原有数据", txn.applyPending(progress))
+        progress.start(OPEN_APP)
+        assertEquals("original", db.readText())
+        assertEquals(listOf(CHECK_BACKUP, ROLLBACK), events.last().completed)
+    }
+
     @Test fun failedKeyPreparationDoesNotInstallOrReplayAnOldRestore() = withFiles { root ->
         val pending = File(root, "pending")
         val db = File(root, "db").apply { writeText("original") }
@@ -171,7 +188,10 @@ class BackupRestoreTransactionTest {
         }
 
         transaction.stage(prepare(root))
-        assertEquals("恢复失败，已还原原有数据", transaction.applyPending())
+        val events = mutableListOf<PreparationProgress>()
+        assertEquals("恢复失败，已还原原有数据", transaction.applyPending(PreparationReporter(events::add)))
+        assertEquals(listOf(CHECK_BACKUP, RESTORE_FILES, ROLLBACK, null), events.map { it.current })
+        assertEquals(listOf(CHECK_BACKUP, ROLLBACK), events.last().completed, "Failed file replacement must not count as completed")
         assertEquals("old db", db.readText())
         assertEquals("old photo", File(app, "images/old.jpg").readText())
         assertFalse(File(app, "diary").exists())

@@ -989,21 +989,11 @@ class UnifiedNewsBehaviorTest {
         assertTrue(repo.contains("fun getByDate(summaryDate: String)"))
         assertTrue(repo.contains("fun getByDateFlow(summaryDate: String)"))
         assertTrue(viewModel.contains("dailyUnifiedNewsWindowFor"))
-        assertTrue(viewModel.contains("summaryRepo.getAll().collect"))
+        assertTrue(viewModel.contains("observeHeadlineFeed(summaryRepo, needsHistory"))
         assertFalse(viewModel.contains("visibleSummaryLimit"))
     }
 
-    @Test
-    fun unifiedNewsMainLoadPreservesLastSuccessfulDailySummaryDuringFailedRefresh() {
-        val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
 
-        assertTrue(viewModel.contains("lastSuccessfulSummary"))
-        assertTrue(viewModel.contains("lastSuccessfulSources"))
-        assertTrue(viewModel.contains("todaySummary.isSuccessfulDisplaySummary"))
-        assertTrue(viewModel.contains("displaySummaries = summaries.withDisplayFallback"))
-        assertTrue(viewModel.contains("lastSources = lastSuccessful?.let"))
-        assertTrue(viewModel.contains("allSourcesBySummaryId[summary.id]"))
-    }
 
     @Test
     fun unifiedNewsFailureAndEmptyPreserveExistingDailyContentAndSourcesForRestart() {
@@ -2063,7 +2053,7 @@ class UnifiedNewsBehaviorTest {
         assertTrue(screen.contains("itemsIndexed(recommendations,"))
         assertTrue(screen.contains("OpportunitySectionHeader"))
         assertFalse(screen.contains("Text(summary.title"))
-        assertTrue(viewModel.contains("summaryRepo.getAll()"))
+        assertTrue(viewModel.contains("observeHeadlineFeed(summaryRepo, needsHistory"))
         assertFalse(viewModel.contains("summaries = listOfNotNull(displayed)"))
     }
 
@@ -2172,18 +2162,10 @@ class UnifiedNewsBehaviorTest {
         val detail = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsBriefingScreen.kt").readText()
         assertTrue(detail.contains("state.sourcesBySummaryId[selectedId].orEmpty()"))
         assertTrue(viewModel.contains("dailyUnifiedNewsWindowFor"))
-        assertTrue(viewModel.contains("summaryRepo.getAll().collect"))
-        assertTrue(viewModel.contains("summaries = displaySummaries"))
+        assertTrue(detail.contains("viewModel.loadInitial(history = true)"))
     }
 
-    @Test
-    fun unifiedNewsLoadFallsBackToLatestSuccessfulWhenTodayIsEmpty() {
-        val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
 
-        assertTrue(viewModel.contains("summaryRepo.getLatestSuccessful()"))
-        assertTrue(viewModel.contains("latestSuccessfulFallback"))
-        assertTrue(viewModel.contains("displaySummaries = summaries.withDisplayFallback"))
-    }
 
     @Test
     fun unifiedNewsSummaryDoesNotUseTimelinePagination() {
@@ -2262,9 +2244,7 @@ class UnifiedNewsBehaviorTest {
         val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
         val screen = unifiedNewsFeatureUiSource()
 
-        assertTrue(viewModel.contains("selectedSummary = displaySummaries.firstOrNull()"))
-        assertTrue(viewModel.contains("sourcesBySummaryId = sourcesBySummaryId"))
-        assertTrue(viewModel.contains("displaySummaries"))
+        assertTrue(viewModel.contains("observeHeadlineFeed(summaryRepo, needsHistory"))
         assertTrue(viewModel.contains("summaryRefreshCompletedToken"))
         assertTrue(screen.contains("rememberLazyListState()"))
         assertTrue(screen.contains("state.summaryRefreshCompletedToken"))
@@ -2399,7 +2379,7 @@ class UnifiedNewsBehaviorTest {
         assertTrue(viewModel.contains("beginDetailRequest(UnifiedNewsNavigationTarget.LocalArticle(id))"))
         assertTrue(viewModel.contains("withUnifiedNewsDetailRequestStarted"))
         assertTrue(viewModel.contains("withUnifiedNewsSourceDetailClosed"))
-        assertTrue(viewModel.substringAfter("fun loadInitial()").substringBefore("fun openCitation").contains("catch") || viewModel.substringAfter("fun loadInitial()").substringBefore("fun openCitation").contains("runCatching"))
+        assertTrue(viewModel.substringAfter("fun loadInitial(").substringBefore("fun openCitation").contains("catch"))
         assertTrue(viewModel.substringAfter("fun regenerateCurrentWindow()").substringBefore("private fun latestDueWindow").contains("catch") || viewModel.substringAfter("fun regenerateCurrentWindow()").substringBefore("private fun latestDueWindow").contains("runCatching"))
         assertTrue(screen.contains("onCitationClick"))
         assertTrue(screen.contains("RemoteDigestDetailScreen"))

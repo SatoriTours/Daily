@@ -9,25 +9,40 @@ import java.io.RandomAccessFile
 
 /** Sole initialization owner, before DI, repositories and workers. */
 object DatabaseBootstrap {
-    fun prepare(context: PlatformContext, onPreparationRequired: () -> Unit = {}): String? = databasePhase(DB_PREPARE) {
+    fun prepare(context: PlatformContext, onProgress: (PreparationProgress) -> Unit = {}): String? = databasePhase(DB_PREPARE) {
+        val progress = PreparationReporter(onProgress)
         val directory = context.context.noBackupFilesDir
         directory.mkdirs()
         RandomAccessFile(File(directory, "database-init.lock"), "rw").use { file ->
             databasePhase(DB_LOCK) { file.channel.lock() }.use {
-                databasePhase(DB_RECOVER) { if (requireSinglePendingOperation(directory)) onPreparationRequired() }
                 val migration = DatabaseEncryptionMigration(context)
-                val schema = DatabaseSchemaUpgrade.forContext(context)
-                val message = databasePhase(DB_RECOVER) {
-                    migration.transaction().applyPending()
-                    schema.recoverPending()
-                    directory.listFiles().orEmpty().filter {
-                        it.name.startsWith("database-install.finished-") || it.name.startsWith("database-schema-install.finished-")
-                    }.forEach { check(it.deleteRecursively()) }
-                    cleanBackupTemporaries(context.context.cacheDir)
-                    FileManager().apply { init(context.context) }.applyPendingRestore()
+                databasePhase(DB_RECOVER) {
+                    migration.checkedSourceExists() // Do not apply or retire any recovery material on an invalid path.
+                    requireSinglePendingOperation(directory)
                 }
-                migration.ensureEncrypted(onPreparationRequired)
-                schema.upgrade(onPreparationRequired)
+                val schema = DatabaseSchemaUpgrade.forContext(context)
+                // Retiring a restore/rollback journal and checking the installed file are separate
+                // steps. Persist this obligation BEFORE recovery, even across process death.
+                val obligation = RelationCheckObligation(directory)
+                val names = listOf("database-install", "database-schema-install", "pending-restore")
+                val retired = directory.listFiles().orEmpty().filter { entry ->
+                    names.any { entry.name.startsWith("$it.finished-") }
+                }
+                if (retired.isNotEmpty() || names.any { File(directory, it).exists() }) obligation.requireCheck()
+                val message = databasePhase(DB_RECOVER) {
+                    migration.transaction().applyPending(progress)
+                    schema.recoverPending(progress)
+                    // BackupRestoreTransaction owns its retired payloads. Never broaden cleanup
+                    // to backup files merely because their presence requested a full check.
+                    retired.filterNot { it.name.startsWith("pending-restore.finished-") }
+                        .forEach { check(it.deleteRecursively()) }
+                    cleanBackupTemporaries(context.context.cacheDir)
+                    FileManager().apply { init(context.context) }.applyPendingRestore(progress)
+                }
+                migration.convertIfNeeded(progress, obligation::requireCheck)
+                schema.upgrade(progress, fullCheck = obligation.required)
+                obligation.verified()
+                if (progress.started) progress.start(PreparationStep.OPEN_APP)
                 message
             }
         }
@@ -35,14 +50,13 @@ object DatabaseBootstrap {
 }
 
 /** Multiple live install intents cannot be ordered safely: keep all inputs and stop. */
-private fun requireSinglePendingOperation(directory: File): Boolean {
+private fun requireSinglePendingOperation(directory: File) {
     val pending = listOf("database-install", "database-schema-install", "pending-restore").count { name ->
         val root = File(directory, name)
         !File(root, "committed").exists() && !File(root, "rolled-back").exists() &&
             listOf("ready", "transaction.json", "journal.json").any { File(root, it).exists() }
     }
     check(pending <= 1) { "存在多个待处理数据库操作，原有数据已保留" }
-    return pending == 1
 }
 
 /** Interrupted private plaintext archives/key descriptors must not survive a new business startup. */

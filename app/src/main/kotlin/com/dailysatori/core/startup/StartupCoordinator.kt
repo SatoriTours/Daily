@@ -1,5 +1,6 @@
 package com.dailysatori.core.startup
 
+import com.dailysatori.service.security.PreparationProgress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -21,13 +22,13 @@ class StartupCoordinator(
 ) {
     private val mutableState = MutableStateFlow(StartupState.Idle)
     val state = mutableState.asStateFlow()
-    private val mutableDataPreparation = MutableStateFlow(false)
+    private val mutableDataPreparation = MutableStateFlow<PreparationProgress?>(null)
     val dataPreparation = mutableDataPreparation.asStateFlow()
     private val maintenanceReady = CompletableDeferred<Unit>()
 
     /** Only real migration/restore work opts into the data-preparation page. */
-    fun requireDataPreparation() {
-        mutableDataPreparation.value = true
+    fun reportPreparation(progress: PreparationProgress) {
+        mutableDataPreparation.value = progress
     }
 
     val isReady: Boolean get() = state.value == StartupState.Ready
@@ -36,7 +37,7 @@ class StartupCoordinator(
     @Synchronized
     fun start() {
         if (state.value == StartupState.Preparing || isReady) return
-        mutableDataPreparation.value = false
+        mutableDataPreparation.value = null
         mutableState.value = StartupState.Preparing
         scope.launch(dispatcher) {
             try {

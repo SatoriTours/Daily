@@ -21,6 +21,8 @@ class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
     fun observeAll(): Flow<List<External_favorite_source>> =
         q.selectExternalFavoriteSources().asFlow().mapToList(Dispatchers.IO)
 
+    fun observeTabLabels() = q.selectExternalFavoriteTabLabels().observeNewsRows()
+
     fun getEnabled(): List<External_favorite_source> =
         q.selectEnabledExternalFavoriteSources().executeAsList()
 

@@ -20,6 +20,79 @@ import kotlin.test.*
 import org.junit.Assume.assumeTrue
 
 class DatabaseSchemaUpgradeTest {
+    @Test fun currentOpenChecksShapeButDefersBothKindsOfRowChecks() {
+        val root = createTempDirectory().toFile()
+        val file = File(root, "current.db")
+        val key = File(root, "wrapped").apply { writeText("fixture") }
+        try {
+            val reads = mutableListOf<String>()
+            fun observed(file: File): SqlDriver {
+                val db = jdbc(file)
+                return object : SqlDriver by db {
+                    override fun <R> executeQuery(identifier: Int?, sql: String,
+                        mapper: (app.cash.sqldelight.db.SqlCursor) -> app.cash.sqldelight.db.QueryResult<R>,
+                        parameters: Int, binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?):
+                        app.cash.sqldelight.db.QueryResult<R> {
+                        reads += sql
+                        return db.executeQuery(identifier, sql, mapper, parameters, binders)
+                    }
+                }
+            }
+            val upgrade = DatabaseSchemaUpgrade(File(root, "install"), file, key, ::observed,
+                export = { _, _ -> error("unexpected replacement") })
+            jdbc(file).use { d ->
+                DailySatoriDatabase.Schema.create(d)
+                settings(d).upsert(SettingKeys.schemaVersion, DatabaseConfig.currentSchemaVersion.toString())
+                assertEquals(listOf("0"), sqlStrings(d, DatabaseRelationAudit.QUERY))
+                d.execute(null, "PRAGMA foreign_keys=OFF", 0)
+                d.execute(null, "CREATE TABLE pragma_foreign_key_check(fake)", 0)
+                d.execute(null, """CREATE TABLE "extra'child"(id REFERENCES diary(id))""", 0)
+                d.execute(null, """INSERT INTO "extra'child" VALUES(99)""", 0)
+                assertEquals(listOf("1"), sqlStrings(d, DatabaseRelationAudit.QUERY))
+            }
+            repeat(2) { upgrade.upgrade() }
+            assertEquals(2, reads.count { it.contains("pragma_table_info") })
+            assertFalse(reads.any { it.contains("foreign_key_check", true) || it.contains("FROM assistant_turn") })
+            assertFails { upgrade.upgrade(fullCheck = true) }
+            jdbc(file).use { d ->
+                d.execute(null, """DELETE FROM "extra'child" """, 0)
+                d.execute(null, "INSERT INTO assistant_session(id,created_at) VALUES('s',0)", 0)
+                d.execute(null, "INSERT INTO async_task(id,type,status,payload_json,created_at,updated_at) VALUES(1,'t','done','',0,0)", 0)
+                d.execute(null, "INSERT INTO assistant_memory_exclusion VALUES('chat','1',0)", 0)
+                d.execute(null, "INSERT INTO assistant_turn(id,session_id,task_id,client_message_id,received_at,time_zone_id) VALUES(1,'s',1,'c',0,'UTC')", 0)
+                d.execute(null, "DELETE FROM assistant_memory_exclusion", 0)
+                assertTrue(sqlStrings(d, "PRAGMA foreign_key_check").isEmpty())
+                assertEquals(listOf("1"), sqlStrings(d, DatabaseRelationAudit.QUERY))
+            }
+            upgrade.upgrade()
+            assertFails { upgrade.upgrade(fullCheck = true) }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun modernDiarySnapshotReadsEachProtectedProjectionOnlyOnce() {
+        val root = createTempDirectory().toFile()
+        try {
+            jdbc(File(root, "source.db")).use { d ->
+                DailySatoriDatabase.Schema.create(d)
+                DailySatoriDatabase(d).dailySatoriQueries.insertDiary("modern entry", null, 1, 2)
+                var scans = 0
+                val observed = object : SqlDriver by d {
+                    override fun <R> executeQuery(identifier: Int?, sql: String,
+                        mapper: (app.cash.sqldelight.db.SqlCursor) -> app.cash.sqldelight.db.QueryResult<R>,
+                        parameters: Int, binders: (app.cash.sqldelight.db.SqlPreparedStatement.() -> Unit)?):
+                        app.cash.sqldelight.db.QueryResult<R> {
+                        if (sql.contains("FROM \"diary\" ORDER BY rowid")) scans++
+                        return d.executeQuery(identifier, sql, mapper, parameters, binders)
+                    }
+                }
+                val before = MigrationContentSnapshot.capture(observed)
+                assertEquals(1, scans)
+                d.execute(null, "UPDATE diary SET content='changed'", 0)
+                assertFails { before.requirePreserved(d, migratedRetirement = true) }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun oldFixtureUpgradeReportsProtectedPhasesWithoutExposingData() = fixture { root, db, key ->
         val events = mutableListOf<SafeDiagnosticEvent>()
         val original = DiagnosticLog.diagnostics
@@ -82,18 +155,21 @@ class DatabaseSchemaUpgradeTest {
 
     @Test fun version38IsUpgradedOnCopyAndOriginalInputsAndWrappedKeySurvive() = fixture { root, db, key ->
         val envelope = key.readBytes()
-        var preparationNotices = 0
-        upgrade(root, db, key).upgrade { preparationNotices++ }
-        assertEquals(1, preparationNotices, "A real schema upgrade must opt into the preparation page")
+        val events = mutableListOf<PreparationProgress>()
+        upgrade(root, db, key).upgrade(PreparationReporter(events::add))
+        assertEquals(listOf("CHECK_SOURCE", "SNAPSHOT", "COPY", "MIGRATE", "VERIFY_COPY",
+            "COMPARE_COPY", "COMPARE_SOURCE", "STAGE_INSTALL", "INSTALL_FILES", "VERIFY_INSTALLED"),
+            events.map { it.current?.name })
+        events.forEachIndexed { i, event -> assertEquals(events.take(i).map { it.current }, event.completed) }
         jdbc(db).use { driver ->
             assertEquals(DatabaseConfig.currentSchemaVersion.toString(), settings(driver).get(SettingKeys.schemaVersion))
             assertOriginal(driver)
         }
         assertContentEquals(envelope, key.readBytes())
         assertFalse(File(db.path + ".schema-candidate").exists())
-        upgrade(root, db, key, export = { _, _ -> error("must not export current schema") }).upgrade {
+        upgrade(root, db, key, export = { _, _ -> error("must not export current schema") }).upgrade(PreparationReporter {
             error("Completed migration must not show the preparation page on subsequent launches")
-        }
+        })
         jdbc(db).use(::assertOriginal)
     }
 
@@ -200,6 +276,25 @@ class DatabaseSchemaUpgradeTest {
                 assertEquals(original, row.content)
                 assertNull(row.mood)
                 assertEquals("38", settings(driver).get(SettingKeys.schemaVersion))
+            }
+        }
+    }
+
+    @Test fun snapshotDetectsStorageClassAndBinaryTailAcrossChunkBoundaries() = fixture { _, db, _ ->
+        jdbc(db).use { d ->
+            for (size in listOf(0, 32768, 32769, 65537)) {
+                val sql = "UPDATE setting SET value=%s WHERE key='probe'"
+                settings(d).upsert("probe", "")
+                val blob = if (size == 0) "X''" else "CAST(zeroblob(${size - 1})||X'FF' AS BLOB)"
+                d.execute(null, sql.format(blob), 0)
+                val captured = MigrationContentSnapshot.capture(d)
+                captured.requirePreserved(d)
+                d.execute(null, sql.format("CAST($blob AS TEXT)"), 0)
+                assertFails { captured.requirePreserved(d) }
+                if (size > 0) {
+                    d.execute(null, sql.format("CAST(zeroblob(${size - 1})||X'FE' AS BLOB)"), 0)
+                    assertFails { captured.requirePreserved(d) }
+                }
             }
         }
     }

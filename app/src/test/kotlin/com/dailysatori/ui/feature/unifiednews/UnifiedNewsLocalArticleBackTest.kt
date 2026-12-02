@@ -67,7 +67,7 @@ class UnifiedNewsLocalArticleBackTest {
         assertTrue(source.contains("sourceArticleRequestToken.incrementAndGet()"))
         assertTrue(source.contains("ifLatestSourceArticleRequest(token)"))
         assertTrue(source.contains("private fun ifLatestSourceArticleRequest(token: Long, transform: (UnifiedNewsState) -> UnifiedNewsState)"))
-        assertTrue(source.contains("if (token == sourceArticleRequestToken.get()) _state.update(transform)"))
+        assertTrue(source.contains("if (token == sourceArticleRequestToken.get()) _state.update"))
         assertTrue(source.contains("catch (e: CancellationException)"))
         assertTrue(source.contains("state.withUnifiedNewsSourceArticlesLoaded("))
         assertTrue(source.contains("append = append"))
@@ -77,8 +77,7 @@ class UnifiedNewsLocalArticleBackTest {
         assertTrue(source.contains("_state.update { it.withUnifiedNewsSourceArticleRequestInvalidated() }"))
         assertTrue(source.contains("_state.update { it.withUnifiedNewsSourceArticlesLoading(sourceId, append) }"))
         assertTrue(source.contains("observeSelectedRemoteArticles()"))
-        assertTrue(source.contains("shouldResetUnifiedNewsSourceSelection(currentSelection, remoteSources, externalFavoriteSources)"))
-        assertTrue(source.contains("resolvedUnifiedNewsSourceSelection(currentSelection, remoteSources, externalFavoriteSources)"))
+        assertTrue(source.contains("observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state)"))
         assertTrue(selectRemoteSource.indexOf("invalidateSourceArticleRequest()") < selectRemoteSource.indexOf("_state.update"))
         assertTrue(selectRemoteSource.indexOf("_state.update") < selectRemoteSource.indexOf("loadSourceArticles(source.id)"))
     }

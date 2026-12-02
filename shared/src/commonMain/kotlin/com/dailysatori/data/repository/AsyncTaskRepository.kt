@@ -367,6 +367,9 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     fun futureRetryingTasks(afterMs: Long): List<Async_task> =
         q.selectFutureRetryingAsyncTasks(afterMs, ::Async_task).executeAsList()
 
+    fun recoveryWakeups(type: String, nowMs: Long): Pair<Boolean, Long?> =
+        q.selectRecoveryWakeups(type, nowMs) { due, next -> due to next }.executeAsOne()
+
     fun claimForRun(id: Long, leaseOwner: String, leaseUntilMs: Long): Boolean {
         val now = Clock.System.now().toEpochMilliseconds()
         q.claimAsyncTaskForRun(

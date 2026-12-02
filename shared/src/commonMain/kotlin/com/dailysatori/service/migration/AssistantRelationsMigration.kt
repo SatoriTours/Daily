@@ -53,9 +53,7 @@ internal object AssistantRelationsMigration {
         validateRows(d,rows,existing+added.map { text(it,"id") })
         return Plan(rows,added)
     }
-    fun validateRelations(d:SqlDriver) {
-        // Startup checks identities in SQLite, without loading full conversation bodies into memory.
-        check(s(d,"""SELECT 'invalid' FROM assistant_turn t
+    internal const val INVALID_RELATION_SQL = """SELECT 'invalid' FROM assistant_turn t
             LEFT JOIN chat_conversation input ON input.id=t.id
             LEFT JOIN chat_conversation response ON response.id=t.response_message_id
             WHERE (input.id IS NOT NULL AND (input.role!='user' OR input.session_id!=t.session_id))
@@ -65,7 +63,10 @@ internal object AssistantRelationsMigration {
                     (response.id IS NOT NULL AND (response.role!='assistant' OR response.session_id!=t.session_id))
                     OR (response.id IS NULL AND NOT EXISTS(SELECT 1 FROM assistant_memory_exclusion x
                         WHERE x.source_type='chat' AND x.source_id=CAST(t.response_message_id AS TEXT)))))
-            LIMIT 1""").isEmpty()) { "助手消息关联冲突，保留原库" }
+            LIMIT 1"""
+
+    fun validateRelations(d:SqlDriver) {
+        check(s(d, INVALID_RELATION_SQL).isEmpty()) { "助手消息关联冲突，保留原库" }
     }
     private fun validateRows(d:SqlDriver,rows:Map<String,List<Map<String,Cell>>>,sessions:Set<String>) {
         val chats=rows.getValue("chat_conversation").associateBy { it.getValue("id").long() }

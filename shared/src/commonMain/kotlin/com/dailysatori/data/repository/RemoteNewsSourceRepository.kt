@@ -22,6 +22,8 @@ class RemoteNewsSourceRepository(
     fun observeAll(): Flow<List<Remote_news_source>> =
         q.selectRemoteNewsSources().asFlow().mapToList(Dispatchers.IO)
 
+    fun observeTabLabels() = q.selectRemoteNewsTabLabels().observeNewsRows()
+
     fun getEnabled(): List<Remote_news_source> =
         q.selectEnabledRemoteNewsSources().executeAsList()
 

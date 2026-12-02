@@ -1,7 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="startup_preparing">正在准备数据</string>
-    <string name="startup_preparing_description">正在安全检查和升级数据。数据较多时可能需要几分钟，请保持应用开启。</string>
+    <string name="startup_rolled_back">已还原原有文件</string>
+    <string name="startup_rollback_unconfirmed">尚未确认还原结果</string>
+    <string name="startup_step">数据准备 · 第 %1$d 步</string>
+    <string name="startup_checking">检查启动环境</string>
+    <string name="startup_completed">已完成 %1$d 项 · 最近：%2$s</string>
+    <string name="startup_separator">、</string>
+    <string name="startup_check_source">检查原数据库</string>
+    <string name="startup_snapshot">记录原始数据快照</string>
+    <string name="startup_copy">复制数据库</string>
+    <string name="startup_migrate">升级数据库结构</string>
+    <string name="startup_verify_copy">检查副本完整性</string>
+    <string name="startup_compare_copy">核对副本与原始快照</string>
+    <string name="startup_compare_source">复核原数据库是否变化</string>
+    <string name="startup_stage_install">准备安装已校验的副本</string>
+    <string name="startup_install_files">安装数据库文件</string>
+    <string name="startup_verify_installed">校验安装后的数据库</string>
+    <string name="startup_rollback">还原原有文件</string>
+    <string name="startup_create_encrypted">创建加密数据库</string>
+    <string name="startup_encrypt_copy">生成加密副本</string>
+    <string name="startup_convert_fields">转换旧版加密字段</string>
+    <string name="startup_check_backup">准备并校验备份数据库</string>
+    <string name="startup_restore_files">从备份恢复文件</string>
+    <string name="startup_open_app">打开应用数据</string>
+    <string name="startup_preparing">数据准备</string>
+    <string name="startup_preparing_description">请保持应用开启。数据较多时，单项检查可能需要几分钟。</string>
     <string name="startup_failed">数据准备未完成</string>
     <string name="startup_failed_description">为保护原有数据，暂未打开业务页面。可以重试，或导出诊断信息。</string>
     <string name="startup_retry">重试</string>

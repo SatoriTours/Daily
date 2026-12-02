@@ -12,6 +12,11 @@ import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import com.dailysatori.core.diagnostics.DiagnosticRecoveryReader
 import com.dailysatori.core.diagnostics.DiagnosticExitInfoReader
 import com.dailysatori.ui.feature.settings.diagnostics.DiagnosticRecoveryScreen
@@ -40,13 +45,25 @@ class DiagnosticRecoveryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
+            intent.data == null && DiagnosticRecoveryReader.hasNoRecoveryInputs(
+                File(noBackupFilesDir, "diagnostics"), File(noBackupFilesDir, "diagnostic-recovery"),
+            )) {
+            splashScreen.setKeepOnScreenCondition { true }
+            continueToMain()
+            return
+        }
         // Transfer the launch window to MainActivity without drawing an empty routing frame.
         splashScreen.setKeepOnScreenCondition { !viewModel.state.value.showRecovery }
-        enableEdgeToEdge()
-        setContent {
-            DailySatoriTheme {
-                DiagnosticRecoveryScreen(viewModel, onInstall = ::installUpdate) {
-                    continueToMain()
+        var recoveryAttached = false
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { viewModel.startup.collect { if (!isFinishing) continueToMain() } }
+                if (!recoveryAttached) launch {
+                    viewModel.state.first { it.showRecovery }
+                    recoveryAttached = true
+                    enableEdgeToEdge()
+                    setContent { DailySatoriTheme { DiagnosticRecoveryScreen(viewModel, ::installUpdate) } }
                 }
             }
         }

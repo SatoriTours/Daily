@@ -1,5 +1,7 @@
 package com.dailysatori.service.backup
 
+import com.dailysatori.service.security.PreparationReporter
+import com.dailysatori.service.security.PreparationStep.*
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -47,7 +49,7 @@ internal class BackupRestoreTransaction(
         }
     }
 
-    fun applyPending(): String? {
+    fun applyPending(progress: PreparationReporter = PreparationReporter()): String? {
         if (!root.exists()) return null
         if (committed.exists()) {
             val message = completedMessage()
@@ -60,7 +62,9 @@ internal class BackupRestoreTransaction(
             return message
         }
         if (journal.exists()) {
-            val message = finishRollback(Json.decodeFromString<RestoreJournal>(journal.readText()), "恢复中断，已还原原有数据")
+            val message = progress.rollback {
+                finishRollback(Json.decodeFromString<RestoreJournal>(journal.readText()), "恢复中断，已还原原有数据")
+            }
             discardFinished()
             return message
         }
@@ -68,7 +72,7 @@ internal class BackupRestoreTransaction(
             root.deleteRecursively()
             return null
         }
-        try { prepareIncoming(incoming) }
+        try { progress.run(CHECK_BACKUP) { prepareIncoming(incoming) } }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) {
             val message = "恢复失败，原有数据已保留"
@@ -79,12 +83,14 @@ internal class BackupRestoreTransaction(
         val plan = RestoreJournal(targets().map { (key, file) -> RestoreItem(key, file.exists()) })
         durableWrite(journal, Json.encodeToString(plan))
         val result = try {
-            plan.items.forEach { item -> replace(item) }
-            durableWrite(committed, "committed")
+            progress.run(RESTORE_FILES) {
+                plan.items.forEach { item -> replace(item) }
+                durableWrite(committed, "committed")
+            }
             completedMessage()
         } catch (_: Exception) {
             // Leave the journal intact if rollback itself fails so the next launch can retry.
-            finishRollback(plan, "恢复失败，已还原原有数据")
+            progress.rollback { finishRollback(plan, "恢复失败，已还原原有数据") }
         }
         discardFinished()
         return result

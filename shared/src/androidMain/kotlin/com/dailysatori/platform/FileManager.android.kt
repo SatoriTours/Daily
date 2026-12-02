@@ -106,6 +106,8 @@ actual class FileManager actual constructor() {
 
     actual fun stageRestore(directory: String) = restoreTransaction().stage(File(directory))
     actual fun applyPendingRestore(): String? = restoreTransaction().applyPending()
+    internal fun applyPendingRestore(progress: com.dailysatori.service.security.PreparationReporter): String? =
+        restoreTransaction().applyPending(progress)
 
     private fun preparePendingDatabase(incoming: File) {
         val database = File(incoming, "database.db")
@@ -123,7 +125,13 @@ actual class FileManager actual constructor() {
         val factory = DatabaseDriverFactory(PlatformContext(appContext))
         if (isPlaintextDatabase(database)) factory.encryptLegacyDatabase(database.path, key)
         factory.createBackupDriver(database.path, key).let { driver ->
-            try { com.dailysatori.service.security.validate(driver) } finally { driver.close() }
+            try {
+                com.dailysatori.service.security.validate(driver)
+                val settings = com.dailysatori.data.repository.SettingRepository(com.dailysatori.shared.db.DailySatoriDatabase(driver))
+                if (settings.get(com.dailysatori.config.SettingKeys.schemaVersion)?.toLongOrNull() ==
+                    com.dailysatori.config.DatabaseConfig.currentSchemaVersion)
+                    com.dailysatori.service.migration.DatabaseSchemaInventory.validate(driver)
+            } finally { driver.close() }
         }
     }
 

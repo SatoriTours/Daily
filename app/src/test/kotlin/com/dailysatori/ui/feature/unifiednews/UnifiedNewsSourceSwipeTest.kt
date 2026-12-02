@@ -59,8 +59,7 @@ class UnifiedNewsSourceSwipeTest {
     fun homeTabsFollowRenamedSourcesWithoutChangingTheirId() {
         val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
         val switcher = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsSourceSwitcher.kt").readText()
-        assertTrue(viewModel.contains("remoteNewsSourceRepo.observeAll()"))
-        assertTrue(viewModel.contains("withUpdatedRemoteSourceName(options)"))
+        assertTrue(viewModel.contains("observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state)"))
         assertTrue(switcher.contains("label = { Text(source.name) }"))
         assertTrue(switcher.contains("?.id == source.id"))
     }

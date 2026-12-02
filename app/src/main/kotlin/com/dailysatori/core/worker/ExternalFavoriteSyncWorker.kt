@@ -167,11 +167,9 @@ class ExternalFavoriteSyncScheduler(
     fun recover() {
         val repository = asyncTaskRepo ?: return
         val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
-        if (repository.runnableTasksByType(AsyncTaskType.external_favorite_sync.name, now, 1).isNotEmpty()) {
-            wake()
-        }
-        repository.nextRunAfterByType(AsyncTaskType.external_favorite_sync.name, now)
-            ?.let { wakeAfter((it - now).coerceAtLeast(1L)) }
+        val (due, next) = repository.recoveryWakeups(AsyncTaskType.external_favorite_sync.name, now)
+        if (due) wake()
+        next?.let { wakeAfter((it - now).coerceAtLeast(1L)) }
     }
 
     suspend fun cancelSync(source: External_favorite_source) = legacyIngress.withLock {

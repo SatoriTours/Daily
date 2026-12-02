@@ -47,6 +47,10 @@ open class DailySatoriApplication : Application() {
     fun onFirstBusinessFrame() {
         firstBusinessFrame.complete(Unit)
     }
+
+    suspend fun awaitForegroundContent() {
+        kotlinx.coroutines.withTimeoutOrNull(BACKGROUND_SERVICE_GRACE_MS) { firstBusinessFrame.await() }
+    }
     val startup = StartupCoordinator(applicationScope, onFailure = {
         com.dailysatori.core.diagnostics.SafeAndroidLog.e("DailySatoriStartup", "Database preparation failed", it)
     }) {
@@ -71,7 +75,7 @@ open class DailySatoriApplication : Application() {
         applicationScope.launch {
             startup.state.first { it == StartupState.Ready }
             // Worker-only processes have no first frame: never wait longer than the grace period.
-            kotlinx.coroutines.withTimeoutOrNull(BACKGROUND_SERVICE_GRACE_MS) { firstBusinessFrame.await() }
+            awaitForegroundContent()
             DiagnosticLog.diagnostics.emit(DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.APP,
                 fields = mapOf("startupStage" to "background_services_started"))
             initializeBackgroundServices()
@@ -82,7 +86,7 @@ open class DailySatoriApplication : Application() {
         startupNotice = startupStep("database_prepare") {
             com.dailysatori.service.security.DatabaseBootstrap.prepare(
                 com.dailysatori.platform.PlatformContext(this),
-                onPreparationRequired = startup::requireDataPreparation,
+                onProgress = startup::reportPreparation,
             )
         }
         var driver: app.cash.sqldelight.db.SqlDriver? = null
@@ -157,6 +161,7 @@ open class DailySatoriApplication : Application() {
         ).start(applicationScope) { get<AsyncTaskScheduler>(AsyncTaskScheduler::class.java).enqueue(it) }
         get<ExternalFavoriteSyncScheduler>(ExternalFavoriteSyncScheduler::class.java).recover()
         get<ArticleProcessingScheduler>(ArticleProcessingScheduler::class.java).enqueueResume()
+        com.dailysatori.core.worker.DatabaseRelationWorker.ensureScheduled(this)
         BackupScheduler(this).ensureScheduled()
         // Suspends on the WorkManager enqueue result; a failed arming is recorded and repaired on
         // the next process start instead of being treated as scheduled.

@@ -89,7 +89,8 @@ actual class DatabaseDriverFactory(private val context: PlatformContext) {
         SqlCipherRuntime.load()
         val password = key?.sqlCipherPassword() ?: byteArrayOf()
         try {
-            val database = try { SQLiteDatabase.openDatabase(path, password, null, SQLiteDatabase.OPEN_READWRITE, null as SQLiteDatabaseHook?) }
+            val database = try { SQLiteDatabase.openDatabase(path, password, null, SQLiteDatabase.OPEN_READWRITE,
+                { _, _ -> throw DatabaseSecurityException("数据库无法解锁或已损坏") }, null) }
             catch (_: Exception) { throw DatabaseSecurityException("数据库无法解锁或已损坏") }
             try {
                 database.rawQuery("SELECT count(*) FROM sqlite_master", emptyArray<String>()).use { check(it.moveToFirst()) }

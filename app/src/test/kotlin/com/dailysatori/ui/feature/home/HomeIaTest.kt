@@ -7,6 +7,16 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HomeIaTest {
+    @Test fun startHeadlineSubscriptionOnlyForTheSelectedForegroundNewsTab() {
+        assertTrue(isHeadlineTarget(TODAY_TAB_INDEX, null, null, true, false))
+        for (other in listOf(MY_TAB_INDEX, DIARY_TAB_INDEX, READING_TAB_INDEX))
+            assertFalse(isHeadlineTarget(other, null, null, true, false))
+        assertFalse(isHeadlineTarget(TODAY_TAB_INDEX, 1L, null, true, false))
+        assertFalse(isHeadlineTarget(TODAY_TAB_INDEX, null, 1L, true, false))
+        assertFalse(isHeadlineTarget(TODAY_TAB_INDEX, null, null, false, false))
+        assertFalse(isHeadlineTarget(TODAY_TAB_INDEX, null, null, true, true))
+    }
+
     @Test
     fun reminderBadgeIsOnlyAttachedToMyTabAndHidesAtZero() {
         assertEquals(3, homeReminderBadgeCount(MY_TAB_INDEX, 3))

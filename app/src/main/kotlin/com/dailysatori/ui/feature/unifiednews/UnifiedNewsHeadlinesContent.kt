@@ -36,11 +36,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import com.dailysatori.DailySatoriApplication
 import com.dailysatori.R
 import com.dailysatori.shared.db.Unified_news_source
 import com.dailysatori.shared.db.Unified_news_summary
@@ -55,8 +58,10 @@ internal fun UnifiedNewsHeadlinesContent(
     viewModel: UnifiedNewsViewModel,
     onBriefing: (Long) -> Unit,
 ) {
+    val app = LocalContext.current.applicationContext as? DailySatoriApplication
     val summaries = filteredUnifiedNewsSummaries(state.summaries, state.sourcesBySummaryId, state.searchQuery)
     val summary = latestHeadlinesSummary(state.summaries, state.lastSuccessfulSummary)
+    val loaded = if (state.searchQuery.isBlank()) state.initialSummariesLoaded else state.historyLoaded && state.historySourcesLoaded
     val headlineSummaries = if (state.searchQuery.isBlank()) listOfNotNull(summary) else summaries.filter { it.content.isNotBlank() }
     val articleSummariesBySource = remember(state.articleIdsByNewsSource, state.articleSummariesById) {
         state.articleIdsByNewsSource.mapNotNull { (sourceId, articleId) ->
@@ -69,9 +74,12 @@ internal fun UnifiedNewsHeadlinesContent(
     }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().performanceContent(when {
+        modifier = Modifier.fillMaxSize().drawWithContent {
+            drawContent()
+            if (headlineSummaries.isNotEmpty() || loaded) app?.onFirstBusinessFrame()
+        }.performanceContent(when {
             headlineSummaries.isNotEmpty() -> PerformanceResult.OK
-            state.initialSummariesLoaded -> PerformanceResult.EMPTY
+            loaded -> PerformanceResult.EMPTY
             else -> null
         }),
         contentPadding = PaddingValues(start = Spacing.m, end = Spacing.m, top = Spacing.xs, bottom = Height.navBar + Spacing.xxl),
@@ -79,7 +87,7 @@ internal fun UnifiedNewsHeadlinesContent(
     ) {
         items(headlineSummaries, key = { "headlines-" + it.id }) { entry ->
             val sources = state.sourcesBySummaryId[entry.id].orEmpty()
-            LaunchedEffect(entry.id, sources.size) { viewModel.prepareBriefingArticles(sources) }
+            LaunchedEffect(entry.id, sources) { viewModel.prepareBriefingArticles(sources) }
             val digest = remember(entry.content, sources, articleSummariesBySource, state.searchQuery) {
                 dailyHeadlineDigest(entry, sources, articleSummariesBySource, state.searchQuery)
             }
@@ -92,7 +100,7 @@ internal fun UnifiedNewsHeadlinesContent(
                 onCitationClick = { citation -> sources.firstOrNull { it.ref_key == citation }?.let(viewModel::openCitation) },
             )
         }
-        if (headlineSummaries.isEmpty()) item(key = "headlines-empty") {
+        if (headlineSummaries.isEmpty() && loaded) item(key = "headlines-empty") {
             Column(
                 Modifier.padding(horizontal = Spacing.xs, vertical = Spacing.m),
                 verticalArrangement = Arrangement.spacedBy(Spacing.s),

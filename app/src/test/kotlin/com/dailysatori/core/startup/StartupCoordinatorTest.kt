@@ -1,5 +1,7 @@
 package com.dailysatori.core.startup
 
+import com.dailysatori.service.security.PreparationProgress
+import com.dailysatori.service.security.PreparationStep
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -80,8 +82,12 @@ class StartupCoordinatorTest {
     fun failureKeepsConsumersClosedAndExplicitRetryHasOnlyOneOwner() = runTest {
         var attempts = 0
         var failures = 0
-        val startup = StartupCoordinator(backgroundScope, StandardTestDispatcher(testScheduler), { failures++ }) {
-            if (++attempts == 1) throw java.io.IOException("fixture failure")
+        lateinit var startup: StartupCoordinator
+        startup = StartupCoordinator(backgroundScope, StandardTestDispatcher(testScheduler), { failures++ }) {
+            if (++attempts == 1) {
+                startup.reportPreparation(PreparationProgress(PreparationStep.COPY, listOf(PreparationStep.SNAPSHOT)))
+                throw java.io.IOException("fixture failure")
+            }
         }
         startup.start()
         runCurrent()
@@ -89,7 +95,9 @@ class StartupCoordinatorTest {
         assertFalse(startup.awaitReady())
         assertEquals(1, attempts)
         assertEquals(1, failures)
+        assertEquals(PreparationStep.COPY, startup.dataPreparation.value?.current)
         repeat(20) { startup.start() }
+        assertNull(startup.dataPreparation.value, "Retry must not reuse the failed attempt’s history")
         runCurrent()
         assertTrue(startup.awaitReady())
         assertEquals(2, attempts)

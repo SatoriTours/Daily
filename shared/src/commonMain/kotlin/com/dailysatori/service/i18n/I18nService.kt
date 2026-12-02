@@ -9,33 +9,60 @@ import com.dailysatori.data.repository.SettingRepository
 class I18nService(private val settingRepo: SettingRepository) {
     private val translations = mutableMapOf<String, Map<String, Any>>()
     private var currentLang: String = "zh"
-    private val warnedKeys = mutableSetOf<String>()
+    private var load: ((String) -> Unit)? = null
+    private var retryOnLookup = false
 
-    fun init(lang: String? = null) {
+    @Synchronized fun init(lang: String? = null) {
         currentLang = lang ?: settingRepo.get("app_language") ?: "zh"
+        prepareSelectedLanguage()
+    }
+
+    @Synchronized fun installTranslationLoader(
+        onFailure: (String, Exception) -> Unit,
+        readAsset: (String) -> String,
+    ) {
+        load = { lang ->
+            try {
+                try {
+                    loadTranslationBundle(lang, readAsset("$lang.txt"))
+                } catch (_: Exception) {
+                    loadTranslation(lang, readAsset("$lang.yaml"))
+                }
+            } catch (failure: Exception) {
+                onFailure(lang, failure)
+            }
+        }
+        prepareSelectedLanguage()
+    }
+
+    private fun prepareSelectedLanguage() {
+        retryOnLookup = load != null && !ensureLoaded(currentLang)
+    }
+
+    private fun ensureLoaded(lang: String): Boolean {
+        if (lang !in translations && (lang == "zh" || lang == "en")) load?.invoke(lang)
+        return lang in translations
     }
 
     /** Loading another resource must not change the selected language. */
     /** Startup path: the bundle was flattened when the app was built, so no YAML parsing runs. */
-    fun loadTranslationBundle(lang: String, bundle: String) {
+    @Synchronized fun loadTranslationBundle(lang: String, bundle: String) {
         translations[lang] = I18nFlatBundle.decode(bundle)
     }
 
-    fun loadTranslation(lang: String, yamlContent: String) {
-        translations[lang] = I18nTranslationParser.parse(yamlContent)
-            ?: yamlNodeToMap(Yaml.default.parseToYamlNode(yamlContent))
+    @Synchronized fun loadTranslation(lang: String, yamlContent: String) {
+        val parsed = I18nTranslationParser.parse(yamlContent) ?: yamlNodeToMap(Yaml.default.parseToYamlNode(yamlContent))
+        require(parsed.isNotEmpty()) { "Empty translation resource" }
+        translations[lang] = parsed
     }
 
-    fun t(key: String, defaultValue: String? = null): String {
-        val value = lookup(translations[currentLang].orEmpty(), key)
-        if (value == null) {
-            val default = defaultValue ?: key
-            if (key !in warnedKeys) {
-                warnedKeys.add(key)
-            }
-            return default
+    @Synchronized fun t(key: String, defaultValue: String? = null): String {
+        // One retry after startup, not one retry per missing key or composition.
+        if (retryOnLookup) {
+            retryOnLookup = false
+            ensureLoaded(currentLang)
         }
-        return value
+        return lookup(translations[currentLang].orEmpty(), key) ?: defaultValue ?: key
     }
 
     fun t(key: String, vararg args: Any?): String {
@@ -43,12 +70,15 @@ class I18nService(private val settingRepo: SettingRepository) {
         return template.format(*args)
     }
 
-    fun setLanguage(lang: String) {
-        currentLang = lang
+    @Synchronized fun setLanguage(lang: String): Boolean {
+        if (!ensureLoaded(lang)) return false
         settingRepo.upsert("app_language", lang)
+        currentLang = lang
+        retryOnLookup = false
+        return true
     }
 
-    fun getCurrentLanguage(): String = currentLang
+    @Synchronized fun getCurrentLanguage(): String = currentLang
 
     private fun lookup(map: Map<String, Any>, key: String): String? {
         val parts = key.split(".")

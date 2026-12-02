@@ -1512,6 +1512,12 @@ WHERE type = :task_type
   AND run_after_ms IS NOT NULL
   AND run_after_ms > :after_ms;
 
+selectRecoveryWakeups:
+SELECT EXISTS(SELECT 1 FROM async_task WHERE type = :task_type
+    AND status IN ('queued', 'retrying') AND (run_after_ms IS NULL OR run_after_ms <= :at_ms)) AS due,
+    (SELECT MIN(run_after_ms) FROM async_task WHERE type = :task_type
+    AND status = 'retrying' AND run_after_ms > :at_ms) AS next_retry;
+
 selectFutureRetryingAsyncTasks:
 SELECT * FROM async_task
 WHERE status = 'retrying'
@@ -2308,6 +2314,9 @@ DELETE FROM skill_config WHERE id = ? AND builtin = 0;
 selectRemoteNewsSources:
 SELECT * FROM remote_news_source ORDER BY created_at ASC;
 
+selectRemoteNewsTabLabels:
+SELECT id, name FROM remote_news_source WHERE enabled = 1 ORDER BY created_at ASC;
+
 selectEnabledRemoteNewsSources:
 SELECT * FROM remote_news_source WHERE enabled = 1 ORDER BY created_at ASC;
 
@@ -2575,6 +2584,9 @@ deleteRemoteFeedHistoryState:
 DELETE FROM remote_feed_history_state WHERE remote_source_id = ?;
 
 -- External Favorite Source queries
+selectExternalFavoriteTabLabels:
+SELECT id, display_name FROM external_favorite_source ORDER BY provider, account_name, display_name;
+
 selectExternalFavoriteSources:
 SELECT * FROM external_favorite_source ORDER BY provider, account_name, display_name;
 
@@ -2851,6 +2863,12 @@ WHERE id = ?;
 -- Unified News Summary queries
 selectUnifiedNewsSummaries:
 SELECT * FROM unified_news_summary ORDER BY window_end_ms DESC;
+
+-- Same order and nonblank predicate as the full briefing list (Kotlin Char.isWhitespace).
+selectHomeHeadline:
+SELECT * FROM unified_news_summary
+WHERE ltrim(content, :whitespace) <> ''
+ORDER BY window_end_ms DESC LIMIT 1;
 
 selectLatestSuccessfulUnifiedNewsSummary:
 SELECT * FROM unified_news_summary

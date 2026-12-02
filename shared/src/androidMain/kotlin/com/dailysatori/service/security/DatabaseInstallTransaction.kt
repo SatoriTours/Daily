@@ -2,6 +2,7 @@ package com.dailysatori.service.security
 
 import com.dailysatori.service.diagnostics.PerformancePoint.*
 import com.dailysatori.service.diagnostics.databasePhase
+import com.dailysatori.service.security.PreparationStep.*
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -35,34 +36,40 @@ internal class DatabaseInstallTransaction(
         durableWrite(File(root, "ready"), "ready")
     }
 
-    fun applyPending() {
+    fun applyPending(progress: PreparationReporter = PreparationReporter()) {
         if (!root.exists()) return
-        databasePhase(DB_INSTALL) { applyStaged() }
+        databasePhase(DB_INSTALL) { applyStaged(progress) }
     }
 
-    private fun applyStaged() {
+    private fun applyStaged(progress: PreparationReporter) {
         if (File(root, "committed").exists() || File(root, "rolled-back").exists()) { retire(); return }
         if (journal.exists()) {
-            recover(Json.decodeFromString<InstallJournal>(journal.readText()))
-            durableWrite(File(root, "rolled-back"), "done")
+            progress.rollback {
+                recover(Json.decodeFromString<InstallJournal>(journal.readText()))
+                durableWrite(File(root, "rolled-back"), "done")
+            }
             retire(); return
         }
         if (!File(root, "ready").exists()) { check(root.deleteRecursively()); return }
         val plan = InstallJournal(targets.map { InstallItem(it.key, it.value.exists()) })
         durableWrite(journal, Json.encodeToString(plan))
         try {
-            plan.items.forEach { item ->
-                val target = targets.getValue(item.name)
-                if (item.existed) move(target, File(rollback, item.name))
-                val source = File(incoming, item.name)
-                if (source.exists()) move(source, target)
+            progress.run(INSTALL_FILES) {
+                plan.items.forEach { item ->
+                    val target = targets.getValue(item.name)
+                    if (item.existed) move(target, File(rollback, item.name))
+                    val source = File(incoming, item.name)
+                    if (source.exists()) move(source, target)
+                }
+                check(database.isFile && keyFile.isFile) { "待安装数据库或密钥缺失" }
             }
-            check(database.isFile && keyFile.isFile) { "待安装数据库或密钥缺失" }
-            validateInstalled()
+            progress.run(VERIFY_INSTALLED, validateInstalled)
             durableWrite(File(root, "committed"), "done")
         } catch (_: Exception) {
-            recover(plan)
-            durableWrite(File(root, "rolled-back"), "done")
+            progress.rollback {
+                recover(plan)
+                durableWrite(File(root, "rolled-back"), "done")
+            }
             retire()
             throw DatabaseSecurityException("数据库转换失败，原有数据已保留")
         }

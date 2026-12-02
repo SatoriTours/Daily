@@ -8,6 +8,29 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class DiagnosticRecoveryReaderTest {
+    @Test fun onlyConfirmedEmptyRecoveryInputsCanTakeTheDirectLauncherPath() {
+        val dir = Files.createTempDirectory("diagnostic-launch").toFile()
+        try {
+            val root = File(dir, "diagnostics")
+            val recovery = File(dir, "recovery")
+            fun clear() = DiagnosticRecoveryReader.hasNoRecoveryInputs(root, recovery)
+            assertTrue(clear())
+            val crashes = File(root, "crashes").apply { mkdirs() }
+            recovery.mkdir()
+            assertTrue(clear())
+            for (input in listOf(File(root, "startup-pending"), File(root, "crash-pending.json"),
+                    File(root, "crash-pending.tmp"), File(crashes, "snapshot.jsonl"), File(recovery, "snapshot-old"))) {
+                input.writeText("fixture")
+                assertFalse(clear(), input.name)
+                assertTrue(input.isFile)
+                input.delete()
+            }
+            crashes.delete()
+            Files.createSymbolicLink(crashes.toPath(), File(dir, "absent").toPath())
+            assertFalse(clear())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test
     fun pendingCrashCanBeExportedWithoutInitializingOrMutatingTheStore() = runBlocking<Unit> {
         val directory = Files.createTempDirectory("recovery-read-only").toFile()

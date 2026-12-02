@@ -20,6 +20,18 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AsyncTaskRepositoryTest {
+    @Test fun recoverySnapshotPreservesBothWakeupsWithoutReadingTaskPayload() = withDatabase { db ->
+        val repo = AsyncTaskRepository(db)
+        fun at(now: Long) = repo.recoveryWakeups("external_favorite_sync", now)
+        assertEquals(false to null, at(10))
+        repo.enqueue("external_favorite_sync", "x".repeat(1024 * 1024))
+        val later = repo.enqueue("external_favorite_sync", "{}")
+        assertTrue(repo.claimForRun(later, "test", Long.MAX_VALUE))
+        repo.markRetry(later, "timeout", "", 20)
+        assertEquals(true to 20L, at(10))
+        assertEquals(true to null, at(20))
+    }
+
     @Test
     fun attentionFindsRecentFailuresEvenBeyondTheDefaultPage() = withDatabase { db ->
         val repository = AsyncTaskRepository(db)

@@ -1283,7 +1283,7 @@ class DatabaseMigration(
      * is not discarded. Job id, state, priority and intent stay untouched; failed and finished rows keep
      * the empty identity. Per-row updates run inside the migration transaction and are idempotent.
      */
-    private fun migrateV55ToV56() {
+    internal fun migrateV55ToV56() {
         try {
             if (tableExists("article_ai_job")) {
                 addColumnIfMissing("article_ai_job", "title_key", "TEXT NOT NULL DEFAULT ''")

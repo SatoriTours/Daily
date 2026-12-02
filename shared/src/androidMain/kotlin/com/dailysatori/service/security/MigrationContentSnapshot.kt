@@ -92,7 +92,10 @@ internal class MigrationContentSnapshot private constructor(
                 com.dailysatori.service.migration.ReminderDraftMigration.plan(driver),
                 com.dailysatori.service.migration.IdeaSnapshotMigration.plan(driver),
                 com.dailysatori.service.migration.AssistantRelationsMigration.plan(driver),
-                digests["diary"]?.let { digest(driver,"diary",it.columns-setOf("tags","images")) }, expectedOpportunities)
+                digests["diary"]?.let { original ->
+                    val retained = original.columns - setOf("tags", "images")
+                    if (retained == original.columns) original else digest(driver, "diary", retained)
+                }, expectedOpportunities)
         }
 
         private fun sequences(driver: SqlDriver): Map<String, Long> =
@@ -118,24 +121,35 @@ internal class MigrationContentSnapshot private constructor(
                     else -> quote(it)
                 }
                 val blob = "CAST($field AS BLOB)"
-                val hex = "hex($blob)"
-                val cell = if (it == largeColumn) "CASE WHEN length($blob)>32768 THEN '!'||length($blob) ELSE $hex END" else hex
+                val cell = if (it == largeColumn) "CASE WHEN length($blob)<=32768 THEN $blob END" else blob
                 "typeof($field),$cell"
             }
+            val hasLargeColumn = largeColumn in columns
+            val sizeProjection = if (hasLargeColumn) ",length(CAST(${quote(checkNotNull(largeColumn))} AS BLOB))" else ""
             val excluded=excludedSettings.joinToString { "'"+it.replace("'","''")+"'" }
             val filter = if (table == "setting") " WHERE key IS NOT 'schema_version'"+
                 if(excludedSettings.isEmpty()) "" else " AND (key IS NULL OR key NOT IN ($excluded))"
                 else maximumId?.let { " WHERE rowid <= $it" }.orEmpty()
             val longValues = mutableListOf<Pair<Long, Long>>()
-            val largeIndex = columns.indexOf(largeColumn) * 2 + 2
-            val count = driver.executeQuery(null, "SELECT rowid, $projection FROM ${quote(table)}$filter ORDER BY rowid", { cursor ->
+            val largeIndex = columns.indexOf(largeColumn)
+            val lengthFrame = ByteBuffer.allocate(Long.SIZE_BYTES)
+            val count = driver.executeQuery(null, "SELECT rowid, $projection$sizeProjection FROM ${quote(table)}$filter ORDER BY rowid", { cursor ->
                 var count = 0L
                 while (cursor.next().value) {
-                    for (index in 1..columns.size * 2) {
-                        val value = checkNotNull(cursor.getString(index))
-                        hash.frame(value)
-                        if (index == largeIndex && value.startsWith('!')) {
-                            longValues += checkNotNull(cursor.getLong(0)) to value.substring(1).toLong()
+                    for (index in columns.indices) {
+                        val type = when (cursor.getString(2 * index + 1)) {
+                            "null" -> 0; "integer" -> 1; "real" -> 2; "text" -> 3; "blob" -> 4
+                            else -> error("数据库字段类型无效")
+                        }
+                        hash.update(type.toByte())
+                        val size = if (index == largeIndex) cursor.getLong(columns.size * 2 + 1) ?: 0 else 0
+                        if (size > 32768) {
+                            hash.update(lengthFrame.putLong(0, size).array())
+                            longValues += checkNotNull(cursor.getLong(0)) to size
+                        } else if (type != 0) {
+                            val bytes = checkNotNull(cursor.getBytes(2 * index + 2))
+                            hash.update(lengthFrame.putLong(0, bytes.size.toLong()).array())
+                            hash.update(bytes)
                         }
                     }
                     count++
@@ -149,24 +163,18 @@ internal class MigrationContentSnapshot private constructor(
         }
 
         private fun hashLargeValue(driver: SqlDriver, table: String, column: String, rowId: Long, size: Long, hash: MessageDigest) {
-            val sql = "SELECT hex(substr(CAST(${quote(column)} AS BLOB), ?, 32768)) FROM ${quote(table)} WHERE rowid = ?"
+            val sql = "SELECT substr(CAST(${quote(column)} AS BLOB), ?, 32768) FROM ${quote(table)} WHERE rowid = ?"
             var offset = 1L
             while (offset <= size) {
                 val part = driver.executeQuery(null, sql, { cursor ->
                     check(cursor.next().value)
-                    QueryResult.Value(checkNotNull(cursor.getString(0)))
+                    QueryResult.Value(checkNotNull(cursor.getBytes(0)))
                 }, 2) { bindLong(0, offset); bindLong(1, rowId) }.value
-                hash.frame(part)
-                offset += 32_768
+                check(part.size.toLong() == minOf(32768L, size - offset + 1))
+                hash.update(part)
+                offset += part.size
             }
         }
-
-        private fun MessageDigest.frame(value: String) {
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            update(ByteBuffer.allocate(8).putLong(bytes.size.toLong()).array())
-            update(bytes)
-        }
-
         private fun quote(value: String) = "\"${value.replace("\"", "\"\"")}\""
     }
     private data class TableDigest(val columns: List<String>, val count: Long, val digest: List<Byte>)

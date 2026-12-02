@@ -113,15 +113,20 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
     }
 
     fun validate(driver: SqlDriver, version: Long = com.dailysatori.config.DatabaseConfig.currentSchemaVersion) {
-        validateColumns(driver, version)
         val missing = missingObjects(driver, version).keys
         check(missing.isEmpty()) { "数据库索引或触发器不完整: ${missing.sorted().joinToString()}" }
-        if(version>=44) AssistantRelationsMigration.validateRelations(driver)
+        validatePresentObjects(driver, version)
+    }
+
+    /** Caller has already checked the names, including indexes, views and triggers. */
+    internal fun validatePresentObjects(driver: SqlDriver, version: Long) {
+        validateColumns(driver, version)
+        if (version >= 44) AssistantRelationsMigration.validateRelations(driver)
         check(strings(driver, "PRAGMA foreign_key_check").isEmpty()) { "数据库关联完整性检查失败" }
     }
 
     internal fun validateColumns(driver: SqlDriver, version: Long, includeProjection: Boolean = true) {
-        columns.filterKeys { (version>=49 || it !in setOf("remote_feed_staged_article","remote_feed_scan_node")) &&
+        val required = columns.filterKeys { (version>=49 || it !in setOf("remote_feed_staged_article","remote_feed_scan_node")) &&
             (version>=55 || !it.startsWith("opportunity_")) &&
             (version>=51 || it!="remote_feed_history_state") &&
             (version>=53 || !it.startsWith("article_ai_")) &&
@@ -130,8 +135,17 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
             (version>=45 || it!="diary_record") && (version>=41 || !it.startsWith("diary_tag_")) &&
             (version>=42 || it!="reminder_policy_snapshot") &&
             (version>=43 || it !in setOf("idea_source_snapshot","idea_event_snapshot")) &&
-            (includeProjection || it!="diary_record") }.forEach { (table, all) ->
-            val found = strings(driver, "SELECT name FROM pragma_table_info('$table')").toSet()
+            (includeProjection || it!="diary_record") }
+        // One cursor instead of opening a SQLite statement/CursorWindow for every table at launch.
+        val sql = required.keys.joinToString(" UNION ALL ") { "SELECT '$it',name FROM pragma_table_info('$it')" }
+        val actual = driver.executeQuery(null, sql, { c ->
+            val result = mutableMapOf<String, MutableSet<String>>()
+            while (c.next().value) result.getOrPut(checkNotNull(c.getString(0))) { mutableSetOf() }
+                .add(checkNotNull(c.getString(1)))
+            QueryResult.Value(result)
+        }, 0).value
+        required.forEach { (table, all) ->
+            val found = actual[table].orEmpty()
             val expected=when {
                 // Schema 47 and 48 shipped earlier shapes of the sync position table; V49 rebuilds it.
                 version<48 && table=="remote_feed_sync_state" -> setOf(
@@ -170,7 +184,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
 
     fun missingObjects(driver: SqlDriver, version: Long = com.dailysatori.config.DatabaseConfig.currentSchemaVersion): Map<String, String> {
         val actual = strings(driver, "SELECT type || ':' || name FROM sqlite_master").toSet()
-        return objectStatements(driver).filterKeys { name -> name !in actual && !(
+        val missing = requiredSchemaObjects.filterTo(mutableSetOf()) { name -> name !in actual && !(
             (version<47 && name=="table:remote_feed_sync_state") ||
             (version<51 && name=="table:remote_feed_history_state") ||
             (version<53 && name.substringAfter(':').removePrefix("idx_").startsWith("article_ai_")) ||
@@ -190,6 +204,10 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                 (version<41 && (name.substringAfter(':').startsWith("diary_tag_") ||
                     name=="index:idx_diary_tag_history_revision" || name=="view:diary_active_tags")))
         }
+        if (missing.isEmpty()) return emptyMap()
+        return objectStatements(driver).filterKeys { it in missing }.also {
+            check(it.keys == missing) { "缺失对象的修复定义不完整" }
+        }
     }
 
     fun createOpportunityObjects(driver: SqlDriver) = objectStatements(driver).filterKeys(::isOpportunityObject)
@@ -197,7 +215,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
 
     private fun isOpportunityObject(name: String) = name.substringAfter(':').removePrefix("idx_").startsWith("opportunity_")
 
-    private fun objectStatements(driver: SqlDriver): Map<String, String> {
+    internal fun objectStatements(driver: SqlDriver): Map<String, String> {
         val objects = linkedMapOf<String, String>()
         val pattern = Regex("CREATE\\s+(?:UNIQUE\\s+)?(TABLE|INDEX|TRIGGER|VIEW)\\s+(?:IF NOT EXISTS\\s+)?([a-zA-Z0-9_]+)", RegexOption.IGNORE_CASE)
         val recorder = object : SqlDriver by driver {

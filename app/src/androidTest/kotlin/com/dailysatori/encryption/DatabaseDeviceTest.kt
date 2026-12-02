@@ -85,7 +85,10 @@ class DatabaseDeviceTest {
     }
     @Test fun freshInstallCreatesEncryptedDatabaseAndHardwareWrappedKey() = sandbox { context ->
         val p = PlatformContext(context)
-        DatabaseBootstrap.prepare(p)
+        val steps = mutableListOf<com.dailysatori.service.security.PreparationStep>()
+        DatabaseBootstrap.prepare(p) { it.current?.let(steps::add) }
+        assertTrue(com.dailysatori.service.security.PreparationStep.CREATE_ENCRYPTED in steps)
+        assertFalse(com.dailysatori.service.security.PreparationStep.COPY in steps, "Brand-new current schema must not need a second installation")
         val keys = DatabaseKeyStore(p)
         val key = requireNotNull(keys.readExisting())
         assertEquals(93L, File(keys.storagePath()).length())

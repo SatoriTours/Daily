@@ -64,7 +64,7 @@ fun UnifiedNewsBriefingScreen(summaryId: Long, onBack: () -> Unit, onArticle: (L
     val state by viewModel.state.collectAsStateWithLifecycle()
     val opportunityState by opportunities.state.collectAsStateWithLifecycle()
     var selectedId by rememberSaveable(summaryId) { mutableLongStateOf(summaryId) }
-    LaunchedEffect(viewModel) { viewModel.loadInitial() }
+    LaunchedEffect(viewModel) { viewModel.loadInitial(history = true) }
     LaunchedEffect(state.navigationTarget) {
         val target = state.navigationTarget as? UnifiedNewsNavigationTarget.LocalArticle ?: return@LaunchedEffect
         onArticle(target.id)
@@ -112,7 +112,7 @@ fun UnifiedNewsBriefingScreen(summaryId: Long, onBack: () -> Unit, onArticle: (L
             modifier = modifier.fillMaxSize().performanceContent(
                 when {
                     summary != null -> PerformanceResult.OK
-                    state.initialSummariesLoaded -> PerformanceResult.EMPTY
+                    state.historyLoaded -> PerformanceResult.EMPTY
                     else -> null
                 },
             ),
@@ -121,9 +121,9 @@ fun UnifiedNewsBriefingScreen(summaryId: Long, onBack: () -> Unit, onArticle: (L
         ) {
             if (summary == null) {
                 item(key = "briefing-empty-or-loading") {
-                    if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (!state.historyLoaded && state.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else Text(
-                        stringResource(R.string.news_focus_empty),
+                        state.error ?: stringResource(R.string.news_focus_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -212,17 +212,17 @@ internal class HostSqlCipherDriver(binary: String, database: File) : SqlDriver {
     override fun <R> executeQuery(identifier: Int?, sql: String, mapper: (SqlCursor) -> QueryResult<R>, parameters: Int,
         binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<R> {
         val bound=bind(sql,parameters,binders)
-        val rows:List<List<String?>> = if(bound.trimStart().startsWith("SELECT",ignoreCase=true) ||
+        val rows:List<List<ByteArray?>> = if(bound.trimStart().startsWith("SELECT",ignoreCase=true) ||
             bound.trimStart().startsWith("WITH",ignoreCase=true)) queryTextSafely(bound)
-            else run(bound).map { row -> row.map { it.takeUnless { value -> value==nullMarker } } }
+            else run(bound).map { row -> row.map { it.takeUnless { value -> value==nullMarker }?.encodeToByteArray() } }
         val cursor = object : SqlCursor {
             var position = -1
             override fun next() = QueryResult.Value(++position < rows.size)
-            override fun getString(index: Int) = rows[position][index]
+            override fun getString(index: Int) = rows[position][index]?.decodeToString()
             override fun getLong(index: Int) = getString(index)?.toLongOrNull()
             override fun getDouble(index: Int) = getString(index)?.toDoubleOrNull()
             override fun getBoolean(index: Int) = getLong(index)?.let { it != 0L }
-            override fun getBytes(index: Int) = error("Unused blob query")
+            override fun getBytes(index: Int) = rows[position][index]
         }
         return mapper(cursor)
     }
@@ -247,7 +247,7 @@ internal class HostSqlCipherDriver(binary: String, database: File) : SqlDriver {
     override fun close() { input.close(); process.destroy(); output.close() }
 
     /** The CLI truncates TEXT at NUL and splits tabs/newlines. Only typed hex crosses stdout. */
-    private fun queryTextSafely(sql:String):List<List<String?>> {
+    private fun queryTextSafely(sql:String):List<List<ByteArray?>> {
         val view="probe_"+UUID.randomUUID().toString().replace("-","")
         run("CREATE TEMP VIEW $view AS $sql")
         try {
@@ -258,7 +258,7 @@ internal class HostSqlCipherDriver(binary: String, database: File) : SqlDriver {
             }
             return run("SELECT $fields FROM $view").map { row -> columns.indices.map { index ->
                 if(row[index*2]=="null") null else row[index*2+1].chunked(2)
-                    .map { it.toInt(16).toByte() }.toByteArray().toString(Charsets.UTF_8)
+                    .map { it.toInt(16).toByte() }.toByteArray()
             } }
         } finally { run("DROP VIEW $view") }
     }

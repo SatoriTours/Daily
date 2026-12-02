@@ -29,8 +29,9 @@ object I18nFlatBundle {
         for (line in bundle.lineSequence()) {
             if (line.isEmpty()) continue
             val separator = line.indexOf(SEPARATOR)
-            if (separator <= 0) continue
+            require(separator > 0) { "Invalid translation row" }
             val parts = unescape(line.substring(0, separator)).split('.')
+            require(parts.none { it.isEmpty() }) { "Empty translation key" }
             var current: MutableMap<String, Any> = root
             for (part in parts.dropLast(1)) {
                 val existing = current[part]
@@ -38,11 +39,13 @@ object I18nFlatBundle {
                     @Suppress("UNCHECKED_CAST")
                     existing as MutableMap<String, Any>
                 } else {
+                    require(existing == null) { "Conflicting translation keys" }
                     LinkedHashMap<String, Any>().also { current[part] = it }
                 }
             }
-            current[parts.last()] = unescape(line.substring(separator + 1))
+            require(current.put(parts.last(), unescape(line.substring(separator + 1))) == null) { "Duplicate translation key" }
         }
+        require(root.isNotEmpty()) { "Empty translation bundle" }
         return root
     }
 
@@ -64,17 +67,17 @@ object I18nFlatBundle {
         var index = 0
         while (index < value.length) {
             val char = value[index]
-            if (char != '\\' || index + 1 >= value.length) {
+            if (char != '\\') {
                 out.append(char)
                 index++
                 continue
             }
-            when (val escape = value[index + 1]) {
+            when (value.getOrNull(index + 1)) {
                 'n' -> out.append('\n')
                 't' -> out.append('\t')
                 'r' -> out.append('\r')
                 '\\' -> out.append('\\')
-                else -> out.append(escape)
+                else -> error("Invalid translation escape")
             }
             index += 2
         }

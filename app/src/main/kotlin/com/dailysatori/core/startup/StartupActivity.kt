@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 /** No business DI, locale lookup or saved-state consumer runs before the database is ready. */
 abstract class StartupActivity : ComponentActivity() {
     protected open val useLaunchSplash = false
+    protected open val waitsForHeadlineDraw = false
     protected var businessReady = false
         private set
     private var attachedLanguage: String? = null
@@ -60,7 +61,7 @@ abstract class StartupActivity : ComponentActivity() {
                     }.collect { (state, preparing) ->
                         when {
                             state == StartupState.Ready -> openBusiness(savedInstanceState)
-                            !startupShown && (preparing || state == StartupState.Failed) -> {
+                            !startupShown && (preparing != null || state == StartupState.Failed) -> {
                                 startupShown = true
                                 showStartup()
                             }
@@ -86,8 +87,9 @@ abstract class StartupActivity : ComponentActivity() {
     protected open fun showStartup() {
         setContent {
             val state by appStartup.state.collectAsState()
+            val progress by appStartup.dataPreparation.collectAsState()
             DailySatoriTheme {
-                StartupScreen(state, onRetry = { appStartup.start() }, onDiagnostics = {
+                StartupScreen(state, progress, onRetry = { appStartup.start() }, onDiagnostics = {
                     startActivity(Intent(this, DiagnosticRecoveryActivity::class.java)
                         .setAction(DiagnosticRecoveryActivity.ACTION_EXPORT))
                 })
@@ -125,7 +127,7 @@ abstract class StartupActivity : ComponentActivity() {
                 if (recorded) return
                 recorded = true
                 // Worker and scheduler setup waits for this frame so they cannot slow the first draw.
-                (application as? DailySatoriApplication)?.onFirstBusinessFrame()
+                if (!waitsForHeadlineDraw) (application as? DailySatoriApplication)?.onFirstBusinessFrame()
                 com.dailysatori.service.diagnostics.DiagnosticLog.diagnostics.emit(
                     com.dailysatori.service.diagnostics.DiagnosticCode.OPERATION_PROGRESS,
                     com.dailysatori.service.diagnostics.DiagnosticSource.APP,

@@ -5,6 +5,24 @@ plugins {
     alias(libs.plugins.kotlinxSerialization)
 }
 
+// Generate from the same .sq inputs as SQLDelight. Virtual-table columns/shadows
+// remain covered by validateColumns, not by the secondary-object repair contract.
+val generateSchemaObjects by tasks.registering {
+    inputs.files(fileTree("src/commonMain/sqldelight") { include("**/*.sq") })
+    outputs.dir(layout.buildDirectory.dir("generated/schemaObjects"))
+    doLast {
+        val create = Regex("""(?im)^\s*CREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|TRIGGER|VIEW)\s+(?:IF NOT EXISTS\s+)?(\w+)""")
+        val names = inputs.files.flatMap { file ->
+            create.findAll(file.readText()).map { it.groupValues[1].lowercase() + ":" + it.groupValues[2] }.toList()
+        }.toSortedSet()
+        check(names.isNotEmpty())
+        outputs.files.singleFile.resolve("GeneratedSchemaObjects.kt").writeText(
+            "package com.dailysatori.service.migration\n\ninternal val requiredSchemaObjects = setOf(\n" +
+                names.joinToString("\n") { "    \"$it\"," } + "\n)\n"
+        )
+    }
+}
+
 kotlin {
     androidTarget {
         compilerOptions {
@@ -13,6 +31,7 @@ kotlin {
     }
 
     sourceSets {
+        commonMain { kotlin.srcDir(generateSchemaObjects) }
         commonMain.dependencies {
             api(project(":bookkeeping"))
             implementation(libs.kotlinx.serialization.json)

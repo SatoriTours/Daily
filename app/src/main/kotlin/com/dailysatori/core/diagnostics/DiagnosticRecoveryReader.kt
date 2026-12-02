@@ -9,6 +9,10 @@ import com.dailysatori.service.diagnostics.Diagnostics
 import com.dailysatori.service.diagnostics.SafeDiagnosticEvent
 import java.io.File
 import java.io.RandomAccessFile
+import java.io.IOException
+import java.nio.file.DirectoryIteratorException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.ArrayDeque
 
 /** Reads business logs without a writer/DI; export leases and acknowledgements live separately. */
@@ -151,6 +155,27 @@ class DiagnosticRecoveryReader(
     companion object {
         private const val MAX_LINE_BYTES = 16 * 1024L
         private const val STARTUP_MARKER = "startup-pending"
+
+        /** Sufficient negative only. Unknown paths, archives, unfinished starts and export leases
+         * take the ordinary reader path (including snapshot cleanup and system exit inspection). */
+        internal fun hasNoRecoveryInputs(root: File, recoveryRoot: File): Boolean {
+            fun absent(file: File) = Files.notExists(file.toPath(), NOFOLLOW_LINKS)
+            fun emptyDirectory(file: File) = absent(file) ||
+                (Files.isDirectory(file.toPath(), NOFOLLOW_LINKS) &&
+                    Files.newDirectoryStream(file.toPath()).use { !it.iterator().hasNext() })
+            return try {
+                (absent(root) || Files.isDirectory(root.toPath(), NOFOLLOW_LINKS)) &&
+                    absent(File(root, "crash-pending.tmp")) && absent(File(root, "crash-pending.json")) &&
+                    emptyDirectory(File(root, "crashes")) && absent(File(root, STARTUP_MARKER)) &&
+                    emptyDirectory(recoveryRoot)
+            } catch (_: IOException) {
+                false
+            } catch (_: DirectoryIteratorException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
 
         fun startupStarted(root: File) {
             runCatching {

@@ -4,6 +4,8 @@ import android.content.Intent
 import android.content.Context
 import android.os.Bundle
 import android.os.Looper
+import com.dailysatori.service.security.PreparationProgress
+import com.dailysatori.service.security.PreparationStep
 import com.dailysatori.DailySatoriApplication
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -98,7 +100,7 @@ class ApplicationStartupTest {
 
     @Test
     fun activityWaitsAndReplaysAllIntentsOnlyAfterReady() {
-        app.startup.requireDataPreparation()
+        app.startup.reportPreparation(PreparationProgress(PreparationStep.COPY, listOf(PreparationStep.SNAPSHOT)))
         val controller = Robolectric.buildActivity(WaitingStartupActivity::class.java, request("initial"))
             .create().start().resume()
         val activity = controller.get()
@@ -143,7 +145,7 @@ class ApplicationStartupTest {
         val controller = Robolectric.buildActivity(activityClass, request("upgrade"))
             .create().start().resume()
         assertFalse(controller.get().waitingShown)
-        app.startup.requireDataPreparation()
+        app.startup.reportPreparation(PreparationProgress(PreparationStep.COPY, listOf(PreparationStep.SNAPSHOT)))
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(controller.get().waitingShown)
         val content = controller.get().findViewById<android.view.View>(android.R.id.content)

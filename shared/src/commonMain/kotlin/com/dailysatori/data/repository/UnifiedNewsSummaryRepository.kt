@@ -1,5 +1,6 @@
 package com.dailysatori.data.repository
 
+import app.cash.sqldelight.Query
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
@@ -10,13 +11,38 @@ import com.dailysatori.shared.db.Unified_news_source
 import com.dailysatori.shared.db.Unified_news_summary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+
+/** Keep the invalidation listener after a failed read. Retry only when the database notifies again. */
+internal fun <T : Any> Query<T>.observeNewsRows(): Flow<Result<List<T>>> = asFlow().map { query ->
+    try {
+        Result.success(query.executeAsList())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}.flowOn(Dispatchers.IO)
 
 class UnifiedNewsSummaryRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
     fun getAll(): Flow<List<Unified_news_summary>> =
         q.selectUnifiedNewsSummaries().asFlow().mapToList(Dispatchers.IO)
+
+    // Kotlin isBlank includes Unicode spaces. Bind once rather than materializing blank bodies in Kotlin.
+    private val whitespace = "\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f \u00a0\u1680" +
+        "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+    fun observeHomeHeadline(): Flow<List<Unified_news_summary>> =
+        q.selectHomeHeadline(whitespace).asFlow().mapToList(Dispatchers.IO)
+
+    fun observeSources(id: Long) = q.selectUnifiedNewsSources(id).observeNewsRows()
+
+    fun observeAllSources() = q.selectAllUnifiedNewsSources().observeNewsRows()
 
     fun getLatestSuccessful(): Unified_news_summary? =
         q.selectLatestSuccessfulUnifiedNewsSummary().executeAsOneOrNull()

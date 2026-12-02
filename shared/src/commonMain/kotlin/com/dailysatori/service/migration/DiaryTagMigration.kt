@@ -200,16 +200,21 @@ END"""
         names.forEach { name -> rows.getValue("diary_tag_definition")+=listOf(tagIds.getValue(name),name,
             vocabulary.names.indexOf(name).takeIf { it>=0 }?.toLong()) }
         aliases.forEach { (alias,target) -> rows.getValue("diary_tag_alias")+=listOf(alias,tagIds.getValue(target)) }
-        diaries.forEach { diary -> appendDiary(diary,diaries,states[diary.id] ?: DiaryTagState(),revisions[diary.id],tagIds,rows) }
+        val replies = diaries.filter { it.parent_diary_id != null }.groupBy { it.parent_diary_id }
+        diaries.forEach { diary -> appendDiary(diary,replies[diary.id].orEmpty(),states[diary.id] ?: DiaryTagState(),revisions[diary.id],tagIds,rows) }
         rows.getValue("diary_tag_catalog_state")+=listOf(1L,1L,Json.encodeToString(vocabulary.pendingNames),
             Json.encodeToString(vocabulary.suggestions),settings[undoKey],settings[baselineKey])
         return Plan(rows,consumed)
     }
 
-    private fun appendDiary(diary:com.dailysatori.shared.db.Diary_record,diaries:List<com.dailysatori.shared.db.Diary_record>,
+    private fun appendDiary(diary:com.dailysatori.shared.db.Diary_record,replies:List<com.dailysatori.shared.db.Diary_record>,
         state:DiaryTagState,revision:Long?,tagIds:Map<String,Long>,rows:Map<String,MutableList<List<Any?>>>) {
-        val content=if(diary.parent_diary_id==null) renderDiaryThreadContent(listOf(diary)+diaries.filter { it.parent_diary_id==diary.id }.sortedWith(compareBy({ it.created_at },{ it.id }))) else ""
-        val fingerprint=diaryTagFingerprint(content)
+        // A SHA-256 fingerprint can never match an empty legacy fingerprint.
+        val fingerprint = if (state.contentFingerprint.isEmpty() && state.processedFingerprint.isEmpty()) null else {
+            val content = if (diary.parent_diary_id == null)
+                renderDiaryThreadContent(listOf(diary) + replies.sortedWith(compareBy({ it.created_at }, { it.id }))) else ""
+            diaryTagFingerprint(content)
+        }
         val mapped=revision.takeIf { state.contentFingerprint==fingerprint }
         val active=parseDiaryTags(diary.tags)
         // Legacy saveDraft could retain an older suppression after the tag was re-added.

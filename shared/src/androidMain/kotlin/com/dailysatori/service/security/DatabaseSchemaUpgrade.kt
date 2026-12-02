@@ -10,6 +10,7 @@ import com.dailysatori.service.migration.OpportunityArchiveMigration
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.service.diagnostics.PerformancePoint.*
 import com.dailysatori.service.diagnostics.databasePhase
+import com.dailysatori.service.security.PreparationStep.*
 import java.io.File
 import com.dailysatori.platform.DatabaseDriverFactory
 import com.dailysatori.platform.PlatformContext
@@ -26,16 +27,16 @@ internal class DatabaseSchemaUpgrade(
         DatabaseMigration(driver, SettingRepository(DailySatoriDatabase(driver))).runMigrations()
     },
     private val availableBytes: () -> Long = { database.parentFile!!.usableSpace },
-    private val checkDatabase: (SqlDriver) -> Unit = ::validate,
+    private val checkDatabase: (SqlDriver) -> Unit = ::checkIntegrity,
 ) {
     private val candidate get() = File(database.path + ".schema-candidate")
     private fun transaction() = DatabaseInstallTransaction(root, database, keyFile,
         validateInstalled = { open(database).useDriver(::verifyInstalled) })
 
-    fun recoverPending() = transaction().applyPending()
+    fun recoverPending(progress: PreparationReporter = PreparationReporter()) = transaction().applyPending(progress)
 
-    fun upgrade(onPreparationRequired: () -> Unit = {}) {
-        recoverPending()
+    fun upgrade(progress: PreparationReporter = PreparationReporter(), fullCheck: Boolean = root.exists()) {
+        recoverPending(progress)
         check(database.isFile && keyFile.isFile) { "数据库或密钥缺失，待升级数据已保留" }
         var before: MigrationContentSnapshot? = null
         var sourceVersion: String? = null
@@ -45,28 +46,40 @@ internal class DatabaseSchemaUpgrade(
                 sourceVersion = version(source)
                 if (sourceVersion?.toLongOrNull() == DatabaseConfig.currentSchemaVersion &&
                     DatabaseSchemaInventory.missingObjects(source).isEmpty()) {
-                    databasePhase(DB_VALIDATE) { DatabaseSchemaInventory.validate(source) }
+                    if (fullCheck || progress.started || candidatePresent() ||
+                        sourceVersion != DatabaseConfig.currentSchemaVersion.toString()) verifyInstalled(source)
+                    else databasePhase(DB_VALIDATE) {
+                        DatabaseSchemaInventory.validateColumns(source, DatabaseConfig.currentSchemaVersion)
+                    }
                     return
                 }
                 requireSupportedVersion(sourceVersion)
-                onPreparationRequired()
-                if (sourceVersion == null) databasePhase(DB_VALIDATE) { DatabaseSchemaInventory.validate(source) }
-                requireSpace()
-                cleanCandidate()
-                before = databasePhase(DB_SNAPSHOT) {
+                if (sourceVersion == "55" && !root.exists() &&
+                    listOf("", "-wal", "-shm", "-journal").none { File(candidate.path + it).exists() } &&
+                    CanonicalV55Upgrade.matches(source)) {
+                    progress.run(CHECK_SOURCE) { requireSpace() }
+                    progress.run(MIGRATE) { CanonicalV55Upgrade.apply(source, ::verifyInstalled) }
+                    return
+                }
+                progress.run(CHECK_SOURCE) {
+                    if (sourceVersion == null) databasePhase(DB_VALIDATE) { DatabaseSchemaInventory.validate(source) }
+                    requireSpace()
+                    cleanCandidate()
+                }
+                before = progress.run(SNAPSHOT) { databasePhase(DB_SNAPSHOT) {
                     val settings = SettingRepository(DailySatoriDatabase(source))
                     migratingOpportunities = sourceVersion?.toLongOrNull()?.let { it < 55 }
                         ?: OpportunityArchiveMigration.hasLegacyData(settings)
                     val opportunities = if (migratingOpportunities) OpportunityArchiveMigration.read(settings) else null
                     MigrationContentSnapshot.capture(source, opportunities)
-                }
-                databasePhase(DB_COPY) { export(source, candidate) }
+                } }
+                progress.run(COPY) { databasePhase(DB_COPY) { export(source, candidate) } }
             }
             val expected = checkNotNull(before)
             open(candidate).useDriver { target ->
-                databasePhase(DB_MIGRATE) { migrate(target) }
-                verifyInstalled(target)
-                databasePhase(DB_VALIDATE) {
+                progress.run(MIGRATE) { databasePhase(DB_MIGRATE) { migrate(target) } }
+                progress.run(VERIFY_COPY) { verifyInstalled(target) }
+                progress.run(COMPARE_COPY) { databasePhase(DB_VALIDATE) {
                     expected.requirePreserved(target, legacy = (sourceVersion?.toLongOrNull() ?: 38) < 38,
                         migratedImages = sourceVersion?.toLongOrNull()?.let { it < 40 } == true,
                         migratedTags = sourceVersion?.toLongOrNull()?.let { it < 41 } == true,
@@ -75,18 +88,24 @@ internal class DatabaseSchemaUpgrade(
                         migratedAssistant = sourceVersion?.toLongOrNull()?.let { it < 44 } == true,
                         migratedRetirement = sourceVersion?.toLongOrNull()?.let { it < 45 } == true,
                         migratedOpportunities = migratingOpportunities)
+                } }
+            }
+            progress.run(COMPARE_SOURCE) {
+                open(database).useDriver { source ->
+                    check(version(source) == sourceVersion) { "升级期间原数据库版本发生变化" }
+                    databasePhase(DB_VALIDATE) { expected.requirePreserved(source) }
                 }
             }
-            open(database).useDriver { source ->
-                check(version(source) == sourceVersion) { "升级期间原数据库版本发生变化" }
-                databasePhase(DB_VALIDATE) { expected.requirePreserved(source) }
-            }
-            transaction().stage(candidate, keyFile.readBytes())
-            transaction().applyPending()
+            progress.run(STAGE_INSTALL) { transaction().stage(candidate, keyFile.readBytes()) }
+            transaction().applyPending(progress)
         } finally {
             // Missing source can mean this is the only recoverable copy: do not erase it.
             if (before != null && database.isFile) cleanCandidate()
         }
+    }
+
+    private fun candidatePresent() = listOf(candidate, File(database.parentFile, "daily_satori.encrypted-candidate")).any { file ->
+        listOf("", "-wal", "-shm", "-journal").any { File(file.path + it).exists() }
     }
 
     private fun verifyInstalled(driver: SqlDriver) = databasePhase(DB_VALIDATE) {

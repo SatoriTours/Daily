@@ -108,7 +108,6 @@ fun UnifiedNewsScreen(
         }
     }
 
-    LaunchedEffect(Unit) { viewModel.loadInitial() }
     LaunchedEffect(state.navigationTarget) {
         val target = state.navigationTarget as? UnifiedNewsNavigationTarget.LocalArticle ?: return@LaunchedEffect
         onArticleClick(target.id)
@@ -311,7 +310,7 @@ private fun UnifiedNewsSummaryPage(
     ) { innerPadding ->
         val modifier = Modifier.padding(innerPadding)
         Column(modifier = modifier.fillMaxSize()) {
-            val refreshMessage = state.manualRefreshMessage ?: state.error
+            val refreshMessage = state.manualRefreshMessage ?: state.error ?: state.auxiliaryReadError
             if (!refreshMessage.isNullOrBlank()) {
                 NewsStatusBanner(
                     message = refreshMessage,
@@ -323,7 +322,6 @@ private fun UnifiedNewsSummaryPage(
                 state = pagerState,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 key = pageKey,
-                beyondViewportPageCount = 1,
             ) { page ->
                 val selection = currentPages.value.getOrNull(page) ?: return@HorizontalPager
                 val pageKey = unifiedNewsSourcePageKey(selection)

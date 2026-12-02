@@ -60,13 +60,35 @@ class DatabaseInstallTransactionTest {
                 error("candidate validation failed")
             })
             transaction.stage(candidate, "new-key".toByteArray())
-            assertFailsWith<DatabaseSecurityException> { transaction.applyPending() }
+            val events = mutableListOf<PreparationProgress>()
+            assertFailsWith<DatabaseSecurityException> { transaction.applyPending(PreparationReporter(events::add)) }
+            assertEquals(PreparationStep.ROLLBACK, events.last().completed.lastOrNull())
+            assertNull(events.last().current)
+            assertTrue(events.last().rolledBack)
             assertEquals("old-db", db.readText())
             assertEquals("old-key", key.readText())
             assertEquals("old-wal", File("${db.path}-wal").readText())
             assertFalse(File("${db.path}-shm").exists())
             DatabaseInstallTransaction(pending, db, key).applyPending()
             assertEquals("old-db", db.readText())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun unconfirmedRollbackNeverReportsOriginalFilesRestored() {
+        val root = createTempDirectory().toFile()
+        try {
+            val db = File(root, "db").apply { writeText("old-db") }
+            val key = File(root, "key").apply { writeText("old-key") }
+            val pending = File(root, "pending")
+            val txn = DatabaseInstallTransaction(pending, db, key, validateInstalled = { error("invalid copy") })
+            txn.stage(File(root, "candidate").apply { writeText("bad-db") }, "new-key".toByteArray())
+            assertTrue(File(pending, "rolled-back.tmp").mkdir())
+            val events = mutableListOf<PreparationProgress>()
+            assertFails { txn.applyPending(PreparationReporter(events::add)) }
+            assertEquals(PreparationStep.ROLLBACK, events.last().current)
+            assertFalse(PreparationStep.ROLLBACK in events.last().completed)
+            assertFalse(events.last().rolledBack)
+            assertTrue(File(pending, "transaction.json").isFile)
         } finally { root.deleteRecursively() }
     }
 

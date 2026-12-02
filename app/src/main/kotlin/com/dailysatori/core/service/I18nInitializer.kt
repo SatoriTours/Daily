@@ -18,22 +18,12 @@ object I18nInitializer {
     }
 
     fun loadTranslations(context: Context, i18nService: I18nService) {
-        val langs = listOf("zh", "en")
-        langs.forEach { lang ->
-            try {
-                // The flat bundle is prepared with the source resources; YAML stays the source of truth.
-                val bundle = runCatching {
-                    context.assets.open("i18n/$lang.txt").bufferedReader().readText()
-                }.getOrNull()
-                if (bundle != null) {
-                    i18nService.loadTranslationBundle(lang, bundle)
-                    return@forEach
-                }
-                val content = context.assets.open("i18n/$lang.yaml").bufferedReader().readText()
-                i18nService.loadTranslation(lang, content)
-            } catch (e: Exception) {
+        val assets = context.applicationContext.assets
+        i18nService.installTranslationLoader(
+            onFailure = { lang, e ->
                 com.dailysatori.core.diagnostics.SafeAndroidLog.e("I18nInitializer", "Failed to load $lang translations", e)
-            }
-        }
+            },
+            readAsset = { name -> assets.open("i18n/$name").bufferedReader().use { it.readText() } },
+        )
     }
 }

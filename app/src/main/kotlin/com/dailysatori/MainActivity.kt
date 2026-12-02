@@ -30,6 +30,8 @@ import org.koin.core.context.GlobalContext
 
 class MainActivity : StartupActivity() {
     override val useLaunchSplash = true
+    override val waitsForHeadlineDraw: Boolean get() =
+        (intent.action == null || intent.action == Intent.ACTION_MAIN) && intent.data == null && intent.extras?.isEmpty != false
     private lateinit var reminderRecovery: ReminderRecoveryController
 
     override fun onStartupReady(savedInstanceState: Bundle?) {
@@ -63,6 +65,7 @@ class MainActivity : StartupActivity() {
     private fun resumeBusiness() {
         reminderRecovery.resume()
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            (application as DailySatoriApplication).awaitForegroundContent()
             runCatching {
                 GlobalContext.get().get<com.dailysatori.core.worker.AsyncTaskScheduler>().recoverAndEnqueueRunnable()
                 GlobalContext.get().get<ExternalFavoriteSyncScheduler>().recover()
@@ -113,6 +116,7 @@ class MainActivity : StartupActivity() {
 
     private fun pruneOldAsyncTasks() {
         lifecycleScope.launch(Dispatchers.IO) {
+            (application as DailySatoriApplication).awaitForegroundContent()
             runCatching {
                 val koin = GlobalContext.get()
                 val deletedTaskIds = koin.get<AsyncTaskRepository>().pruneOldTasks()

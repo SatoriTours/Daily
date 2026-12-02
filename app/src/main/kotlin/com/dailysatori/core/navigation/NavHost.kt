@@ -97,7 +97,9 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 .getStateFlow<Long?>(SELECTED_VIEWPOINT_ID_KEY, null)
                 .collectAsState()
 
+            val front by navController.currentBackStackEntryFlow.collectAsState(navController.currentBackStackEntry)
             HomeScreen(
+                isFrontDestination = front == backStackEntry,
                 selectedBookId = selectedBookId,
                 selectedViewpointId = selectedViewpointId,
                 bookAnalysisMessage = bookAnalysisMessage,

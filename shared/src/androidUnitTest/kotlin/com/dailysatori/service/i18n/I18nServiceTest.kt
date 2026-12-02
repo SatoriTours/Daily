@@ -10,6 +10,91 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class I18nServiceTest {
+    @Test fun missingKeyNeverReadsOrUsesTheOtherLanguage() = withSettings { settings ->
+        settings.upsert("app_language", "en")
+        val service = I18nService(settings)
+        service.init()
+        val reads = mutableListOf<String>()
+        service.installTranslationLoader({ _, e -> throw AssertionError(e) }) { file ->
+            reads += file
+            if (file == "en.txt") "title\tEnglish" else "extra\t中文"
+        }
+        assertEquals("English", service.t("title"))
+        assertEquals("extra", service.t("extra"))
+        service.loadTranslationBundle("zh", "extra\t中文")
+        assertEquals("extra", service.t("extra"))
+        assertEquals("custom", service.t("extra", "custom"))
+        assertEquals(listOf("en.txt"), reads)
+    }
+
+    @Test fun firstLookupRetriesFailedEnglishOnceAcrossConcurrentReaders() = withSettings { settings ->
+        settings.upsert("app_language", "en")
+        val service = I18nService(settings)
+        service.init()
+        val reads = mutableListOf<String>()
+        val failures = mutableListOf<String>()
+        service.installTranslationLoader({ lang, _ -> failures += lang }) { file ->
+            reads += file
+            if (reads.size <= 2) throw java.io.IOException("unavailable")
+            check(file == "en.txt")
+            "title\tEnglish"
+        }
+        assertEquals("en", service.getCurrentLanguage())
+        assertEquals(listOf("en.txt", "en.yaml"), reads)
+        val readers = List(8) { java.util.concurrent.CompletableFuture.supplyAsync { service.t("title") } }
+        readers.forEach { assertEquals("English", it.get(3, java.util.concurrent.TimeUnit.SECONDS)) }
+        assertEquals(listOf("en.txt", "en.yaml", "en.txt"), reads)
+        assertEquals(listOf("en"), failures)
+    }
+
+    @Test fun permanentFailureDoesNotPublishPartialDataOrSpinOnLookups() = withSettings { settings ->
+        settings.upsert("app_language", "en")
+        val service = I18nService(settings)
+        service.init()
+        service.loadTranslationBundle("zh", "title\t中文")
+        val reads = mutableListOf<String>()
+        service.installTranslationLoader({ _, _ -> }) { name ->
+            reads += name
+            if (name.endsWith(".txt")) "title\tpartial\nbroken" else ""
+        }
+        repeat(40) {
+            assertEquals("unavailable", service.t("title", "unavailable"))
+            assertEquals("title", service.t("title"))
+        }
+        assertEquals(listOf("en.txt", "en.yaml", "en.txt", "en.yaml"), reads)
+        assertEquals("en", service.getCurrentLanguage())
+        assertEquals("en", settings.get("app_language"))
+    }
+
+    @Test fun failedSwitchKeepsValidResourcesThenExplicitRetryCanUseYaml() = withSettings { settings ->
+        settings.upsert("app_language", "zh")
+        val service = I18nService(settings)
+        service.init()
+        val reads = mutableListOf<String>()
+        var yamlAvailable = false
+        service.installTranslationLoader({ _, _ -> }) { file ->
+            reads += file
+            assertEquals("zh", service.getCurrentLanguage())
+            when (file) {
+                "zh.txt" -> "title\t中文"
+                "en.txt" -> "title\tpartial\nbroken"
+                "en.yaml" -> if (yamlAvailable) "title: English" else throw java.io.IOException("not ready")
+                else -> error(file)
+            }
+        }
+        assertFalse(service.setLanguage("en"))
+        assertEquals("zh", service.getCurrentLanguage())
+        assertEquals("zh", settings.get("app_language"))
+        assertEquals("中文", service.t("title"))
+        yamlAvailable = true
+        assertTrue(service.setLanguage("en"))
+        assertEquals("en", settings.get("app_language"))
+        assertEquals("English", service.t("title"))
+        assertTrue(service.setLanguage("zh"))
+        assertEquals("中文", service.t("title"))
+        assertEquals(listOf("zh.txt", "en.txt", "en.yaml", "en.txt", "en.yaml"), reads)
+    }
+
     @Test fun loadingEnglishAfterChineseKeepsDefaultDiagnosticsInChinese() = withSettings { settings ->
         val service = I18nService(settings)
         service.init()

@@ -6,7 +6,6 @@ import com.dailysatori.service.hotnews.*
 import com.dailysatori.service.diagnostics.*
 import com.dailysatori.service.parser.WebpageParserService
 import com.dailysatori.core.task.ArticlePostProcessingScheduler
-import com.dailysatori.core.task.NewsSourceFetchShare
 import com.dailysatori.core.task.UnifiedNewsArticleQueue
 import com.dailysatori.core.task.RemoteArticleSyncTaskHandler
 import com.dailysatori.core.task.remoteArticleSyncTaskPayloadJson
@@ -26,11 +25,8 @@ import com.dailysatori.service.remotenews.RemoteDigest
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
 import com.dailysatori.service.asynctask.AsyncTaskType
-import com.dailysatori.service.unifiednews.UnifiedNewsSummaryStatus
 import com.dailysatori.service.unifiednews.dailyUnifiedNewsWindowFor
-import com.dailysatori.service.unifiednews.remoteNewsSourceRouteKey
 import com.dailysatori.shared.db.Article
-import com.dailysatori.shared.db.Remote_news_source
 import com.dailysatori.shared.db.Unified_news_source
 import com.dailysatori.shared.db.Unified_news_summary
 import kotlinx.coroutines.CancellationException
@@ -42,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
@@ -49,6 +46,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class UnifiedNewsPage {
     SUMMARY,
@@ -103,11 +101,14 @@ data class UnifiedNewsState(
     val sourceArticlesLoadingMoreSourceId: Long? = null,
     val sourceArticlesError: String? = null,
     val initialSummariesLoaded: Boolean = false,
+    val historyLoaded: Boolean = false,
+    val historySourcesLoaded: Boolean = false,
+    val citationReadFailed: Boolean = false,
+    val remoteTabsReadFailed: Boolean = false,
+    val externalTabsReadFailed: Boolean = false,
     val summaries: List<Unified_news_summary> = emptyList(),
-    val selectedSummary: Unified_news_summary? = null,
     val lastSuccessfulSummary: Unified_news_summary? = null,
-    val lastSuccessfulSources: List<Unified_news_source> = emptyList(),
-    val sources: List<Unified_news_source> = emptyList(),
+
     val sourcesBySummaryId: Map<Long, List<Unified_news_source>> = emptyMap(),
     val articleIdsByNewsSource: Map<Long, Long> = emptyMap(),
     val articleSummariesById: Map<Long, String> = emptyMap(),
@@ -126,7 +127,13 @@ data class UnifiedNewsState(
     val manualRefreshMessage: String? = null,
     val manualRefreshNotice: NewsManualRefreshNotice? = null,
     val error: String? = null,
-)
+) {
+    val auxiliaryReadError: String? get() = when {
+        citationReadFailed -> "新闻引用读取失败，请稍后重试"
+        remoteTabsReadFailed || externalTabsReadFailed -> "新闻来源读取失败，请稍后重试"
+        else -> null
+    }
+}
 
 class UnifiedNewsViewModel(
     private val summaryRepo: UnifiedNewsSummaryRepository,
@@ -150,6 +157,7 @@ class UnifiedNewsViewModel(
     private val _state = MutableStateFlow(UnifiedNewsState())
     val state: StateFlow<UnifiedNewsState> = _state.asStateFlow()
     private var loadJob: Job? = null
+    private val briefingHistory = MutableStateFlow(false)
     private var summaryRefreshJob: Job? = null
     private var detailLoadJob: Job? = null
     private var detailRequestToken: Long = 0L
@@ -159,13 +167,17 @@ class UnifiedNewsViewModel(
     private val hotNewsRetryJobs = mutableMapOf<HotNewsPlatform, Job>()
     private var hotNewsObservation: Job? = null
     private var startupContentReported = false
-    private var startupArticlesReported = false
+    private val startupArticlesReported = AtomicBoolean()
+    private var observersStarted = false
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun observeArticleSummaries() {
         viewModelScope.launch(Dispatchers.IO) {
             state.map { it.articleIdsByNewsSource.values.distinct().sorted() }.distinctUntilChanged()
-                .flatMapLatest(articleRepo::observeNewsSummaries)
+                .flatMapLatest { ids ->
+                    if (ids.isEmpty()) flowOf(emptyMap()) else articleRepo.observeNewsSummaries(ids)
+                        .catch { _state.update { it.copy(error = "新闻引用摘要读取失败，请稍后重试") } }
+                }
                 .collect { summaries -> _state.update { it.copy(articleSummariesById = summaries) } }
         }
     }
@@ -196,16 +208,20 @@ class UnifiedNewsViewModel(
         }
     }
 
-    init {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun startObservers() {
+        if (observersStarted) return
+        observersStarted = true
         observeArticleSummaries()
         observeSelectedRemoteArticles()
         observeRemoteSourceOptions()
         viewModelScope.launch(Dispatchers.IO) {
-            articleRepo.observeFavoriteIdentities().catch {
-                _state.update { it.copy(error = "收藏状态读取失败，请稍后重试") }
-            }.collect { favorites ->
-                _state.update { it.copy(favoriteArticleIdentities = favorites) }
-            }
+            state.map { it.sourceSelection is UnifiedNewsSourceSelection.RemoteSource ||
+                it.sourceSelection == UnifiedNewsSourceSelection.Hotlists }.distinctUntilChanged()
+                .flatMapLatest { needed ->
+                    if (!needed) flowOf(emptyMap()) else articleRepo.observeFavoriteIdentities()
+                        .catch { _state.update { it.copy(error = "收藏状态读取失败，请稍后重试") } }
+                }.collect { favorites -> _state.update { it.copy(favoriteArticleIdentities = favorites) } }
         }
     }
 
@@ -235,27 +251,7 @@ class UnifiedNewsViewModel(
      */
     private fun observeRemoteSourceOptions() {
         viewModelScope.launch(Dispatchers.IO) {
-            remoteNewsSourceRepo.observeAll()
-                .map { sources -> sources.filter { it.enabled == 1L }.map { UnifiedNewsRemoteSourceOption(it.id, it.name) } }
-                .distinctUntilChanged()
-                .collect { options ->
-                    val current = _state.value
-                    if (options == current.remoteSources) return@collect
-                    val removed = shouldResetUnifiedNewsSourceSelection(
-                        current.sourceSelection, options, current.externalFavoriteSources,
-                    )
-                    if (removed) invalidateSourceArticleRequest()
-                    _state.update { state ->
-                        state.copy(
-                            remoteSources = options,
-                            sourceSelection = if (removed) {
-                                UnifiedNewsSourceSelection.Summary
-                            } else {
-                                state.sourceSelection.withUpdatedRemoteSourceName(options)
-                            },
-                        )
-                    }
-                }
+            observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state)
         }
     }
 
@@ -347,6 +343,10 @@ class UnifiedNewsViewModel(
             try {
                 val ids = newsArticleQueue.enqueue(sources)
                 _state.update { it.copy(articleIdsByNewsSource = it.articleIdsByNewsSource + ids) }
+                if (startupArticlesReported.compareAndSet(false, true)) {
+                    DiagnosticLog.diagnostics.emit(DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.APP,
+                        fields = mapOf("startupStage" to "news_articles_ready", "count" to ids.size.toString()))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -355,74 +355,31 @@ class UnifiedNewsViewModel(
         }
     }
 
-    fun loadInitial() {
+    fun loadInitial(history: Boolean = false) {
+        briefingHistory.value = history
         if (loadJob != null) return
+        val requested = System.nanoTime()
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isLoading = true, error = null) }
             try {
-                val today = dailyUnifiedNewsWindowFor()
-                summaryRepo.getAll().collect { summaries ->
-                    val todaySummary = summaries.firstOrNull { it.summary_date == today.summaryDate && it.window_key == today.key.value }
-                    val latestSuccessfulFallback = summaryRepo.getLatestSuccessful()
-                    val displaySummaries = summaries.withDisplayFallback(latestSuccessfulFallback)
-                    val allSourcesBySummaryId = summaryRepo.getSourcesBySummary()
-                    val sourcesBySummaryId = displaySummaries.associate { summary ->
-                        summary.id to allSourcesBySummaryId[summary.id].orEmpty()
-                    }
-                    val remoteSources = remoteNewsSourceRepo.getEnabled().map { source -> UnifiedNewsRemoteSourceOption(source.id, source.name) }
-                    val externalFavoriteSources = externalFavoriteSourceRepo.getAll().map { source ->
-                        UnifiedNewsExternalFavoriteSourceOption(source.id, source.display_name)
-                    }
-                    val currentState = _state.value
-                    val currentSelection = currentState.sourceSelection
-                    if (shouldResetUnifiedNewsSourceSelection(currentSelection, remoteSources, externalFavoriteSources)) {
-                        invalidateSourceArticleRequest()
-                    }
-                    val nextSelection = resolvedUnifiedNewsSourceSelection(currentSelection, remoteSources, externalFavoriteSources)
-                    val lastSuccessful = if (todaySummary.isSuccessfulDisplaySummary) todaySummary else latestSuccessfulFallback ?: currentState.lastSuccessfulSummary
-                    val lastSources = lastSuccessful?.let { summary -> allSourcesBySummaryId[summary.id] }.orEmpty()
-                    _state.update {
-                        it.copy(
-                            sourceSelection = nextSelection,
-                            remoteSources = remoteSources,
-                            externalFavoriteSources = externalFavoriteSources,
-                            summaries = displaySummaries,
-                            initialSummariesLoaded = true,
-                            selectedSummary = displaySummaries.firstOrNull(),
-                            lastSuccessfulSummary = lastSuccessful,
-                            lastSuccessfulSources = lastSources,
-                            sources = displaySummaries.firstOrNull()?.let { summary -> sourcesBySummaryId[summary.id] }.orEmpty(),
-                            sourcesBySummaryId = sourcesBySummaryId,
-                            isLoading = it.navigationTarget != null && it.isLoading,
-                        )
-                    }
-                    if (!startupContentReported && displaySummaries.any { it.content.isNotBlank() }) {
+                val search = state.map { it.sourceSelection == UnifiedNewsSourceSelection.Summary && it.searchQuery.isNotBlank() }
+                    .distinctUntilChanged()
+                val needsHistory = combine(briefingHistory, search) { detail, searching -> detail || searching }
+                observeHeadlineFeed(summaryRepo, needsHistory, _state) {
+                    if (!startupContentReported && _state.value.summaries.isNotEmpty()) {
                         startupContentReported = true
-                        DiagnosticLog.diagnostics.emit(
-                            DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.APP,
-                            fields = mapOf("startupStage" to "news_headlines_ready", "count" to displaySummaries.size.toString()),
-                        )
+                        DiagnosticLog.diagnostics.emit(DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.APP,
+                            fields = mapOf("startupStage" to "news_headlines_ready",
+                                "durationMs" to ((System.nanoTime() - requested) / 1_000_000).toString(),
+                                "count" to _state.value.summaries.size.toString()))
                     }
-                    // Article summaries only decorate the rendered list: queue them after the body is readable.
-                    val articleIds = newsArticleQueue.enqueue(
-                        displaySummaries.firstOrNull()?.let { sourcesBySummaryId[it.id] }.orEmpty(),
-                    )
-                    if (articleIds.isNotEmpty()) {
-                        _state.update { it.copy(articleIdsByNewsSource = it.articleIdsByNewsSource + articleIds) }
-                    }
-                    if (!startupArticlesReported) {
-                        startupArticlesReported = true
-                        DiagnosticLog.diagnostics.emit(
-                            DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.APP,
-                            fields = mapOf("startupStage" to "news_articles_ready", "count" to articleIds.size.toString()),
-                        )
-                    }
+                    startObservers()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
                 loadJob = null
                 _state.update { it.copy(isLoading = false, error = "新闻汇总加载失败，请稍后重试") }
+                startObservers()
             }
         }
     }
@@ -674,17 +631,7 @@ class UnifiedNewsViewModel(
         _state.update { it.copy(manualRefreshNotice = null) }
     }
 
-    private val Unified_news_summary?.isSuccessfulDisplaySummary: Boolean
-        get() = this != null && status == UnifiedNewsSummaryStatus.SUCCESS.value && content.isNotBlank()
 
-    private val Unified_news_summary?.hasDisplayContent: Boolean
-        get() = this != null && content.isNotBlank()
-
-    private fun List<Unified_news_summary>.withDisplayFallback(latestSuccessfulFallback: Unified_news_summary?): List<Unified_news_summary> {
-        val displaySummaries = filter { it.hasDisplayContent }
-        if (displaySummaries.isNotEmpty()) return displaySummaries
-        return listOfNotNull(latestSuccessfulFallback?.takeIf { it.hasDisplayContent })
-    }
 
     private fun navigationTargetFor(sourceType: String, sourceId: Long?, filename: String?): UnifiedNewsNavigationTarget? = when (sourceType) {
         "remote_digest" -> sourceId?.let { UnifiedNewsNavigationTarget.RemoteDigest(it) }
@@ -815,7 +762,9 @@ class UnifiedNewsViewModel(
 
     private fun ifLatestSourceArticleRequest(token: Long, transform: (UnifiedNewsState) -> UnifiedNewsState) {
         synchronized(sourceArticleRequestLock) {
-            if (token == sourceArticleRequestToken.get()) _state.update(transform)
+            if (token == sourceArticleRequestToken.get()) _state.update { current ->
+                if (current.sourceSelection is UnifiedNewsSourceSelection.RemoteSource) transform(current) else current
+            }
         }
     }
 

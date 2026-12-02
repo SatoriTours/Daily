@@ -18,7 +18,7 @@ import com.dailysatori.core.diagnostics.DiagnosticExportPhase
 import com.dailysatori.ui.theme.*
 
 @Composable
-fun DiagnosticRecoveryScreen(viewModel: DiagnosticRecoveryViewModel, onInstall: () -> Unit, onContinue: () -> Unit) {
+fun DiagnosticRecoveryScreen(viewModel: DiagnosticRecoveryViewModel, onInstall: () -> Unit) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsState()
     val export by viewModel.exportState.collectAsState()
@@ -38,7 +38,6 @@ fun DiagnosticRecoveryScreen(viewModel: DiagnosticRecoveryViewModel, onInstall: 
             catch (_: Exception) { token = null; viewModel.pickerFailed() }
         }
     }
-    LaunchedEffect(viewModel) { viewModel.startup.collect { onContinue() } }
     LaunchedEffect(viewModel) { viewModel.installRequests.collect { onInstall() } }
     // Keep the routing check invisible; normal launches never draw the recovery page.
     if (!state.showRecovery) return

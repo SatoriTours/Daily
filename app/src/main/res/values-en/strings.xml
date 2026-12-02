@@ -1,7 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="startup_preparing">Preparing your data</string>
-    <string name="startup_preparing_description">Safely checking and upgrading your data. Large databases may take a few minutes. Please keep the app open.</string>
+    <string name="startup_rolled_back">The original files have been restored.</string>
+    <string name="startup_rollback_unconfirmed">File recovery could not be confirmed.</string>
+    <string name="startup_step">Data preparation · Step %1$d</string>
+    <string name="startup_checking">Check startup requirements</string>
+    <string name="startup_completed">%1$d completed · Latest: %2$s</string>
+    <string name="startup_separator">" · "</string>
+    <string name="startup_check_source">Check the original database</string>
+    <string name="startup_snapshot">Capture a snapshot of the original data</string>
+    <string name="startup_copy">Copy the database</string>
+    <string name="startup_migrate">Upgrading the database schema</string>
+    <string name="startup_verify_copy">Check the copy for corruption</string>
+    <string name="startup_compare_copy">Compare the copy with the snapshot</string>
+    <string name="startup_compare_source">Check the original for intervening changes</string>
+    <string name="startup_stage_install">Prepare the verified copy for installation</string>
+    <string name="startup_install_files">Install the database files</string>
+    <string name="startup_verify_installed">Verify the installed database</string>
+    <string name="startup_rollback">Put the original files back</string>
+    <string name="startup_create_encrypted">Create an encrypted database</string>
+    <string name="startup_encrypt_copy">Make an encrypted copy</string>
+    <string name="startup_convert_fields">Convert legacy encrypted fields</string>
+    <string name="startup_check_backup">Prepare and verify the backup database</string>
+    <string name="startup_restore_files">Restore files from the backup</string>
+    <string name="startup_open_app">Open app data</string>
+    <string name="startup_preparing">Data preparation</string>
+    <string name="startup_preparing_description">Please keep the app open. A single check can take a few minutes for a large database.</string>
     <string name="startup_failed">Data preparation incomplete</string>
     <string name="startup_failed_description">The main app has not been opened to protect your existing data. You can retry or export diagnostics.</string>
     <string name="startup_retry">Retry</string>

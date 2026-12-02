@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +67,10 @@ import com.dailysatori.ui.feature.myspace.MySpaceScreen
 import com.dailysatori.ui.feature.book.BooksScreen
 import com.dailysatori.ui.feature.diary.DiaryScreen
 import com.dailysatori.core.recording.DiaryRecordingOpenRequest
+import com.dailysatori.core.reminder.ReminderOpenRequest
+import com.dailysatori.core.reminder.ReminderAiBatchOpenRequest
+import com.dailysatori.core.sms.SmsOpenRequest
+import com.dailysatori.ui.feature.unifiednews.UnifiedNewsViewModel
 import com.dailysatori.ui.feature.settings.SettingsViewModel
 import com.dailysatori.ui.feature.settings.SettingsScreen
 import com.dailysatori.ui.feature.reminder.ReminderViewModel
@@ -110,6 +115,9 @@ private const val HomeBottomBarHazeNoiseFactor = 0.02f
 private const val HomeBottomBarGlassTopHighlightAlpha = 0.08f
 private const val HomeBottomBarGlassBottomRefractionAlpha = 0.04f
 
+internal fun isHeadlineTarget(tab: Int, book: Long?, diary: Long?, front: Boolean, redirect: Boolean): Boolean =
+    tab == TODAY_TAB_INDEX && book == null && diary == null && front && !redirect
+
 fun homeBottomBarVisibleForTab(index: Int): Boolean = index in tabs.indices
 
 fun shouldShowHomeBottomBar(tabIndex: Int, isDetailHidingBottomBar: Boolean): Boolean {
@@ -144,6 +152,7 @@ fun HomeScreen(
     onIdeaTopics: () -> Unit = {},
     onIdeaTopic: (String) -> Unit = {},
     onLedger: () -> Unit = {},
+    isFrontDestination: Boolean,
     settingsViewModel: SettingsViewModel,
 ) {
     var selectedIndex by rememberSaveable(stateSaver = homeTabStateSaver) { mutableStateOf(TODAY_TAB_INDEX) }
@@ -156,6 +165,17 @@ fun HomeScreen(
     val todayReminderCount = ReminderSummary.todayPendingCount(reminders, today)
     val hazeState = rememberHazeState()
     val requestedDiaryId by DiaryRecordingOpenRequest.diaryId.collectAsState()
+    val redirect = ReminderOpenRequest.state.pending.value != null ||
+        ReminderAiBatchOpenRequest.state.pending.value != null || SmsOpenRequest.pending.value
+    if (isHeadlineTarget(selectedIndex, selectedBookId, requestedDiaryId, isFrontDestination, redirect)) {
+        // Same Home back-stack owner as UnifiedNewsScreen. Commit before Scaffold subcomposes the
+        // tab: its first layout can consume the real row without waiting for a post-frame effect.
+        val headlines: UnifiedNewsViewModel = koinViewModel()
+        DisposableEffect(headlines) {
+            headlines.loadInitial()
+            onDispose { /* The back-stack ViewModel owns and cancels this subscription. */ }
+        }
+    }
 
     LaunchedEffect(tabs.size) {
         if (selectedIndex !in tabs.indices) selectedIndex = 0
