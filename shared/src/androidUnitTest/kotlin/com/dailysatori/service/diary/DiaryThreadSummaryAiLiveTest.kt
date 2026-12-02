@@ -64,6 +64,15 @@ class DiaryThreadSummaryAiLiveTest {
         }
     }
 
+    @Test fun liveMonthExcerptAndBookReflectionUseConfiguredModel() = runBlocking {
+        liveDiaryAi().use { live ->
+            val monthPrompt = buildDiaryMonthSummaryPrompt("2026-11",
+                diaryMonthPromptTexts(sequenceOf("今天散步时看到银杏变黄了。")), listOf("散步"), listOf("平静"))
+            assertTrue(live.complete(monthPrompt, "请只输出一句月度总结。", AiPurpose.REFLECTION).isNotBlank())
+            live.verifyBookAnswer()
+        }
+    }
+
     private fun diary(id: Long, content: String, createdAt: Long, parentId: Long? = null) =
         Diary(id, content, null, null, null, createdAt, createdAt, parentId)
 
@@ -97,6 +106,25 @@ internal class LiveDiaryAi(
         ai.completePrivate(prompt, apiAddress, apiToken, modelName, provider, system, purpose = purpose)
     } catch (error: Exception) {
         error("Live diary AI request failed: ${error::class.simpleName}")
+    }
+
+    suspend fun verifyBookAnswer() {
+        app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver(
+            app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver.IN_MEMORY
+        ).use { driver ->
+            com.dailysatori.shared.db.DailySatoriDatabase.Schema.create(driver)
+            val db = com.dailysatori.shared.db.DailySatoriDatabase(driver)
+            val config = com.dailysatori.data.repository.AIConfigRepository(db)
+            config.insert(provider, apiAddress, apiToken, modelName, 1)
+            val service = com.dailysatori.service.book.BookReflectionService(ai,
+                com.dailysatori.service.ai.AiConfigService(config),
+                com.dailysatori.service.ai.AiConversationSessionStore(com.dailysatori.data.repository.SettingRepository(db)))
+            val visible = StringBuilder()
+            val answer = service.answer("测试书", "作者", "分清事实与猜测", "事实可以观察", "", emptyList(),
+                emptyList(), "给一个简单例子。", onChunk = { visible.append(it) })
+            assertTrue(answer.content.isNotBlank())
+            assertTrue(visible.isNotBlank(), "配置的模型没有返回流式正文")
+        }
     }
 
     override fun close() = client.close()

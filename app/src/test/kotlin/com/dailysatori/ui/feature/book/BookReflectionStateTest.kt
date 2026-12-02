@@ -6,6 +6,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class BookReflectionStateTest {
+    @Test fun preservedPartialResponseCanRetryAndSettle() {
+        for (status in listOf("stopped", "interrupted")) {
+            val messages = listOf(BookReflectionMessageUi("1", "assistant", "已收到的正文", 1L, status, ""))
+            assertTrue(bookReflectionCanRetryLatest(messages))
+            assertTrue(bookReflectionShouldShowSettleAction(messages, BookReflectionView.Current))
+        }
+    }
+
     @Test
     fun summaryActionTextUsesUpdateWhenSummaryExists() {
         assertEquals("沉淀这一段", bookReflectionSummaryActionText(summary = ""))
@@ -167,15 +175,15 @@ class BookReflectionStateTest {
         val source = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/book/BookReflectionViewModel.kt").readText()
 
         assertTrue(source.contains("CancellationException"))
-        assertTrue(source.contains("已停止生成"))
+        assertTrue(source.contains("status = \"stopped\""))
     }
 
     @Test
     fun viewModelDoesNotLetStaleJobsClearNewProcessingState() {
         val source = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/book/BookReflectionViewModel.kt").readText()
 
-        assertTrue(source.contains("currentCoroutineContext()[Job]"))
-        assertTrue(source.contains("if (activeJob == finishedJob)"))
+        assertTrue(source.contains("job.invokeOnCompletion"))
+        assertTrue(source.contains("if (activeJob === job)"))
     }
 
     @Test
@@ -267,7 +275,7 @@ class BookReflectionStateTest {
 
         assertTrue(source.contains("rememberLazyListState()"))
         assertTrue(source.contains("LaunchedEffect(state.messages.size, state.isProcessing"))
-        assertTrue(source.contains("listState.animateScrollToItem"))
+        assertTrue(source.contains("followBottom"))
         assertTrue(lazyColumnBody.contains("state = listState"))
     }
 

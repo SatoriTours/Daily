@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 data class BookReflectionMessageUi(
@@ -54,6 +55,7 @@ data class BookReflectionState(
     val activeSession: BookReflectionSessionUi? = null,
     val sessions: List<BookReflectionSessionUi> = emptyList(),
     val messages: List<BookReflectionMessageUi> = emptyList(),
+    val streamingAnswer: BookReflectionMessageUi? = null,
     val isLoading: Boolean = false,
     val isProcessing: Boolean = false,
     val isSummarizing: Boolean = false,
@@ -116,7 +118,20 @@ class BookReflectionViewModel(
         val session = snapshot.activeSession ?: return
         if (question.isBlank() || snapshot.isProcessing) return
         _state.update { it.copy(isProcessing = true) }
-        activeJob = sendAssistantResponse(session.id, question, snapshot, insertUserMessage = true)
+        startGeneration(sendAssistantResponse(session.id, question, snapshot, insertUserMessage = true))
+    }
+
+    private fun startGeneration(job: Job) {
+        activeJob = job
+        job.invokeOnCompletion {
+            viewModelScope.launch {
+                if (activeJob === job) {
+                    activeJob = null
+                    _state.update { it.copy(isProcessing = false, streamingAnswer = null) }
+                }
+            }
+        }
+        job.start()
     }
 
     private fun sendAssistantResponse(
@@ -124,7 +139,7 @@ class BookReflectionViewModel(
         question: String,
         snapshot: BookReflectionState,
         insertUserMessage: Boolean,
-    ): Job = viewModelScope.launch(Dispatchers.IO) {
+    ): Job = viewModelScope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
         if (insertUserMessage) {
             reflectionRepo.insertMessage(sessionId, "user", question)
             if (snapshot.messages.none { it.role == "user" }) {
@@ -134,6 +149,8 @@ class BookReflectionViewModel(
         }
         val assistantId = reflectionRepo.insertMessage(sessionId, "assistant", "", status = "streaming")
         val streamed = StringBuilder()
+        var nextCheckpoint = 0L
+        reloadMessages(sessionId)
         try {
             val result = reflectionService.answer(
                 bookTitle = snapshot.bookTitle,
@@ -149,32 +166,36 @@ class BookReflectionViewModel(
                 conversationId = sessionId,
                 onChunk = { chunk ->
                     streamed.append(chunk)
-                    reflectionRepo.updateMessage(assistantId, streamed.toString(), "streaming")
-                    reloadMessages(sessionId)
+                    val partial = streamed.toString()
+                    val now = System.nanoTime()
+                    if (nextCheckpoint == 0L || now >= nextCheckpoint) {
+                        reflectionRepo.updateMessage(assistantId, partial, "streaming")
+                        nextCheckpoint = now + 500_000_000L
+                    }
+                    _state.update { current ->
+                        if (current.activeSession?.id != sessionId || current.messages.lastOrNull()?.id != assistantId.toString()) current
+                        else current.copy(streamingAnswer = current.messages.last().copy(content = partial))
+                    }
                 },
             )
+            currentCoroutineContext().ensureActive()
             reflectionRepo.updateMessage(assistantId, result.content, "ready")
         } catch (error: CancellationException) {
             reflectionRepo.updateMessage(
                 messageId = assistantId,
-                content = "已停止生成",
-                status = "ready",
+                content = streamed.toString(),
+                status = "stopped",
                 errorMessage = "",
             )
         } catch (error: Exception) {
             reflectionRepo.updateMessage(
                 messageId = assistantId,
-                content = "AI 回复失败，请稍后重试。",
+                content = streamed.toString(),
                 status = "failed",
                 errorMessage = error.message.orEmpty(),
             )
         } finally {
-            val finishedJob = currentCoroutineContext()[Job]
             reloadActiveSession(sessionId)
-            if (activeJob == finishedJob) {
-                _state.update { it.copy(isProcessing = false) }
-                activeJob = null
-            }
         }
     }
 
@@ -217,7 +238,7 @@ class BookReflectionViewModel(
         if (!bookReflectionCanRetryLatest(messages) || snapshot.isProcessing) return
         val latestQuestion = messages.asReversed().firstOrNull { it.role == "user" }?.content ?: return
         _state.update { it.copy(isProcessing = true) }
-        activeJob = sendAssistantResponse(session.id, latestQuestion, snapshot, insertUserMessage = false)
+        startGeneration(sendAssistantResponse(session.id, latestQuestion, snapshot, insertUserMessage = false))
     }
 
     fun toggleHistory() {
@@ -277,8 +298,6 @@ class BookReflectionViewModel(
 
     fun stopGeneration() {
         activeJob?.cancel()
-        activeJob = null
-        _state.update { it.copy(isProcessing = false) }
     }
 
     private fun reloadActiveSession(sessionId: Long, force: Boolean = false) {
@@ -353,7 +372,7 @@ fun bookReflectionTitleFromSummary(summary: String): String {
 
 fun bookReflectionCanRetryLatest(messages: List<BookReflectionMessageUi>): Boolean {
     val last = messages.lastOrNull() ?: return false
-    return last.role == "user" || (last.role == "assistant" && last.status == "failed")
+    return last.role == "user" || (last.role == "assistant" && last.status in setOf("failed", "stopped", "interrupted"))
 }
 
 data class BookReflectionHeaderActionState(
@@ -391,5 +410,5 @@ fun bookReflectionHistorySessions(
 
 fun bookReflectionShouldShowSettleAction(messages: List<BookReflectionMessageUi>, reflectionView: BookReflectionView): Boolean {
     if (reflectionView != BookReflectionView.Current) return false
-    return messages.any { it.role == "assistant" && it.status == "ready" && it.content.isNotBlank() }
+    return messages.any { it.role == "assistant" && it.status in setOf("ready", "stopped", "interrupted") && it.content.isNotBlank() }
 }

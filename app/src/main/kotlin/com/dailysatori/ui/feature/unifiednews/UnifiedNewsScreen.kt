@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.Bookmark
@@ -405,12 +406,19 @@ private fun UnifiedNewsTopBar(
             onOpportunities = onOpportunities,
             onSelectHotNewsPlatform = viewModel::selectHotNewsPlatform,
         )
+        // The embedded article list has no top bar of its own.
+        val articleActions = if (activeSelection == UnifiedNewsSourceSelection.LocalArticles) {
+            val articles = koinViewModel<com.dailysatori.ui.feature.article.ArticlesViewModel>(
+                key = unifiedNewsSourcePageKey(activeSelection),
+            )
+            listOf(PageAction("添加文章", Icons.Default.Add, onClick = { articles.editAddUrl("") }))
+        } else emptyList()
         NewsFocusHeader(
             tabs = tabs,
             selectedTabIndex = selectedTabIndex,
             onSearch = viewModel::toggleSearch,
             onRefresh = viewModel::refreshSelectedSource,
-            extraActions = extraActions,
+            extraActions = extraActions + articleActions,
         )
     }
 }

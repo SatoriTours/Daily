@@ -123,7 +123,7 @@ class DiaryThreadConsumersTest {
         fixture.reply(rootId, "下个月才补充的事实", createdAt = 1_702_700_000_000)
 
         val diaries = fixture.diaries.getByDateRangeSync(0, Long.MAX_VALUE)
-        val texts = diaryMonthPromptTexts(fixture.threads, diaries)
+        val texts = diaryMonthPromptTexts(diaries.asSequence().map { fixture.threads.getSource(it.id)!!.content })
         val latest = diaries.maxOf { it.updated_at }
 
         assertEquals(listOf(rootId), diaries.map { it.id })

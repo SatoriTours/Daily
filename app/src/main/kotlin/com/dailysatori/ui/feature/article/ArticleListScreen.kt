@@ -83,8 +83,6 @@ fun ArticleListScreen(
     val viewModel: ArticlesViewModel = koinViewModel(key = viewModelKey)
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var showAddDialog by remember { mutableStateOf(false) }
-    var addUrlInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
@@ -108,7 +106,7 @@ fun ArticleListScreen(
         showTopBar = showTopBar,
         onBack = onBack,
         lockFavoritesFilter = lockFavoritesFilter,
-        onAddClick = { showAddDialog = true },
+        onAddClick = { viewModel.editAddUrl("") },
         onSearchClick = viewModel::toggleSearch,
         onSearch = viewModel::search,
         onRefresh = viewModel::refreshArticles,
@@ -123,20 +121,14 @@ fun ArticleListScreen(
             }
         },
     )
-    if (showAddDialog) {
+    state.addUrl?.let { addUrlInput ->
         ArticleAddDialog(
             url = addUrlInput,
             isAdding = state.isAddingArticle,
-            onUrlChange = { addUrlInput = it },
-            onDismiss = {
-                showAddDialog = false
-                addUrlInput = ""
-            },
-            onConfirm = { url ->
-                viewModel.addArticle(url)
-                showAddDialog = false
-                addUrlInput = ""
-            },
+            error = state.addError,
+            onUrlChange = viewModel::editAddUrl,
+            onDismiss = { viewModel.editAddUrl(null) },
+            onConfirm = viewModel::addArticle,
         )
     }
 }
@@ -310,6 +302,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ArticleListItems(
 private fun ArticleAddDialog(
     url: String,
     isAdding: Boolean,
+    error: String?,
     onUrlChange: (String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
@@ -320,17 +313,20 @@ private fun ArticleAddDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         title = { Text("添加文章") },
-        text = { ArticleAddUrlField(url, onUrlChange) },
-        confirmButton = { Button(onClick = { onConfirm(url.trim()) }, enabled = url.isNotBlank() && !isAdding) { Text(if (isAdding) "添加中..." else "确定") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        text = { ArticleAddUrlField(url, onUrlChange, !isAdding, error) },
+        confirmButton = { Button(onClick = { onConfirm(url.trim()) }, enabled = url.isNotBlank() && !isAdding) { Text(if (isAdding) "添加中..." else if (error != null) "重试" else "确定") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !isAdding) { Text("取消") } },
     )
 }
 
 @Composable
-private fun ArticleAddUrlField(url: String, onUrlChange: (String) -> Unit) {
+private fun ArticleAddUrlField(url: String, onUrlChange: (String) -> Unit, enabled: Boolean, error: String?) {
     OutlinedTextField(
         value = url,
         onValueChange = onUrlChange,
+        enabled = enabled,
+        isError = error != null,
+        supportingText = error?.let { { Text(it) } },
         label = { Text("文章链接") },
         placeholder = { Text("https://...") },
         singleLine = true,

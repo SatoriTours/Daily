@@ -6,6 +6,7 @@ import com.dailysatori.service.diary.DiaryTranscriptionCoordinator
 import com.dailysatori.service.diary.renderDiaryThreadContent
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,6 +16,28 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DiaryThreadRepositoryTest {
+    @Test fun addingPageOnlyReadsItsKeyAndInvalidationRefreshesBoth() = withThreads { fixture ->
+        runBlocking {
+            val keys = kotlinx.coroutines.flow.MutableStateFlow(listOf(0))
+            val invalidation = kotlinx.coroutines.flow.MutableStateFlow(0)
+            val reads = mutableListOf<Int>()
+            val results = kotlinx.coroutines.channels.Channel<List<Int>>(3)
+            val job = launch { fixture.db.diaryPages(keys, invalidation) { key -> reads.add(key); key }
+                .collect { results.send(it) } }
+            try {
+                kotlinx.coroutines.withTimeout(5000) {
+                    assertEquals(listOf(0), results.receive())
+                    keys.value = listOf(0, 50)
+                    assertEquals(listOf(0, 50), results.receive())
+                    assertEquals(listOf(0, 50), reads)
+                    invalidation.value++
+                    assertEquals(listOf(0, 50), results.receive())
+                    assertEquals(listOf(0, 50, 0, 50), reads)
+                }
+            } finally { job.cancel() }
+        }
+    }
+
     @Test
     fun retainsOriginalAndTwoRepliesWithStableOrder() = withThreads { fixture ->
         val rootId = fixture.createRoot(content = "原始想法")

@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.dailysatori.R
 import com.dailysatori.ui.feature.profile.localDayTicker
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
 import kotlinx.datetime.todayIn
@@ -106,11 +107,18 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
     val today by remember { localDayTicker() }.collectAsState(initial = Clock.System.todayIn(kotlinx.datetime.TimeZone.currentSystemDefault()))
     val nowMillis = remember(today, TimeZone.getDefault().id) { System.currentTimeMillis() }
     val requestedDiaryId by DiaryRecordingOpenRequest.diaryId.collectAsState()
-    var showEditor by remember { mutableStateOf(false) }
-    var editingDiary by remember { mutableStateOf<Diary?>(null) }
+    var showEditor by rememberSaveable { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingDiary by remember(editingId) { mutableStateOf<Diary?>(null) }
+    LaunchedEffect(editingId) {
+        editingId?.let { id ->
+            editingDiary = viewModel.getDiaryById(id)
+            if (editingDiary == null) { showEditor = false; viewModel.setError("找不到这篇日记") }
+        }
+    }
     var editingTag by remember { mutableStateOf<String?>(null) }
-    var continuationRootId by remember { mutableStateOf<Long?>(null) }
-    var continuationReplyId by remember { mutableStateOf<Long?>(null) }
+    var continuationRootId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var continuationReplyId by rememberSaveable { mutableStateOf<Long?>(null) }
     val prepareIdeaCapture: (Diary) -> Unit = { diary ->
         viewModel.viewModelScope.launch {
             val rootId = diary.parent_diary_id ?: diary.id
@@ -247,6 +255,12 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
         }
     }
     val diaryListState = rememberLazyListState()
+    LaunchedEffect(diaryListState, state.diaries.size, state.hasMore) {
+        if (state.hasMore) androidx.compose.runtime.snapshotFlow {
+            val layout = diaryListState.layoutInfo
+            layout.totalItemsCount > 0 && (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 4
+        }.first { it }.also { viewModel.loadMoreDiaries() }
+    }
     val newestDiaryId = state.diaries.firstOrNull()?.id
     val timeZoneId = TimeZone.getDefault().id
     val feedEntries = remember(state.diaries, timeZoneId) { buildDiaryFeedEntries(state.diaries) }
@@ -259,7 +273,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             }
         }
     }
-    val monthCounts = remember(feedEntries) { feedEntries.groupingBy { it.monthKey }.eachCount() }
+    val monthCounts = if (showMonthHeaders) state.monthCounts else remember(feedEntries) { feedEntries.groupingBy { it.monthKey }.eachCount() }
     val activeMonthKey by remember(visibleMonthKeys) {
         derivedStateOf {
             visibleMonthKeys.getOrNull(diaryListState.firstVisibleItemIndex) ?: visibleMonthKeys.firstOrNull()
@@ -298,7 +312,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
         val target = resolveDiaryEditorRouteTarget(requestedDiary)
         continuationRootId = target.continuationRootId
         continuationReplyId = target.continuationReplyId
-        editingDiary = target.editingDiary
+        editingId = target.editingDiary?.id
         editingTag = null
         showEditor = true
         DiaryRecordingOpenRequest.consume(diaryId)
@@ -386,6 +400,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                             DiaryMonthHeader(
                                 diaries = checkNotNull(entry.monthDiaries),
                                 summary = state.monthSummaries[entry.monthKey],
+                                monthCount = state.monthCounts[entry.monthKey]?.toInt() ?: checkNotNull(entry.monthDiaries).size,
                                 showMonthTitle = entry.monthKey != firstMonthKey,
                             )
                         }
@@ -401,7 +416,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                                 continuationRootId = null
                                 continuationReplyId = null
                                 editingTag = null
-                                editingDiary = diary
+                                editingId = diary.id
                                 showEditor = true
                             },
                             onDelete = { showDeleteDialog = diary },
@@ -409,7 +424,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                             onTagClick = { tag ->
                                 continuationRootId = null
                                 continuationReplyId = null
-                                editingDiary = diary
+                                editingId = diary.id
                                 editingTag = tag
                                 showEditor = true
                             },
@@ -418,7 +433,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                             onContinue = {
                                 continuationRootId = diary.id
                                 continuationReplyId = null
-                                editingDiary = null
+                                editingId = null
                                 editingTag = null
                                 showEditor = true
                             },
@@ -440,7 +455,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                                 val target = resolveDiaryEditorRouteTarget(diary)
                                 continuationRootId = target.continuationRootId
                                 continuationReplyId = target.continuationReplyId
-                                editingDiary = target.editingDiary
+                                editingId = target.editingDiary?.id
                                 editingTag = null
                                 showEditor = true
                             } else {
@@ -450,7 +465,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                                         val target = resolveDiaryEditorRouteTarget(fetched)
                                         continuationRootId = target.continuationRootId
                                         continuationReplyId = target.continuationReplyId
-                                        editingDiary = target.editingDiary
+                                        editingId = target.editingDiary?.id
                                         editingTag = null
                                         showEditor = true
                                     }
@@ -469,7 +484,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                     dockEvent(DiaryDockEvent.ActionSelected)
                     continuationRootId = null
                     continuationReplyId = null
-                    editingDiary = null
+                    editingId = null
                     editingTag = null
                     showEditor = true
                 },
@@ -518,131 +533,124 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
         }
     }
 
-    if (showEditor) {
-        BackHandler {
-            val replyToDiscard = continuationReplyId
-            if (replyToDiscard != null) {
-                viewModel.viewModelScope.launch { viewModel.discardDraftReply(replyToDiscard) }
-            }
+    if (showEditor && (editingId == null || editingDiary != null)) {
+        val draftKey = "${continuationRootId ?: 0}-${editingId ?: 0}"
+        val appContext = context.applicationContext
+        fun checkpoint(draft: DiaryEditorDraft?) = DiaryDraftFiles.update(appContext, draftKey, draft) {
+            viewModel.setError("日记草稿写入失败")
+        }
+        fun closeEditor() {
+            checkpoint(null)
             showEditor = false
             continuationRootId = null
             continuationReplyId = null
-            editingDiary = null
+            editingId = null
             editingTag = null
         }
-        val currentDiaryId = continuationReplyId ?: editingDiary?.id
-        DiaryEditorSheet(
-            existingDiary = editingDiary,
-            continuationRootId = continuationRootId,
-            isSaving = state.isSaving,
-            tagVocabulary = tagState.vocabulary.copy(names = tagState.vocabulary.names.sortedByDescending { tagState.counts[it] ?: 0 }),
-            initialTagState = tagState.provenance[editingDiary?.id],
-            latestTags = tagState.editorTags[editingDiary?.id],
-            onGenerateTags = tagViewModel::generate,
-            tagStatus = tagState.taskStatuses[editingDiary?.id],
-            initialTagToEdit = editingTag,
-            recordingState = state.recordingState.takeIf {
-                (editingDiary?.id == state.recordingState.diaryId || continuationReplyId == state.recordingState.diaryId) &&
-                    it !is DiaryRecordingState.Idle
-            },
-            onPauseResumeRecording = {
-                recordingController.pauseResume(state.recordingState is DiaryRecordingState.Paused)
-            },
-            onStopRecording = recordingController::stop,
-            attachments = state.attachmentsByDiary[currentDiaryId ?: -1L].orEmpty(),
-            onDeleteAttachment = viewModel::deleteAttachment,
-            onRetryTranscription = viewModel::retryTranscription,
-            onOpenTranscriptionSettings = onMyClick,
-            onLoadPolishedTranscripts = viewModel::loadPolishedTranscripts,
-            onDismiss = {
-                val replyToDiscard = continuationReplyId
-                if (replyToDiscard != null) {
-                    viewModel.viewModelScope.launch { viewModel.discardDraftReply(replyToDiscard) }
-                }
-                showEditor = false
-                continuationRootId = null
-                continuationReplyId = null
-                editingDiary = null
-                editingTag = null
-            },
-            onSave = { content, tags, mood, images, tagDraft, polishedTranscripts ->
-                val existingId = editingDiary?.id
-                viewModel.saveDiary(
-                    existingId = existingId,
-                    content = content,
-                    tags = tags,
-                    mood = mood,
-                    images = images,
-                    tagDraft = tagDraft,
-                    polishedTranscripts = polishedTranscripts,
-                    onSaved = {
-                        showEditor = false
-                        continuationRootId = null
-                        continuationReplyId = null
-                        editingDiary = null
-                        editingTag = null
-                    },
-                )
-            },
-            onCaptureIdea = { content, tags, mood, images, tagDraft, polishedTranscripts ->
-                viewModel.saveDiary(
-                    content = content,
-                    tags = tags,
-                    mood = mood,
-                    images = images,
-                    existingId = editingDiary?.id,
-                    tagDraft = tagDraft,
-                    polishedTranscripts = polishedTranscripts,
-                    onSaved = { savedDiary ->
-                        showEditor = false
-                        continuationRootId = null
-                        continuationReplyId = null
-                        editingDiary = null
-                        editingTag = null
-                        prepareIdeaCapture(savedDiary)
-                    },
-                )
-            },
-            onSaveContinuation = { content, mood, images, polishedTranscripts ->
-                val rootId = continuationRootId
-                val replyId = continuationReplyId
-                if (rootId != null) {
-                    viewModel.viewModelScope.launch {
-                        val savedId = viewModel.saveReplyAndGetId(
-                            rootId = rootId,
-                            content = content,
-                            mood = mood,
-                            images = images,
-                            existingReplyId = replyId,
-                            polishedTranscripts = polishedTranscripts,
-                        )
-                        val resolution = resolveContinuationSaveResult(
-                            rootId = rootId,
-                            replyId = replyId,
-                            savedReplyId = savedId,
-                            error = state.error,
-                        )
-                        if (resolution.shouldClose) {
-                            showEditor = false
-                            continuationRootId = null
-                            continuationReplyId = null
-                            editingDiary = null
-                            editingTag = null
+        DiaryDraftHost(draftKey, onLoadFailed = {
+            showEditor = false
+            viewModel.setError("日记草稿读取失败，原草稿已保留")
+        }) { restoredDraft ->
+            val currentDiaryId = continuationReplyId ?: editingDiary?.id
+            DiaryEditorSheet(
+                existingDiary = editingDiary,
+                restoredDraft = restoredDraft,
+                onDraftChanged = ::checkpoint,
+                continuationRootId = continuationRootId,
+                isSaving = state.isSaving,
+                tagVocabulary = tagState.vocabulary.copy(names = tagState.vocabulary.names.sortedByDescending { tagState.counts[it] ?: 0 }),
+                initialTagState = tagState.provenance[editingDiary?.id],
+                latestTags = tagState.editorTags[editingDiary?.id],
+                onGenerateTags = tagViewModel::generate,
+                tagStatus = tagState.taskStatuses[editingDiary?.id],
+                initialTagToEdit = editingTag,
+                recordingState = state.recordingState.takeIf {
+                    (editingDiary?.id == state.recordingState.diaryId || continuationReplyId == state.recordingState.diaryId) &&
+                        it !is DiaryRecordingState.Idle
+                },
+                onPauseResumeRecording = {
+                    recordingController.pauseResume(state.recordingState is DiaryRecordingState.Paused)
+                },
+                onStopRecording = recordingController::stop,
+                attachments = remember(currentDiaryId) { viewModel.editorAttachments(currentDiaryId) }.collectAsState(initial = emptyList()).value,
+                onDeleteAttachment = viewModel::deleteAttachment,
+                onRetryTranscription = viewModel::retryTranscription,
+                onOpenTranscriptionSettings = onMyClick,
+                onLoadPolishedTranscripts = viewModel::loadPolishedTranscripts,
+                onDismiss = {
+                    val replyToDiscard = continuationReplyId
+                    if (replyToDiscard != null) {
+                        viewModel.viewModelScope.launch { viewModel.discardDraftReply(replyToDiscard) }
+                    }
+                    closeEditor()
+                },
+                onSave = { content, tags, mood, images, tagDraft, polishedTranscripts ->
+                    val existingId = editingDiary?.id
+                    viewModel.saveDiary(
+                        existingId = existingId,
+                        content = content,
+                        tags = tags,
+                        mood = mood,
+                        images = images,
+                        tagDraft = tagDraft,
+                        polishedTranscripts = polishedTranscripts,
+                        onSaved = {
+                            closeEditor()
+                        },
+                    )
+                },
+                onCaptureIdea = { content, tags, mood, images, tagDraft, polishedTranscripts ->
+                    viewModel.saveDiary(
+                        content = content,
+                        tags = tags,
+                        mood = mood,
+                        images = images,
+                        existingId = editingDiary?.id,
+                        tagDraft = tagDraft,
+                        polishedTranscripts = polishedTranscripts,
+                        onSaved = { savedDiary ->
+                            closeEditor()
+                            prepareIdeaCapture(savedDiary)
+                        },
+                    )
+                },
+                onSaveContinuation = { content, mood, images, polishedTranscripts ->
+                    val rootId = continuationRootId
+                    val replyId = continuationReplyId
+                    if (rootId != null) {
+                        viewModel.viewModelScope.launch {
+                            val savedId = viewModel.saveReplyAndGetId(
+                                rootId = rootId,
+                                content = content,
+                                mood = mood,
+                                images = images,
+                                existingReplyId = replyId,
+                                polishedTranscripts = polishedTranscripts,
+                            )
+                            val resolution = resolveContinuationSaveResult(
+                                rootId = rootId,
+                                replyId = replyId,
+                                savedReplyId = savedId,
+                                error = state.error,
+                            )
+                            if (resolution.shouldClose) {
+                                closeEditor()
+                            }
                         }
                     }
-                }
-            },
-            onStartRecording = if (continuationRootId != null) { draft ->
-                val rootId = continuationRootId
-                if (rootId != null && state.recordingState is DiaryRecordingState.Idle) {
-                    requestContinuationVoicePermissions(
-                        rootId,
-                        continuationReplyId,
-                        draft,
-                    )
-                }
-            } else null,
-        )
+                },
+                onStartRecording = if (continuationRootId != null) { draft ->
+                    val rootId = continuationRootId
+                    if (rootId != null && state.recordingState is DiaryRecordingState.Idle) {
+                        requestContinuationVoicePermissions(
+                            rootId,
+                            continuationReplyId,
+                            draft,
+                        )
+                    }
+                } else null,
+            )
+        }
     }
 
     state.selectedThread?.let { snapshot ->
@@ -654,7 +662,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                 viewModel.closeThread()
                 continuationRootId = rootId
                 continuationReplyId = null
-                editingDiary = null
+                editingId = null
                 editingTag = null
                 showEditor = true
             },
@@ -669,7 +677,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                 continuationRootId = null
                 continuationReplyId = null
                 editingTag = null
-                editingDiary = root
+                editingId = root.id
                 showEditor = true
             },
             onRetrySummary = {

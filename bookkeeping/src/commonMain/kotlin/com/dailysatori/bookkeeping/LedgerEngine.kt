@@ -43,9 +43,8 @@ class LedgerEngine {
                 it.kind == draft.kind && distance(it.receivedAt, receivedAt) <= 300_000
         }
         val conflicting = matchingTransactions.firstOrNull { it.id != previous?.id }
-        val reason = if (similar != null || conflicting != null) "possible_duplicate" else draft.reason
-        // Duplicates and unknown-but-defaulted currencies are written in by default; the user deletes or edits them.
-        val postable = reason.isEmpty() || reason == "possible_duplicate" || reason == "ambiguous_currency"
+        val reason = draft.reason.ifEmpty { if (similar != null || conflicting != null) "possible_duplicate" else "" }
+        val postable = draft.reason.isEmpty() && draft.amountMinor != null && draft.kind != LedgerKind.UNKNOWN
         val entry = LedgerEntry(id = previous?.id ?: "$source:$eventKey",
             eventKeys = (previous?.eventKeys.orEmpty() + eventKey).distinct(), source = source, text = text,
             receivedAt = previous?.receivedAt ?: receivedAt, amountMinor = draft.amountMinor, currency = draft.currency,
@@ -67,7 +66,8 @@ class LedgerEngine {
     }
 
     private fun canEnrich(entry: LedgerEntry, draft: TransactionDraft): Boolean =
-        (entry.amountMinor == null || (entry.amountMinor == draft.amountMinor && entry.currency == draft.currency)) &&
+        draft.reason.isEmpty() && draft.amountMinor != null &&
+            (entry.amountMinor == null || (entry.amountMinor == draft.amountMinor && entry.currency == draft.currency)) &&
             (entry.kind == LedgerKind.UNKNOWN || entry.kind == draft.kind)
 
     private fun shouldRetain(entry: LedgerEntry, draft: TransactionDraft): Boolean =
@@ -75,24 +75,29 @@ class LedgerEngine {
             (entry.status == LedgerStatus.POSTED && entry.amountMinor == draft.amountMinor &&
                 entry.currency == draft.currency && entry.kind == draft.kind)
 
-    fun edit(state: LedgerState, id: String, amount: String, currency: String, kind: LedgerKind, merchant: String): LedgerState {
+    fun edit(state: LedgerState, id: String, amount: String, currency: String, kind: LedgerKind, merchant: String): LedgerState =
+        replaceEntry(state, id) { edit(it, amount, currency, kind, merchant) }
+
+    fun edit(entry: LedgerEntry, amount: String, currency: String, kind: LedgerKind, merchant: String): LedgerEntry {
         val minor = requireNotNull(LedgerMoney.parse(amount, currency)) { "invalid_amount" }
         require(kind != LedgerKind.UNKNOWN && merchant.length <= 80)
-        val existing = state.entries.single { it.id == id }
-        require(existing.status in setOf(LedgerStatus.POSTED, LedgerStatus.PENDING))
-        return state.copy(entries = state.entries.map {
-            if (it.id == id) it.copy(amountMinor = minor, currency = currency, kind = kind, merchant = merchant.trim(),
-                status = LedgerStatus.POSTED, reason = "", duplicateOf = "", userConfirmed = true) else it
-        })
+        require(entry.status in setOf(LedgerStatus.POSTED, LedgerStatus.PENDING))
+        return entry.copy(amountMinor = minor, currency = currency, kind = kind, merchant = merchant.trim(),
+            status = LedgerStatus.POSTED, reason = "", duplicateOf = "", userConfirmed = true)
     }
 
-    fun dismiss(state: LedgerState, id: String, status: LedgerStatus): LedgerState {
+    fun dismiss(state: LedgerState, id: String, status: LedgerStatus): LedgerState =
+        replaceEntry(state, id) { dismiss(it, status) }
+
+    fun dismiss(entry: LedgerEntry, status: LedgerStatus): LedgerEntry {
         require(status in setOf(LedgerStatus.IGNORED, LedgerStatus.DELETED))
-        require(state.entries.any { it.id == id })
         // Keep identity tombstones so a notification refresh cannot recreate a deleted entry.
-        return state.copy(entries = state.entries.map {
-            if (it.id == id) it.copy(status = status, text = "", merchant = "", reason = "", duplicateOf = "") else it
-        })
+        return entry.copy(status = status, text = "", merchant = "", reason = "", duplicateOf = "")
+    }
+
+    private fun replaceEntry(state: LedgerState, id: String, transform: (LedgerEntry) -> LedgerEntry): LedgerState {
+        val entry = transform(state.entries.single { it.id == id })
+        return state.copy(entries = state.entries.map { if (it.id == id) entry else it })
     }
 
     fun totals(state: LedgerState, start: Long, end: Long): List<LedgerTotal> {

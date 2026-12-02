@@ -1,5 +1,6 @@
 package com.dailysatori.service.backup
 
+import com.dailysatori.service.diagnostics.*
 import com.dailysatori.config.DatabaseConfig
 import com.dailysatori.config.SettingKeys
 import kotlinx.coroutines.runBlocking
@@ -21,6 +22,34 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.Json
 
 class BackupServiceTest {
+    @Test fun scheduledBackupHasDistinctSkippedCompletedAndFailedDiagnosticEnds() = runBlocking {
+        val previous = DiagnosticLog.diagnostics
+        val events = mutableListOf<SafeDiagnosticEvent>()
+        DiagnosticLog.diagnostics = Diagnostics(DiagnosticSink { events.add(it) })
+        try {
+            val missing = backupFixture(password = null)
+            assertEquals(BackupOutcome.NOT_CONFIGURED, missing.service.backupIfConfigured())
+            assertEquals(DiagnosticCode.OPERATION_SKIPPED, events.last().eventCode)
+            assertNull(missing.settings[SettingKeys.lastBackupTime])
+            val ready = backupFixture()
+            ready.files.seedFile(ready.files.databasePathValue, "database")
+            assertEquals(BackupOutcome.COMPLETED, ready.service.backupIfConfigured())
+            assertEquals(DiagnosticCode.OPERATION_END, events.last().eventCode)
+            ready.files.checkpoint = { if (it == "zip") error("write failed") }
+            assertEquals(BackupOutcome.FAILED, ready.service.backupIfConfigured())
+            assertEquals(DiagnosticCode.OPERATION_FAILED, events.last().eventCode)
+        } finally { DiagnosticLog.diagnostics = previous }
+    }
+
+    @Test fun scheduledBackupWithoutConfigurationSkipsWithoutRecordingSuccess() = runBlocking {
+        val fixtures = listOf(backupFixture(password = null), backupFixture().also { it.settings.remove(SettingKeys.backupDir) })
+        for (fixture in fixtures) {
+            assertEquals(BackupOutcome.NOT_CONFIGURED, fixture.service.backupIfConfigured())
+            assertNull(fixture.settings[SettingKeys.lastBackupTime])
+            assertFalse(fixture.service.backupNow())
+        }
+    }
+
     @Test fun portableRestoreUsesTheProvidedKeyAndRejectsMissingDescriptorsBeforeStaging() = runBlocking {
         val key = com.dailysatori.service.security.DatabaseKey.fromHex("12".repeat(32))
         val content = mapOf("daily_satori.db" to "restored-db", "life_archive.json" to "{\"records\":[]}",

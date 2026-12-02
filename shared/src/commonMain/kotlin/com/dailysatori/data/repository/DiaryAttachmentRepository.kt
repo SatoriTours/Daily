@@ -11,6 +11,7 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.Diary_attachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.datetime.Clock
 
@@ -91,6 +92,11 @@ class DiaryAttachmentRepository(
         require(diaryId > 0) { "diaryId must be positive" }
         return q.selectAttachmentsForDiary(diaryId).asFlow().mapToList(Dispatchers.IO)
     }
+
+    fun observeForRoots(ids: Flow<List<Long>>): Flow<List<Diary_attachment>> =
+        db.diaryPages(ids.map { it.chunked(DIARY_TIMELINE_PAGE_SIZE) }, q.selectTimelineAttachments(emptyList()).asFlow()) {
+            q.selectTimelineAttachments(it).executeAsList()
+        }.map { it.flatten() }
 
     fun observeAll(): Flow<List<Diary_attachment>> =
         q.selectAllDiaryAttachments().asFlow().mapToList(Dispatchers.IO)

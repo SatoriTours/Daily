@@ -141,6 +141,17 @@ class DiaryThreadRepository(
 
     fun observeSources(): Flow<List<DiaryThreadSource>> = observeCatalog().map { catalog -> sourcesOf(catalog) }
 
+    fun observeOverviews(ids: Flow<List<Long>>): Flow<List<DiaryThreadOverview>> {
+        val signals = combine(q.selectTimelineOverview(emptyList()).asFlow(),
+            q.selectTimelineSummaries(emptyList()).asFlow()) { _, _ -> Unit }
+        return db.diaryPages(ids.map { it.chunked(DIARY_TIMELINE_PAGE_SIZE) }, signals) { roots ->
+            val summaries = q.selectTimelineSummaries(roots).executeAsList().associateBy { it.diary_id }
+            q.selectTimelineOverview(roots).executeAsList().map {
+                DiaryThreadOverview(it.id, it.replies, it.pending, summaries[it.id]?.toSummary(), it.revision)
+            }
+        }.map { it.flatten() }
+    }
+
     fun observeOverviews(): Flow<List<DiaryThreadOverview>> = observeCatalog().map { catalog ->
         catalog.roots.map { root ->
             DiaryThreadOverview(

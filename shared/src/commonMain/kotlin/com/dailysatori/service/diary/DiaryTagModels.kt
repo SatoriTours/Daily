@@ -40,6 +40,7 @@ data class DiaryTagSnapshot(
 data class DiaryTagResult(val tags: List<String>, val merges: List<DiaryTagMerge> = emptyList(),
     val pendingTags: List<String> = emptyList())
 
+@Serializable
 data class DiaryTagDraft(
     val tags: List<String>,
     val automatic: List<String> = emptyList(),

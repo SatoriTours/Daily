@@ -20,7 +20,7 @@ class Diagnostics(
 
     suspend fun <T> operation(
         source: DiagnosticSource, taskId: Long? = null, fields: Map<String, String> = emptyMap(),
-        isFailure: (T) -> Boolean = { false }, block: suspend () -> T,
+        isFailure: (T) -> Boolean = { false }, isSkipped: (T) -> Boolean = { false }, block: suspend () -> T,
     ): T {
         val trace = DiagnosticLog.currentTrace() ?: DiagnosticTrace(DiagnosticLog.newId(), taskId)
         return withContext(DiagnosticLog.traceContext(trace)) {
@@ -29,7 +29,12 @@ class Diagnostics(
             try {
                 block().also {
                     val failed = isFailure(it)
-                    emit(if (failed) DiagnosticCode.OPERATION_FAILED else DiagnosticCode.OPERATION_END,
+                    val terminalCode = when {
+                        failed -> DiagnosticCode.OPERATION_FAILED
+                        isSkipped(it) -> DiagnosticCode.OPERATION_SKIPPED
+                        else -> DiagnosticCode.OPERATION_END
+                    }
+                    emit(terminalCode,
                         source, if (failed) DiagnosticLevel.WARNING else DiagnosticLevel.INFO,
                         fields = fields + ("durationMs" to (DiagnosticLog.elapsed() - start).toString()))
                 }

@@ -28,6 +28,35 @@ import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ArticlesViewModelFailureTest {
+    @Test fun failedEnqueueKeepsOriginalUrlUntilRetrySucceeds() = runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        var model: ArticlesViewModel? = null
+        try {
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val attempts = mutableListOf<String>()
+            val vm = ArticlesViewModel(ArticleRepository(db), TagRepository(db), { url ->
+                attempts.add(url)
+                if (attempts.size == 1) error("queue unavailable")
+            }, ArticlePostProcessingScheduler(unusedContext(), AsyncTaskRepository(db)))
+            model = vm
+            val original = "https://example.com/retry"
+            vm.editAddUrl(original)
+            vm.addArticle(original)
+            val failed = withTimeout(5_000) { vm.state.first { it.addError != null } }
+            assertEquals(original, failed.addUrl)
+            assertNull(failed.loadError)
+            vm.addArticle(requireNotNull(failed.addUrl))
+            withTimeout(5_000) { vm.state.first { it.addUrl == null && !it.isAddingArticle } }
+            assertEquals(listOf(original, original), attempts)
+        } finally {
+            model?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+            driver.close()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun nullArticleRowDoesNotEscapeBackgroundLoadAndRetryRecovers() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -39,7 +68,7 @@ class ArticlesViewModelFailureTest {
             val articles = ArticleRepository(db)
             val id = articles.insert(title = "保留文章", url = "https://example.com/article")
             val context = unusedContext()
-            val model = ArticlesViewModel(articles, TagRepository(db), ArticleProcessingScheduler(context),
+            val model = ArticlesViewModel(articles, TagRepository(db), ArticleProcessingScheduler(context)::enqueueConfirmed,
                 ArticlePostProcessingScheduler(context, AsyncTaskRepository(db)))
             viewModel = model
             withTimeout(3_000) { model.state.first { it.articles.isNotEmpty() } }
@@ -88,7 +117,7 @@ class ArticlesViewModelFailureTest {
             repeat(75) { articles.insert(title = "共同关键词 $it", url = "https://example.com/$it") }
             val favorite = articles.insert(title = "共同关键词 收藏", url = "https://example.com/favorite", isFavorite = 1)
             val context = unusedContext()
-            val vm = ArticlesViewModel(articles, TagRepository(db), ArticleProcessingScheduler(context),
+            val vm = ArticlesViewModel(articles, TagRepository(db), ArticleProcessingScheduler(context)::enqueueConfirmed,
                 ArticlePostProcessingScheduler(context, AsyncTaskRepository(db)))
             model = vm
             // 初始 idle 先于异步查询；dataTrace 只在结果真正交付时更新。

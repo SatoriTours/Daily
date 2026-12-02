@@ -27,7 +27,7 @@ class TransactionParser {
             unconfirmed.containsMatchIn(transactionText) || (!direct && !confirmed) -> "unconfirmed"
             else -> ""
         }
-        return TransactionDraft(amounts.singleOrNull()?.second, amounts.singleOrNull()?.first ?: "CNY", kind,
+        return TransactionDraft(amounts.singleOrNull()?.second, amounts.singleOrNull()?.first.orEmpty(), kind,
             merchant.find(text)?.groupValues?.get(1)?.trim().orEmpty().take(80),
             tail.find(text)?.groupValues?.get(1).orEmpty(),
             transactionId.find(text)?.groupValues?.get(1).orEmpty(), reason)

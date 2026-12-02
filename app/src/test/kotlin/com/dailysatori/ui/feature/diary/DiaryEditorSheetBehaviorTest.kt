@@ -11,11 +11,11 @@ class DiaryEditorSheetBehaviorTest {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/diary/DiaryEditorSheet.kt").readText()
 
         assertTrue(source.contains("Dialog("))
-        assertTrue(source.contains("onDismissRequest = onDismiss"))
+        assertTrue(source.contains("onDismissRequest = requestExit"))
         assertTrue(source.contains("DialogProperties("))
         assertTrue(source.contains("usePlatformDefaultWidth = false"))
         assertFalse(source.contains("ModalBottomSheet"))
-        assertTrue(source.contains("TextButton(onClick = onDismiss)"))
+        assertTrue(source.contains("TextButton(onClick = requestExit)"))
     }
 
     @Test

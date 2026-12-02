@@ -6,6 +6,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DiaryMonthSummaryServiceTest {
+    @Test fun summaryBudgetDoesNotRequestTheRestOfTheMonth() {
+        val texts = diaryMonthPromptTexts(sequence {
+            yield("正文".repeat(3000))
+            error("older body read beyond prompt budget")
+        })
+        assertEquals(4000, texts.single().length)
+    }
+
     @Test
     fun recentDiaryMonthKeysIncludesCurrentAndPreviousTwoMonths() {
         val keys = recentDiaryMonthKeys(nowMs = 1_716_936_000_000L)

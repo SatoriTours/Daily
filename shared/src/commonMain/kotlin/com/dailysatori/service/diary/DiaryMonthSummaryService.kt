@@ -39,13 +39,16 @@ class DiaryMonthSummaryService(
     suspend fun refreshRecentMonthsIfNeeded(nowMs: Long = Clock.System.now().toEpochMilliseconds()) {
         val config = aiConfigService.getConfig(AiPurpose.REFLECTION) ?: return
         recentDiaryMonthKeys(nowMs).forEachIndexed { index, monthKey ->
-            val diaries = diariesForMonth(monthKey)
-            if (diaries.isEmpty()) return@forEachIndexed
+            val (start, end) = monthRange(monthKey)
+            val stats = diaryRepo.monthFingerprint(start, end)
+            if (stats.total == 0L) return@forEachIndexed
             val cache = summaryRepo.getByMonth(monthKey)
             val fingerprint = cache?.let { MonthSummaryFingerprint(it.diary_count, it.latest_diary_updated_at) }
-            val latestUpdatedAt = diaries.maxOf { it.updated_at }
+            val latestUpdatedAt = stats.latest ?: return@forEachIndexed
             val retryFailed = index == 0 && cache?.status == DIARY_MONTH_SUMMARY_FAILED && diaryMonthFailedSummaryCanRetry(cache.generated_at, nowMs)
-            if (!retryFailed && !diaryMonthSummaryNeedsRefresh(fingerprint, diaries.size.toLong(), latestUpdatedAt, index == 0)) return@forEachIndexed
+            if (!retryFailed && !diaryMonthSummaryNeedsRefresh(fingerprint, stats.total, latestUpdatedAt, index == 0)) return@forEachIndexed
+            val diaries = diaryRepo.monthInputs(start, end)
+            if (diaries.isEmpty()) return@forEachIndexed
             generateAndStore(monthKey, diaries, cache?.summary.orEmpty(), config, nowMs)
         }
     }
@@ -58,15 +61,15 @@ class DiaryMonthSummaryService(
         return "这个月的你把 $tagText 留了下来。照片负责记住画面，文字负责留下当时的心。"
     }
 
-    private suspend fun generateAndStore(monthKey: String, diaries: List<Diary>, existingSummary: String, config: com.dailysatori.shared.db.Ai_config, nowMs: Long) {
+    private suspend fun generateAndStore(monthKey: String, diaries: List<com.dailysatori.shared.db.SelectDiaryMonthInputs>, existingSummary: String, config: com.dailysatori.shared.db.Ai_config, nowMs: Long) {
         val latestUpdatedAt = diaries.maxOf { it.updated_at }
         try {
             val summary = aiService.summarize(
                 content = buildDiaryMonthSummaryPrompt(
                     monthKey,
-                    diaryMonthPromptTexts(threads, diaries),
-                    diaryTags(diaries),
-                    diaryMoods(diaries),
+                    diaryMonthPromptTexts(diaries.asSequence().map { threads.getSource(it.id)?.content.orEmpty() }),
+                    diaries.flatMap { diary -> parseDiaryTags(diary.tags) }.distinct().take(8),
+                    diaries.mapNotNull { it.mood?.trim()?.takeIf { mood -> mood.isNotBlank() && mood != "null" } }.distinct().take(8),
                 ),
                 systemPrompt = "你是 Daily Satori 的日记整理助手，只根据用户日记内容写克制、温柔、真实的一句中文月度总结。",
                 apiAddress = config.api_address,
@@ -82,24 +85,24 @@ class DiaryMonthSummaryService(
         }
     }
 
-    private fun diariesForMonth(monthKey: String): List<Diary> {
+    private fun monthRange(monthKey: String): Pair<Long, Long> {
         val start = monthStart(monthKey).atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds()
         val end = monthStart(monthKey).plus(1, DateTimeUnit.MONTH).atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds() - 1
-        return diaryRepo.getByDateRangeSync(start, end)
+        return start to end
     }
 
-    private fun diaryTags(diaries: List<Diary>): List<String> = diaries.flatMap { diary ->
-        diary.tags?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() && it != "null" }.orEmpty()
-    }.distinct().take(8)
-
-    private fun diaryMoods(diaries: List<Diary>): List<String> = diaries.mapNotNull { diary ->
-        diary.mood?.trim()?.takeIf { it.isNotBlank() && it != "null" }
-    }.distinct().take(8)
 }
 
 /** 月度汇总使用整串原文（主记录创建月份归属），续写也会进入当月内容。 */
-internal fun diaryMonthPromptTexts(threads: DiaryThreadRepository, diaries: List<Diary>): List<String> =
-    diaries.map { threads.getSource(it.id)?.content ?: it.content }
+internal fun diaryMonthPromptTexts(sources: Sequence<String>): List<String> = buildList {
+    var remaining = DIARY_MONTH_PROMPT_MAX_LENGTH - 500
+    for (source in sources) {
+        val text = source.trim().take(remaining)
+        add(text)
+        remaining -= text.length + "\n---\n".length
+        if (remaining <= 0) break
+    }
+}
 
 fun recentDiaryMonthKeys(nowMs: Long, timeZone: TimeZone = TimeZone.currentSystemDefault()): List<String> {
     val today = Instant.fromEpochMilliseconds(nowMs).toLocalDateTime(timeZone).date

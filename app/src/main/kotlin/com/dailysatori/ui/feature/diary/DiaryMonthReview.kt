@@ -39,6 +39,7 @@ internal fun DiaryMonthHeader(
     diaries: List<Diary>,
     summary: String?,
     showMonthTitle: Boolean = true,
+    monthCount: Int = diaries.size,
 ) {
     if (diaries.isEmpty()) return
     val monthKey = diaryMonthKey(diaries.first())
@@ -63,7 +64,7 @@ internal fun DiaryMonthHeader(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    if (locale.language == "zh") "${diaries.size} 篇" else "${diaries.size}",
+                    if (locale.language == "zh") "$monthCount 篇" else "$monthCount",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

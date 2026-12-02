@@ -115,10 +115,14 @@ class PhoneAssistantServiceTest {
         withService { service, records, ledger, _, _ ->
             service.configure(PhoneChannel.NOTIFICATION, PhoneOptions(enabled = true))
             service.selectSource("bank", true)
-            val event = event(PhoneChannel.NOTIFICATION, "update", "支付成功")
+            val event = event(PhoneChannel.NOTIFICATION, "update", "消费$56.00")
             service.accept(event); service.process(event.id)
             assertEquals(PhoneResultState.PENDING, records.get(event.id)!!.ledgerState)
-            service.accept(event.copy(body = "支付成功56元")); service.process(event.id)
+            assertEquals(event.text, ledger.snapshot().entries.single().text)
+            assertEquals("ambiguous_currency", records.get(event.id)!!.ledgerReason)
+            service.accept(event.copy(body = "消费USD56.00")); service.process(event.id)
+            assertEquals(PhoneResultState.DONE, records.get(event.id)!!.ledgerState)
+            assertEquals("USD", ledger.snapshot().entries.single().currency)
             val id = records.get(event.id)!!.ledgerId
             service.editLedger(id, "58", "USD", LedgerKind.INCOME, "修正")
             service.accept(event.copy(body = "支付成功99元")); service.process(event.id)

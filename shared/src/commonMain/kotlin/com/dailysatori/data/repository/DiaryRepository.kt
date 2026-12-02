@@ -9,6 +9,7 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.Diary_record as Diary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
@@ -24,6 +25,20 @@ class DiaryRepository(
 
     fun getAll(): Flow<List<Diary>> =
         DiaryImages(db).observe(q.selectDiaryRootsForProjection(::diaryRecord).asFlow().mapToList(Dispatchers.IO))
+
+    fun observeMonthCounts() = q.selectDiaryMonthCounts().asFlow().mapToList(Dispatchers.IO)
+    fun monthInputs(start: Long, end: Long) = q.selectDiaryMonthInputs(start, end).executeAsList()
+    fun monthFingerprint(start: Long, end: Long) = q.selectDiaryMonthFingerprint(start, end).executeAsOne()
+    fun tagNames() = q.selectDiaryTagDefinitions().executeAsList().map { it.name }
+
+    fun timeline(window: Flow<Int>): Flow<Pair<List<Diary>, Boolean>> {
+        val size = DIARY_TIMELINE_PAGE_SIZE
+        val signals = combine(q.selectDiaryRootsPaginated(0, 0, ::diaryRecord).asFlow(),
+            q.selectActiveDiaryTagsForIds(emptyList()).asFlow(), q.selectDiaryImageReferences(emptyList()).asFlow()) { _, _, _ -> Unit }
+        return db.diaryPages(window.map { (0 until it step size).toList() }, signals) { offset ->
+            DiaryImages(db).project(q.selectDiaryRootsPaginated(size + 1L, offset.toLong(), ::diaryRecord).executeAsList())
+        }.map { pages -> pages.flatMap { it.take(size) } to (pages.lastOrNull()?.size == size + 1) }
+    }
 
     fun getPaginated(limit: Long, offset: Long): Flow<List<Diary>> =
         DiaryImages(db).observe(q.selectDiaryRootsPaginated(limit, offset, ::diaryRecord).asFlow().mapToList(Dispatchers.IO))

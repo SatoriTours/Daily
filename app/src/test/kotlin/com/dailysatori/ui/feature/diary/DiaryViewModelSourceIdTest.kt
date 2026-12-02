@@ -54,6 +54,22 @@ class DiaryViewModelSourceIdTest {
         kotlinx.coroutines.Dispatchers.resetMain()
     }
 
+    @Test fun firstTimelineWindowDoesNotLoadOldRoots() = runBlocking {
+        val fixture = diaryFixture()
+        try {
+            repeat(65) { fixture.diaryRepository.create("root $it") }
+            val latest = fixture.diaryRepository.create("last")
+            val page = withTimeout(5_000) { fixture.viewModel.state.first { s -> s.diaries.any { it.id == latest } } }
+            assertEquals(50, page.diaries.size)
+            withTimeout(5_000) { fixture.viewModel.state.first { it.monthCounts.values.sum() == 66L } }
+            fixture.viewModel.loadMoreDiaries()
+            val all = withTimeout(5_000) { fixture.viewModel.state.first { it.diaries.size == 66 } }
+            assertEquals(66, all.diaries.distinctBy { it.id }.size)
+            assertEquals(page.diaries, all.diaries.take(50))
+            assertTrue(fixture.viewModel.editorAttachments(null).first().isEmpty())
+        } finally { fixture.close() }
+    }
+
     @Test
     fun captureCallbackReceivesOnlyTheSuccessfullyPersistedDiary() = runTest {
         val fixture = diaryFixture()
@@ -80,19 +96,17 @@ class DiaryViewModelSourceIdTest {
     }
 
     @Test
-    fun tagFilteringReusesTheDiaryObservationAndSearchStillUpdates() = runBlocking {
+    fun tagFilteringAndSearchSwitchQueriesWithoutLeakingObservers() = runBlocking {
         val fixture = diaryFixture()
         try {
             val workId = fixture.diaryRepository.create("work diary", tags = "work")
             val homeId = fixture.diaryRepository.create("home diary", tags = "home")
             withTimeout(5_000) { fixture.viewModel.state.first { it.diaries.size == 2 } }
-            val subscriptions = fixture.driver.totalSubscriptions("diary")
 
             fixture.viewModel.filterByTag("work")
             withTimeout(5_000) { fixture.viewModel.state.first { it.diaries.map { d -> d.id } == listOf(workId) } }
             fixture.viewModel.filterByTag("work")
             withTimeout(5_000) { fixture.viewModel.state.first { it.diaries.size == 2 } }
-            assertEquals(subscriptions, fixture.driver.totalSubscriptions("diary"))
 
             fixture.viewModel.search("home")
             withTimeout(5_000) { fixture.viewModel.state.first { it.diaries.map { d -> d.id } == listOf(homeId) } }
@@ -100,10 +114,10 @@ class DiaryViewModelSourceIdTest {
             withTimeout(5_000) { fixture.viewModel.state.first { it.diaries.singleOrNull()?.content == "home updated" } }
             fixture.viewModel.search("")
             withTimeout(5_000) { fixture.viewModel.state.first { it.diaries.size == 2 } }
-            assertEquals(1, fixture.driver.activeSubscriptions("diary"))
         } finally {
             fixture.close()
         }
+        assertEquals(0, fixture.driver.activeSubscriptions("diary"))
     }
 
     @Test

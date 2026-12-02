@@ -36,6 +36,8 @@ data class ArticlesState(
     val isSearchVisible: Boolean = false,
     val tags: List<Tag> = emptyList(),
     val dailyCounts: Map<Long, Long> = emptyMap(),
+    val addUrl: String? = null,
+    val addError: String? = null,
     val isAddingArticle: Boolean = false,
     val isRefreshing: Boolean = false,
     val scrollToTopRequest: Long = 0,
@@ -49,7 +51,7 @@ data class ArticlesState(
 class ArticlesViewModel(
     private val articleRepo: ArticleRepository,
     private val tagRepo: TagRepository,
-    private val articleProcessingScheduler: ArticleProcessingScheduler,
+    private val enqueueArticle: (String) -> Unit,
     private val postProcessingScheduler: ArticlePostProcessingScheduler,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ArticlesState())
@@ -189,18 +191,26 @@ class ArticlesViewModel(
         }
     }
 
+    fun editAddUrl(url: String?) = _state.update {
+        if (it.isAddingArticle) it else it.copy(addUrl = url, addError = null)
+    }
+
     fun addArticle(url: String) {
+        if (_state.value.isAddingArticle) return
+        _state.update { it.copy(isAddingArticle = true, addError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isAddingArticle = true) }
             try {
-                articleProcessingScheduler.enqueueSave(url)
-                val addedId = articleRepo.findIntakeArticle(com.dailysatori.normalizeArticleUrl(url))?.id
-                _state.update { it.copy(isAddingArticle = false, addedArticleId = addedId,
+                val normalized = com.dailysatori.normalizeArticleUrl(url)
+                require(normalized.isNotBlank())
+                enqueueArticle(url)
+                // Locating the item is optional after the queue has accepted it.
+                val addedId = runCatching { articleRepo.findIntakeArticle(normalized)?.id }.getOrNull()
+                _state.update { it.copy(isAddingArticle = false, addUrl = null, addedArticleId = addedId,
                     scrollToTopRequest = it.scrollToTopRequest + 1) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _state.update { it.copy(isAddingArticle = false, loadError = "添加文章失败，请重试") }
+                _state.update { it.copy(isAddingArticle = false, addError = "添加文章失败，请重试") }
             }
         }
     }

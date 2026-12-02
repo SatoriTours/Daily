@@ -58,6 +58,8 @@ fun backupPasswordHint(name: String): String? {
     return Regex("""_hint_([^./]{3})\.zip\.enc$""").find(name)?.groupValues?.get(1)
 }
 
+enum class BackupOutcome { COMPLETED, NOT_CONFIGURED, FAILED }
+
 class BackupService internal constructor(
     private val files: BackupFiles,
     private val settings: BackupSettings,
@@ -241,20 +243,27 @@ class BackupService internal constructor(
         return block().also { diagnostics.ok() }
     }
 
-    suspend fun backupNow(): Boolean = DiagnosticLog.diagnostics.operation(
-        DiagnosticSource.BACKUP, isFailure = { !it },
+    /** A scheduled run needs no retry until the user supplies both settings.
+     * Skipping does not publish an archive or advance lastBackupTime.
+     */
+    suspend fun backupIfConfigured(): BackupOutcome = runBackup()
+
+    suspend fun backupNow(): Boolean = runBackup() == BackupOutcome.COMPLETED
+
+    private suspend fun runBackup() = DiagnosticLog.diagnostics.operation(
+        DiagnosticSource.BACKUP, isFailure = { it == BackupOutcome.FAILED }, isSkipped = { it == BackupOutcome.NOT_CONFIGURED },
     ) { backupRecorded() }
 
-    private suspend fun backupRecorded(): Boolean {
-        if (!operationMutex.tryLock()) return false
+    private suspend fun backupRecorded(): BackupOutcome {
+        if (!operationMutex.tryLock()) return BackupOutcome.FAILED
         _missingAttachments.value = emptyList()
         _isBackingUp.value = true
         _progress.value = 0.0
         var tempDirToClean: String? = null
         var cleanupSucceeded = true
         val result = try {
-            val backupDir = selectedBackupDir() ?: return failBackup("请先选择备份目录")
-            val password = currentBackupPassword() ?: return failBackup("请先设置备份密码")
+            val backupDir = selectedBackupDir() ?: return failBackup("请先选择备份目录", BackupOutcome.NOT_CONFIGURED)
+            val password = currentBackupPassword() ?: return failBackup("请先设置备份密码", BackupOutcome.NOT_CONFIGURED)
             if (!files.exists(files.getDatabasePath())) return failBackup("数据库文件不存在，无法创建完整备份")
             val backupTime = clock.now()
             val timestamp = localBackupTimestamp(backupTime)
@@ -285,7 +294,7 @@ class BackupService internal constructor(
             _isBackingUp.value = false
             operationMutex.unlock()
         }
-        return result && cleanupSucceeded
+        return if (result && cleanupSucceeded) BackupOutcome.COMPLETED else BackupOutcome.FAILED
     }
 
     private suspend fun prepareBackupContent(directory: String): List<String> {
@@ -612,10 +621,9 @@ class BackupService internal constructor(
         return password
     }
 
-    private fun failBackup(message: String): Boolean {
+    private fun failBackup(message: String, outcome: BackupOutcome = BackupOutcome.FAILED): BackupOutcome {
         _lastMessage.value = message
-        _isBackingUp.value = false
-        return false
+        return outcome
     }
 
     private fun failRestore(message: String): Boolean {

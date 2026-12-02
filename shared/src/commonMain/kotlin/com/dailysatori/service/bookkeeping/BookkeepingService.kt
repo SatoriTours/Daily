@@ -39,12 +39,11 @@ class BookkeepingService(private val repository: BookkeepingRepository, private 
 
     /** Sets the category of one entry and optionally remembers the merchant rule for next time. */
     suspend fun setCategory(id: String, category: LedgerCategory, remember: Boolean) = mutex.withLock {
-        val merchant = repository.snapshot().entries.firstOrNull { it.id == id }?.merchant.orEmpty().trim()
+        val merchant = repository.setCategory(id, category).merchant.trim()
         if (remember && merchant.isNotEmpty()) {
             val rules = rules()
             settings.upsert(LedgerRules.KEY, CategoryRules.encode(rules.copy(merchants = rules.merchants + (merchant to category))))
         }
-        repository.setCategory(id, category)
     }
 
     suspend fun setNote(id: String, text: String) = mutex.withLock { repository.setNote(id, text) }

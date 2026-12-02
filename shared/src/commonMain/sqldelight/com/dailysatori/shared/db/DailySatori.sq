@@ -1883,6 +1883,9 @@ VALUES (?, ?, ?, ?, ?, ?);
 selectLastInsertedBookReflectionMessageId:
 SELECT id FROM book_viewpoint_ai_message ORDER BY id DESC LIMIT 1;
 
+interruptStaleReflectionMessages:
+UPDATE book_viewpoint_ai_message SET status = 'interrupted', error_message = '' WHERE status = 'streaming';
+
 updateBookReflectionMessage:
 UPDATE book_viewpoint_ai_message SET content = ?, status = ?, error_message = ? WHERE id = ?;
 
@@ -1914,7 +1917,37 @@ selectDiariesPaginated:
 SELECT * FROM diary_record ORDER BY created_at DESC LIMIT ? OFFSET ?;
 
 selectDiaryRootsPaginated:
-SELECT * FROM diary WHERE parent_diary_id IS NULL ORDER BY created_at DESC LIMIT ? OFFSET ?;
+SELECT * FROM diary WHERE parent_diary_id IS NULL ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;
+
+selectDiaryMonthCounts:
+SELECT strftime('%Y-%m', created_at / 1000, 'unixepoch', 'localtime') AS month_key, COUNT(*) AS total
+FROM diary WHERE parent_diary_id IS NULL GROUP BY month_key;
+
+selectDiaryMonthInputs:
+SELECT d.id, d.updated_at, t.tags, d.mood FROM diary d
+LEFT JOIN diary_active_tags t ON t.diary_id=d.id
+WHERE d.parent_diary_id IS NULL AND d.created_at BETWEEN ? AND ?
+ORDER BY d.created_at DESC, d.id DESC;
+
+selectDiaryMonthFingerprint:
+SELECT COUNT(*) AS total, MAX(updated_at) AS latest FROM diary
+WHERE parent_diary_id IS NULL AND created_at BETWEEN ? AND ?;
+
+selectTimelineAttachments:
+SELECT a.* FROM diary_attachment a WHERE a.diary_id IN (
+  SELECT id FROM diary WHERE id IN :roots OR parent_diary_id IN :roots
+) ORDER BY a.diary_id, a.position, a.id;
+
+selectTimelineOverview:
+SELECT d.id, (SELECT COUNT(*) FROM diary r WHERE r.parent_diary_id=d.id) AS replies,
+ (SELECT COUNT(*) FROM diary_attachment a WHERE a.diary_id IN
+   (SELECT id FROM diary WHERE id=d.id OR parent_diary_id=d.id)
+   AND a.kind='audio' AND a.transcript_status IN ('queued','processing')) AS pending,
+ COALESCE(rev.revision,0) AS revision FROM diary d
+ LEFT JOIN diary_thread_revision rev ON rev.root_diary_id=d.id WHERE d.id IN :roots;
+
+selectTimelineSummaries:
+SELECT * FROM diary_thread_summary WHERE diary_id IN :roots;
 
 selectDiaryById:
 SELECT * FROM diary_record WHERE id = ?;
@@ -3328,6 +3361,9 @@ CREATE TABLE bookkeeping_entry (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+selectBookkeepingEntry:
+SELECT * FROM bookkeeping_entry WHERE id = ?;
 
 selectBookkeepingEntries:
 SELECT * FROM bookkeeping_entry ORDER BY created_at, id;

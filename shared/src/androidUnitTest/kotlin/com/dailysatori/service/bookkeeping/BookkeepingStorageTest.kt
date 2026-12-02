@@ -8,6 +8,7 @@ import com.dailysatori.service.migration.DatabaseMigration
 import com.dailysatori.service.migration.DiaryLegacyFieldsFixture
 import com.dailysatori.service.security.*
 import com.dailysatori.shared.db.DailySatoriDatabase
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -15,6 +16,111 @@ import kotlinx.coroutines.Dispatchers
 import kotlin.test.*
 
 class BookkeepingStorageTest {
+    @Test fun bareDollarWaitsForCurrencyAndCanBeEnriched() = runBlocking {
+        withDatabase { db, _ ->
+            val repo = BookkeepingRepository(db)
+            val service = BookkeepingService(repo, SettingRepository(db))
+            service.setEnabled(true)
+            service.selectSource("bank", true)
+            val text = "消费$56.00，交易单号：AB123456"
+            assertTrue(service.accept("bank", "one", text, 1000))
+            val pending = repo.snapshot().entries.single()
+            assertEquals(LedgerStatus.PENDING, pending.status)
+            assertEquals("ambiguous_currency", pending.reason)
+            assertEquals("", pending.currency)
+            assertNull(pending.amountMinor)
+            assertEquals(text, pending.text)
+            service.accept("bank", "two", text, 1001)
+            assertEquals(LedgerStatus.PENDING, repo.snapshot().entries.single().status)
+            service.accept("bank", "three", text.replace("$", "USD"), 1002)
+            val posted = repo.snapshot().entries.single()
+            assertEquals(LedgerStatus.POSTED, posted.status)
+            assertEquals(5600L, posted.amountMinor)
+            assertEquals("USD", posted.currency)
+        }
+    }
+
+    @Test fun observingKnownRowEditsDoesNotDecodeTheWholeTableAgain() = runBlocking {
+        withDatabase { db, driver ->
+            val repo = BookkeepingRepository(db)
+            val first = repo.ingest("bank", "one", "消费56元", 1000).entries.single()
+            val second = repo.ingest("bank", "two", "消费57元", 2000).entries.last()
+            val states = kotlinx.coroutines.channels.Channel<LedgerState>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val observer = launch { repo.observe().collect { states.send(it) } }
+            try {
+                assertEquals(2, kotlinx.coroutines.withTimeout(5000) { states.receive() }.entries.size)
+                // A raw out-of-band change has no SQLDelight notification: it makes any second
+                // full-table decode detectable, without changing the row being edited.
+                driver.execute(null, "UPDATE bookkeeping_entry SET encrypted_payload='sentinel' WHERE id=?", 1) {
+                    bindString(0, second.id)
+                }
+                repo.setNote(first.id, "ok")
+                val changed = kotlinx.coroutines.withTimeout(5000) { states.receive() }
+                assertEquals("ok", changed.entries.single { it.id == first.id }.note)
+                assertEquals(second, changed.entries.single { it.id == second.id })
+                suspend fun observed(): LedgerEntry {
+                    val next = kotlinx.coroutines.withTimeout(5000) { states.receive() }
+                    assertEquals(second, next.entries.single { it.id == second.id })
+                    return next.entries.single { it.id == first.id }
+                }
+                assertFailsWith<IllegalArgumentException> { repo.edit(first.id, "0", "USD", LedgerKind.EXPENSE, "") }
+                repo.edit(first.id, "65.20", "USD", LedgerKind.INCOME, " vendor ")
+                val edited = observed()
+                assertEquals(6520L, edited.amountMinor)
+                assertEquals("USD", edited.currency)
+                assertEquals("vendor", edited.merchant)
+                assertTrue(edited.userConfirmed)
+                repo.clearText(first.id)
+                assertEquals(edited.copy(text = ""), observed())
+                for (status in listOf(LedgerStatus.IGNORED, LedgerStatus.DELETED)) {
+                    repo.dismiss(first.id, status)
+                    assertEquals(edited.copy(text = "", merchant = "", status = status), observed())
+                }
+                assertFailsWith<IllegalArgumentException> { repo.edit(first.id, "1", "USD", LedgerKind.EXPENSE, "") }
+                repo.clearText("already-gone") // clearing an absent linked ledger entry remains a no-op
+            } finally { observer.cancel() }
+        }
+    }
+
+    @Test fun slowSubscriberCoalescesManyEditsToOneKnownId() = runBlocking {
+        withDatabase { db, driver ->
+            val repo = BookkeepingRepository(db)
+            val id = repo.ingest("bank", "one", "消费56元", 1000).entries.single().id
+            val other = repo.ingest("bank", "two", "消费57元", 2000).entries.last().id
+            val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val changes = kotlinx.coroutines.channels.Channel<LedgerState>(1)
+            val job = launch {
+                repo.observe().buffer(0).collect { state ->
+                    if (first.complete(Unit)) resume.await() else changes.send(state)
+                }
+            }
+            try {
+                kotlinx.coroutines.withTimeout(5000) {
+                    first.await()
+                    driver.execute(null, "UPDATE bookkeeping_entry SET encrypted_payload='bad' WHERE id=?", 1) { bindString(0, other) }
+                    repeat(64) { repo.setNote(id, it.toString()) }
+                    resume.complete(Unit)
+                    while (changes.receive().entries.single { it.id == id }.note != "63") Unit
+                }
+            } finally { job.cancel() }
+        }
+    }
+
+    @Test fun editsDoNotDecodeUnrelatedRows() = runBlocking {
+        withDatabase { db, _ ->
+            val repo = BookkeepingRepository(db)
+            val service = BookkeepingService(repo, SettingRepository(db))
+            val entry = repo.ingest("bank", "one", "消费56元，商户：测试", 1000).entries.single()
+            db.dailySatoriQueries.upsertBookkeepingEntry("bad", "unreadable", 1, 1)
+            service.setCategory(entry.id, LedgerCategory.FOOD, true)
+            service.setNote(entry.id, "note")
+            service.setExcluded(entry.id, true)
+            db.dailySatoriQueries.deleteBookkeepingEntry("bad")
+            assertEquals(entry.copy(category = LedgerCategory.FOOD, note = "note", excluded = true), repo.snapshot().entries.single())
+        }
+    }
+
     @Test fun optInAndSelectedSourcesControlIntake() = runBlocking {
         withDatabase { db, _ ->
             val repo = BookkeepingRepository(db)

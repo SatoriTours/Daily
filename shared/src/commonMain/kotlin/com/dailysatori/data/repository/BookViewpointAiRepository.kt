@@ -8,6 +8,10 @@ import kotlinx.datetime.Clock
 class BookViewpointAiRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
+    // This repository is a process singleton. Recover before its first message read or insert,
+    // never on every sheet opening (another sheet may still own a live response).
+    private val recovered by lazy { q.interruptStaleReflectionMessages() }
+
     fun getSessionsByViewpoint(viewpointId: Long): List<Book_viewpoint_ai_session> =
         q.selectBookReflectionSessionsByViewpoint(viewpointId).executeAsList()
 
@@ -60,8 +64,10 @@ class BookViewpointAiRepository(private val db: DailySatoriDatabase) {
 
     fun deleteSession(sessionId: Long) = q.deleteBookReflectionSession(sessionId)
 
-    fun getMessagesBySession(sessionId: Long): List<Book_viewpoint_ai_message> =
-        q.selectBookReflectionMessagesBySession(sessionId).executeAsList()
+    fun getMessagesBySession(sessionId: Long): List<Book_viewpoint_ai_message> {
+        recovered
+        return q.selectBookReflectionMessagesBySession(sessionId).executeAsList()
+    }
 
     fun insertMessage(
         sessionId: Long,
@@ -70,9 +76,12 @@ class BookViewpointAiRepository(private val db: DailySatoriDatabase) {
         status: String = "ready",
         errorMessage: String = "",
         now: Long = now(),
-    ): Long = q.transactionWithResult {
-        q.insertBookReflectionMessage(sessionId, role, content, status, errorMessage, now)
-        q.selectLastInsertedBookReflectionMessageId().executeAsOne()
+    ): Long {
+        recovered
+        return q.transactionWithResult {
+            q.insertBookReflectionMessage(sessionId, role, content, status, errorMessage, now)
+            q.selectLastInsertedBookReflectionMessageId().executeAsOne()
+        }
     }
 
     fun updateMessage(messageId: Long, content: String, status: String, errorMessage: String = "") {

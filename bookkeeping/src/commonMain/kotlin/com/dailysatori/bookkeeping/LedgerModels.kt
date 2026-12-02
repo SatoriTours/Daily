@@ -33,7 +33,8 @@ data class LedgerEntry(
     init {
         require(id.isNotBlank() && source.isNotBlank() && source.length <= 200 && receivedAt > 0)
         require(eventKeys.isNotEmpty() && eventKeys.all { it.isNotBlank() && it.length <= 200 })
-        require(currency in LedgerMoney.currencies && (amountMinor == null || amountMinor in 1..LedgerMoney.MAX_AMOUNT))
+        require(currency in LedgerMoney.currencies || (currency.isEmpty() && amountMinor == null))
+        require(amountMinor == null || amountMinor in 1..LedgerMoney.MAX_AMOUNT)
         require(text.length <= 8000 && merchant.length <= 80 && transactionId.length <= 80 && note.length <= 200)
         require(status != LedgerStatus.POSTED || (amountMinor != null && kind != LedgerKind.UNKNOWN && reason.isEmpty()))
     }

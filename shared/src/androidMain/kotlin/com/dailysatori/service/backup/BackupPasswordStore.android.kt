@@ -28,20 +28,18 @@ actual class BackupPasswordStore actual constructor(context: PlatformContext) {
     }
 
     actual fun get(): String? {
-        return runCatching {
-            if (!passwordFile.exists()) return null
-            val bytes = passwordFile.readBytes()
-            if (bytes.isEmpty()) return null
-            val ivSize = bytes.first().toInt()
-            val iv = bytes.copyOfRange(1, 1 + ivSize)
-            val encrypted = bytes.copyOfRange(1 + ivSize, bytes.size)
-            val cipher = Cipher.getInstance(Transformation)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-            cipher.doFinal(encrypted).toString(Charsets.UTF_8)
-        }.getOrNull()
+        if (!passwordFile.exists()) return null
+        // An existing but unreadable credential is not a missing configuration.
+        val bytes = passwordFile.readBytes()
+        val ivSize = bytes.first().toInt()
+        val iv = bytes.copyOfRange(1, 1 + ivSize)
+        val encrypted = bytes.copyOfRange(1 + ivSize, bytes.size)
+        val cipher = Cipher.getInstance(Transformation)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(encrypted).toString(Charsets.UTF_8)
     }
 
-    actual fun hasPassword(): Boolean = get()?.length.orZero() >= MinBackupPasswordLength
+    actual fun hasPassword(): Boolean = runCatching { get()?.length.orZero() >= MinBackupPasswordLength }.getOrDefault(false)
 
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

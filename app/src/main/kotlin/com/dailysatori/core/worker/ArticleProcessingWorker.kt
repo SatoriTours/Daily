@@ -35,13 +35,20 @@ class ArticleProcessingScheduler(
         enqueueSave(url, ExistingWorkPolicy.KEEP, manualIntake = true)
     }
 
+    /** Called on IO. With the durable queue the row already exists when enqueueSave returns;
+     * in the WorkManager-only configuration wait for its enqueue transaction. */
+    fun enqueueConfirmed(url: String) {
+        require(normalizeArticleUrl(url).isNotBlank())
+        enqueueSave(url, ExistingWorkPolicy.KEEP, manualIntake = true)?.result?.get(30, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     fun enqueueRetrySave(url: String) {
         enqueueSave(url, ExistingWorkPolicy.REPLACE, manualIntake = false)
     }
 
-    private fun enqueueSave(url: String, policy: ExistingWorkPolicy, manualIntake: Boolean) {
+    private fun enqueueSave(url: String, policy: ExistingWorkPolicy, manualIntake: Boolean): androidx.work.Operation? {
         val normalizedUrl = normalizeArticleUrl(url)
-        if (normalizedUrl.isBlank()) return
+        if (normalizedUrl.isBlank()) return null
         if (asyncTaskRepo != null && asyncTaskScheduler != null) {
             val taskId = asyncTaskRepo.enqueue(
                 type = AsyncTaskType.save_article.name,
@@ -52,12 +59,12 @@ class ArticleProcessingScheduler(
             persistIntake(normalizedUrl, manualIntake)
             markSavePending(normalizedUrl)
             asyncTaskScheduler.enqueue(taskId)
-            return
+            return null
         }
         persistIntake(normalizedUrl, manualIntake)
         markSavePending(normalizedUrl)
         val request = buildArticleSaveWorkRequest(url, normalizedUrl)
-        WorkManager.getInstance(context).enqueueUniqueWork(
+        return WorkManager.getInstance(context).enqueueUniqueWork(
             saveWorkName(normalizedUrl),
             policy,
             request,

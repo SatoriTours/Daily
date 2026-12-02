@@ -124,6 +124,8 @@ private fun sanitizeNull(value: String?): String {
 @Composable
 fun DiaryEditorSheet(
     onDismiss: () -> Unit,
+    restoredDraft: DiaryEditorDraft? = null,
+    onDraftChanged: (DiaryEditorDraft) -> Unit = {},
     onSave: (content: String, tags: String?, mood: String?, images: String?, tagDraft: DiaryTagDraft,
         polishedTranscripts: Map<Long, DiaryPolishedTranscript>?) -> Unit,
     existingDiary: Diary? = null,
@@ -157,7 +159,7 @@ fun DiaryEditorSheet(
 
     var content by remember(existingDiary?.id ?: continuationRootId) {
         val rawText = existingDiary?.content.orEmpty()
-        mutableStateOf(TextFieldValue(filterDisplayableDiaryContent(rawText)))
+        mutableStateOf(TextFieldValue(restoredDraft?.body ?: filterDisplayableDiaryContent(rawText)))
     }
     val editorScrollState = rememberScrollState()
     var showMediaPicker by remember { mutableStateOf(false) }
@@ -168,10 +170,10 @@ fun DiaryEditorSheet(
     var showMoreFormats by remember { mutableStateOf(false) }
     var attachmentToDelete by remember { mutableStateOf<Diary_attachment?>(null) }
     var tagsText by remember(existingDiary?.id) {
-        mutableStateOf(parseDiaryTags(existingDiary?.tags).map(tagVocabulary::canonical).distinct().joinToString(","))
+        mutableStateOf(restoredDraft?.tags?.tags?.joinToString(",") ?: parseDiaryTags(existingDiary?.tags).map(tagVocabulary::canonical).distinct().joinToString(","))
     }
     var tagHistory by remember(existingDiary?.id) {
-        mutableStateOf(DiaryTagHistory(DiaryTagDraft.from(existingDiary?.tags, initialTagState, existingDiary?.content.orEmpty(), tagVocabulary)))
+        mutableStateOf(DiaryTagHistory(restoredDraft?.tags ?: DiaryTagDraft.from(existingDiary?.tags, initialTagState, existingDiary?.content.orEmpty(), tagVocabulary)))
     }
     val tagDraft = tagHistory.current
     LaunchedEffect(initialTagState, tagVocabulary.aliases, latestTags) {
@@ -189,10 +191,11 @@ fun DiaryEditorSheet(
         tagHistory = tagHistory.undo()
         tagsText = tagHistory.current.tags.joinToString(",")
     }
-    var moodText by remember(existingDiary) { mutableStateOf(sanitizeNull(existingDiary?.mood)) }
+    var moodText by remember(existingDiary) { mutableStateOf(restoredDraft?.mood ?: sanitizeNull(existingDiary?.mood)) }
     val undoStack = remember { mutableStateListOf<TextFieldValue>() }
     val redoStack = remember { mutableStateListOf<TextFieldValue>() }
     var polishedTranscripts by remember(existingDiary?.id) { mutableStateOf(emptyMap<Long, DiaryPolishedTranscript>()) }
+    var savedPolish by remember(existingDiary?.id) { mutableStateOf(emptyMap<Long, DiaryPolishedTranscript>()) }
     var polishVersionsLoaded by remember(existingDiary?.id) { mutableStateOf(existingDiary == null) }
     var polishVersionsFailed by remember(existingDiary?.id) { mutableStateOf(false) }
     val polishUndoStack = remember { mutableStateListOf<Map<Long, DiaryPolishedTranscript>>() }
@@ -201,7 +204,8 @@ fun DiaryEditorSheet(
     LaunchedEffect(existingDiary?.id) {
         existingDiary?.id?.let { id ->
             try {
-                polishedTranscripts = onLoadPolishedTranscripts(id)
+                savedPolish = onLoadPolishedTranscripts(id)
+                polishedTranscripts = restoredDraft?.polish ?: savedPolish
                 polishVersionsLoaded = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -218,7 +222,30 @@ fun DiaryEditorSheet(
     var assistantPreview by remember { mutableStateOf<DiaryAssistantPreviewState?>(null) }
     val images = remember(existingDiary) {
         val existingImages = com.dailysatori.service.diary.parseDiaryImagePaths(existingDiary?.images)
-        mutableStateListOf<String>().apply { addAll(existingImages) }
+        mutableStateListOf<String>().apply { addAll(restoredDraft?.images ?: existingImages) }
+    }
+
+    val originalImages = remember(existingDiary?.images) { com.dailysatori.service.diary.parseDiaryImagePaths(existingDiary?.images) }
+    val originalBody = remember(existingDiary?.id) { filterDisplayableDiaryContent(existingDiary?.content.orEmpty()) }
+    val draft = DiaryEditorDraft(
+        content.text.takeIf { it != originalBody },
+        moodText.takeIf { it != sanitizeNull(existingDiary?.mood) },
+        images.toList().takeIf { it != originalImages },
+        tagDraft.takeIf { it.edited },
+        if (polishVersionsLoaded) polishedTranscripts.takeIf { it != savedPolish } else restoredDraft?.polish,
+    )
+    var checkpointed by remember { mutableStateOf(restoredDraft) }
+    LaunchedEffect(draft) {
+        if ((draft.dirty || checkpointed != null) && draft != checkpointed) {
+            onDraftChanged(draft)
+            checkpointed = draft
+        }
+    }
+    var confirmExit by remember { mutableStateOf(false) }
+    val requestExit: () -> Unit = {
+        if (!isSaving) {
+            if (draft.dirty) confirmExit = true else onDismiss()
+        }
     }
 
     LaunchedEffect(content.text, content.selection) {
@@ -510,12 +537,19 @@ fun DiaryEditorSheet(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestExit,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
     ) {
+        if (confirmExit) AlertDialog(
+            onDismissRequest = { confirmExit = false },
+            title = { Text("放弃未保存的改动？") },
+            text = { Text("已保存的日记不会改变。") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("放弃改动") } },
+            dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("继续写") } },
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -547,7 +581,7 @@ fun DiaryEditorSheet(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = onDismiss) {
+                        TextButton(onClick = requestExit) {
                             Text("取消", color = editorColors.primary, maxLines = 1, softWrap = false)
                         }
                         Spacer(Modifier.weight(1f))

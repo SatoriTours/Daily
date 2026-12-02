@@ -48,6 +48,8 @@ import kotlinx.datetime.Clock
 data class DiaryState(
     val diaries: List<Diary> = emptyList(),
     val isLoading: Boolean = false,
+    val hasMore: Boolean = false,
+    val monthCounts: Map<String, Long> = emptyMap(),
     val entriesLoaded: Boolean = false,
     val isSaving: Boolean = false,
     val searchQuery: String = "",
@@ -80,6 +82,7 @@ class DiaryViewModel(
     private val _state = MutableStateFlow(DiaryState())
     val state: StateFlow<DiaryState> = _state.asStateFlow()
 
+    private val window = MutableStateFlow(50)
     private var loadJob: Job? = null
     private var threadJob: Job? = null
     private val visibleDiaryIds = MutableStateFlow<List<Long>>(emptyList())
@@ -89,6 +92,11 @@ class DiaryViewModel(
         observeAttachments()
         loadDiaries()
         observeMonthSummaries()
+        viewModelScope.launch(Dispatchers.IO) {
+            diaryRepo.observeMonthCounts().collect { rows ->
+                _state.update { it.copy(monthCounts = rows.associate { r -> r.month_key.orEmpty() to r.total }) }
+            }
+        }
         observeRecording()
         observeTags()
         observeThreadOverviews()
@@ -115,7 +123,7 @@ class DiaryViewModel(
     private fun observeThreadOverviews() {
         val repository = threadRepo ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            repository.observeOverviews().collect { overviews ->
+            repository.observeOverviews(visibleDiaryIds).collect { overviews ->
                 _state.update { it.copy(threadOverviews = overviews.associateBy { overview -> overview.rootId }) }
             }
         }
@@ -167,16 +175,9 @@ class DiaryViewModel(
 
     private fun observeAttachments() {
         val repository = attachmentRepo ?: return
-        val rootsByRecord = threadRepo?.observeRootIdsByRecord() ?: flowOf(emptyMap())
         viewModelScope.launch(Dispatchers.IO) {
-            combine(
-                repository.observeAll().map { attachments -> attachments.groupBy { it.diary_id } },
-                visibleDiaryIds,
-                rootsByRecord,
-            ) { grouped, diaryIds, rootByRecord ->
-                // 保留可见主日记及其续写的附件，界面才能展示续写的录音与转写。
-                val visible = diaryIds.toSet()
-                grouped.filterKeys { diaryId -> diaryId in visible || rootByRecord[diaryId] in visible }
+            repository.observeForRoots(visibleDiaryIds).map { attachments ->
+                attachments.groupBy { it.diary_id }
             }.collect { attachmentsByDiary ->
                 _state.update { it.copy(attachmentsByDiary = attachmentsByDiary) }
             }
@@ -198,11 +199,7 @@ class DiaryViewModel(
             _state.update { it.copy(availableTags = tagRepo.currentCatalog().counts.keys.sorted()) }
             return
         }
-        val vocabulary = tagRepo?.vocabulary() ?: DiaryTagVocabulary()
-        val tags = diaryRepo.getAllSync()
-            .flatMap { diary -> diaryTags(diary.tags).map(vocabulary::canonical) }
-            .distinct()
-            .sorted()
+        val tags = diaryRepo.tagNames().distinct().sorted()
         _state.update { it.copy(availableTags = tags) }
     }
 
@@ -210,20 +207,27 @@ class DiaryViewModel(
         if (loadJob?.isActive == true) return
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isLoading = true) }
-            val diaries = _state.map { it.searchQuery }.distinctUntilChanged()
-                .flatMapLatest { query ->
-                    if (query.isNotBlank()) diaryRepo.search(query) else diaryRepo.getAll()
+            _state.map { it.searchQuery to it.selectedTag }.distinctUntilChanged().flatMapLatest { (query, tag) ->
+                if (query.isBlank() && tag == null) diaryRepo.timeline(window)
+                else diaryRepo.search(query.ifBlank { tag.orEmpty() }).map { entries ->
+                    val filtered = if (tag == null) entries else {
+                        val vocabulary = tagRepo?.vocabulary() ?: DiaryTagVocabulary()
+                        entries.filter { matchesDiaryTag(it.tags, tag, vocabulary) }
+                    }
+                    filtered to false
                 }
-            val selectedTag = _state.map { it.selectedTag }.distinctUntilChanged()
-            diaries.combine(selectedTag) { entries, tag ->
-                val vocabulary = tagRepo?.vocabulary() ?: DiaryTagVocabulary()
-                if (tag == null) entries else entries.filter { matchesDiaryTag(it.tags, tag, vocabulary) }
-            }.collect { filtered ->
-                _state.update { it.copy(diaries = filtered, isLoading = false, entriesLoaded = true) }
+            }.collect { (filtered, hasMore) ->
+                _state.update { it.copy(diaries = filtered, isLoading = false, entriesLoaded = true, hasMore = hasMore) }
                 visibleDiaryIds.value = filtered.map { it.id }
             }
         }
     }
+
+    fun loadMoreDiaries() {
+        if (_state.value.hasMore) window.update { it + 50 }
+    }
+
+    fun editorAttachments(id: Long?) = id?.let { attachmentRepo?.observeForDiary(it) } ?: flowOf(emptyList())
 
     fun createVoiceDiary(onCreated: (diaryId: Long, attachmentId: Long) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {

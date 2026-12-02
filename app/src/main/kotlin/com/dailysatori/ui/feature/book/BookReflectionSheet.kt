@@ -30,6 +30,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -142,16 +144,31 @@ private fun BookReflectionScrollableContent(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    val latestMessage = state.messages.lastOrNull()
+    val latestMessage = state.streamingAnswer ?: state.messages.lastOrNull()
+    var followBottom by remember(state.activeSession?.id) { mutableStateOf(true) }
+    val scrollObserver = remember(listState, state.activeSession?.id) {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset,
+                source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                if (consumed.y > 0f) followBottom = false
+                else if (consumed.y < 0f && !listState.canScrollForward) followBottom = true
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+        }
+    }
 
     LaunchedEffect(state.messages.size, state.isProcessing, latestMessage?.content?.length, latestMessage?.status, state.reflectionView) {
-        if (state.reflectionView == BookReflectionView.Current && listState.layoutInfo.totalItemsCount > 0) {
-            listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1)
+        if (followBottom && state.reflectionView == BookReflectionView.Current && listState.layoutInfo.totalItemsCount > 0) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (followBottom && listState.layoutInfo.totalItemsCount > 0) {
+                listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1)
+                listState.scrollBy(Float.MAX_VALUE)
+            }
         }
     }
 
     LazyColumn(
-        modifier = modifier,
+        modifier = modifier.nestedScroll(scrollObserver),
         state = listState,
         contentPadding = PaddingValues(Spacing.m),
         verticalArrangement = Arrangement.spacedBy(Spacing.m),
@@ -461,8 +478,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.BookReflectionMessage
     onRetryLatest: () -> Unit,
 ) {
     if (state.messages.isEmpty()) return
-    items(state.messages, key = { it.id }) { message ->
-        MessageBubble(message = message.toChatMessageUi())
+    items(state.messages, key = { it.id }) { stored ->
+        val message = state.streamingAnswer?.takeIf { stored.isStreaming && it.id == stored.id } ?: stored
+        Column {
+            if (message.content.isNotBlank() || message.isStreaming) MessageBubble(message = message.toChatMessageUi())
+            val status = when (message.status) {
+                "stopped" -> "已停止生成"
+                "interrupted" -> "生成中断"
+                "failed" -> "回复失败，请重试"
+                else -> null
+            }
+            if (status != null) Text(status, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     if (bookReflectionCanRetryLatest(state.messages)) {
         item { OutlinedButton(onClick = onRetryLatest, modifier = Modifier.fillMaxWidth()) { Text("重新生成") } }
@@ -584,7 +611,7 @@ private fun BookReflectionHistoryItem(
 private fun BookReflectionMessageUi.toChatMessageUi(): ChatMessageUi = ChatMessageUi(
     id = id,
     role = role,
-    content = if (status == "failed" && errorMessage.isNotBlank()) errorMessage else content,
+    content = content,
     timestamp = createdAt,
     isError = status == "failed",
     isStreaming = isStreaming,
