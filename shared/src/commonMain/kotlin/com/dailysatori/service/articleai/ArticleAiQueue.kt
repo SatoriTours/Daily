@@ -56,16 +56,23 @@ class ArticleAiQueue(
     fun pauseHistory() = repo.setHistoryEnabled(false)
 
     fun resumeHistory() {
-        val wake = repo.transaction { repo.setHistoryEnabled(true); newWake() }
-        schedule(wake)
+        val wake = repo.transaction {
+            repo.setHistoryEnabled(true)
+            if (repo.blocked().isEmpty()) newWake() else null
+        }
+        wake?.let(schedule)
     }
 
     fun resume() {
-        val wake = repo.transaction { repo.block(""); newWake() }
+        val wake = repo.transaction {
+            tasks.reconcileArticleAiWakeups()
+            repo.block("")
+            newWake()
+        }
         schedule(wake)
     }
 
-    private fun newWake() = tasks.enqueue(type, "{}")
+    private fun newWake() = tasks.enqueueArticleAiWakeup()
 
     override suspend fun execute(
         taskId: Long,

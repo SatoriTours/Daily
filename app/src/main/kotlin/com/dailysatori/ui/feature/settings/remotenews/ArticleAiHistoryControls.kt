@@ -229,10 +229,11 @@ private fun ArticleAiHistoryActions(
                 modifier = Modifier.heightIn(min = Height.buttonSmall),
                 contentPadding = PaddingValues(horizontal = Spacing.m),
             ) {
-                Text(i18n.t("article_ai.resume_queue"))
+                val copy = if (articleAiPauseKey(status.blocked) == "queue_paused") "start" else "resume_queue"
+                Text(i18n.t("article_ai.$copy"))
             }
         }
-        if (status.pending > 0) {
+        if (status.blocked.isEmpty() && status.pending > 0) {
             FilledTonalButton(
                 onClick = onStart,
                 enabled = !busy,
@@ -242,7 +243,7 @@ private fun ArticleAiHistoryActions(
             ) {
                 Text(i18n.t("article_ai.start"))
             }
-        } else if (!status.running && status.waiting > 0) {
+        } else if (status.blocked.isEmpty() && !status.running && status.waiting > 0) {
             FilledTonalButton(
                 onClick = onContinue,
                 enabled = !busy,

@@ -103,7 +103,7 @@ class ExternalFavoriteQueueBlockedTest {
             assertEquals(1, workManager.getWorkInfosByTag(tag).get().size)
             assertEquals(id, scheduler.enqueue(7L))
             assertEquals(id, scheduler.enqueue(7L, "history"))
-            assertEquals(listOf(id), repo.activeCancellationSnapshot().map { it.id })
+            assertEquals(listOf(id), repo.activeCancellationSnapshot().tasks.map { it.id })
             assertEquals(1, workManager.getWorkInfosByTag(tag).get().size)
         }
     }
@@ -140,7 +140,7 @@ class ExternalFavoriteQueueBlockedTest {
             coroutineScope {
                 val running = async { ExternalFavoriteQueueWorker(app, params()).doReadyWork() }
                 withTimeout(5_000) { started.await() }
-                val snapshot = repo.activeCancellationSnapshot().mapTo(hashSetOf()) { it.id }
+                val snapshot = repo.activeCancellationSnapshot()
                 val survivor = repo.enqueue("external_favorite_sync", "{}", "new-favorite")
                 val dependent = repo.enqueue("remote_news_fetch", "{}", "new-dependent")
                 repo.linkSequentialTasks(listOf(runningId, dependent))
@@ -160,7 +160,7 @@ class ExternalFavoriteQueueBlockedTest {
     fun bulkCancelWithoutAWorkerHandsOffToANewFavorite() = runBlocking {
         withScheduler { repo, _, _ ->
             val owner = repo.enqueue("external_favorite_sync", "{}", "queued-owner")
-            val snapshot = setOf(owner)
+            val snapshot = repo.activeCancellationSnapshot()
             val survivor = repo.enqueue("external_favorite_sync", "{}", "new-favorite")
             AsyncTaskScheduler(app).cancelSnapshot(snapshot)
             assertEquals("cancelled", repo.getById(owner)?.status)

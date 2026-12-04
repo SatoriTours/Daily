@@ -1,6 +1,8 @@
 package com.dailysatori.core.worker
 
 import android.app.Application
+import android.content.Context
+import androidx.work.Configuration
 import androidx.work.ListenableWorker
 import androidx.work.WorkManager
 import androidx.work.WorkerFactory
@@ -13,6 +15,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.google.common.util.concurrent.SettableFuture
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.data.repository.ReminderAiBatchRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
 import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
@@ -26,6 +29,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -53,7 +57,15 @@ class AsyncTaskSuccessorWakeUpTest {
 
     @Before
     fun setUp() {
-        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        // Observe real persisted work without auto-running it against a test Application with no startup gate.
+        val factory = object : WorkerFactory() {
+            override fun createWorker(context: Context, name: String, params: WorkerParameters): ListenableWorker? =
+                if (name != GenericAsyncTaskWorker::class.java.name) null
+                else object : ListenableWorker(context, params) {
+                    override fun startWork() = SettableFuture.create<Result>()
+                }
+        }
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setWorkerFactory(factory).build())
     }
 
     @After
@@ -272,6 +284,54 @@ class AsyncTaskSuccessorWakeUpTest {
     }
 
     @Test
+    fun recoveryReschedulesLegacyRunningRowsWithoutALeaseAndPreservesTheLiveOwner() = runBlocking {
+        withRepository(false) { repo, _ ->
+            val sync = repo.enqueue("remote_article_sync", "{}", "legacy-sync")
+            val opportunity = repo.enqueue("news_opportunity_analysis", "{}", "legacy-opportunity")
+            val live = repo.enqueue("remote_article_sync", "{}", "live-sync")
+            repo.claimForRun(live, "live", Long.MAX_VALUE)
+            currentDriver!!.execute(null, "UPDATE async_task SET status='running' WHERE id IN ($sync, $opportunity)", 0)
+
+            val scheduler = AsyncTaskScheduler(app)
+            repeat(2) { scheduler.recoverAndEnqueueRunnable() }
+            listOf(sync, opportunity).forEach { id ->
+                assertEquals("retrying", repo.getById(id)?.status)
+                assertEquals(1, unfinishedStates(asyncTaskWorkName(id)).size)
+            }
+            assertTrue(repo.hasRunningLease(live, "live"))
+            assertTrue(unfinishedStates(asyncTaskWorkName(live)).isEmpty())
+            assertEquals(ListenableWorker.Result.success(), worker(sync).doReadyWork())
+            assertEquals("succeeded", repo.getById(sync)?.status)
+        }
+    }
+
+    @Test
+    fun startupCompactsLegacyWakeupsBeforeArmingWorkWithoutAProducerTrigger() = runBlocking {
+        withRepository(false) { repo, _ ->
+            val wake = repo.enqueue("article_ai", "{}")
+            assertTrue(repo.claimForRun(wake, "previous-process", Long.MAX_VALUE))
+            val extra = List(500) { repo.enqueue("article_ai", "{}") }
+            val independent = repo.enqueue("remote_article_sync", "{}", "restart-sync")
+            assertEquals(502L, repo.observeTaskOverview(0).first().activeCount)
+
+            val scheduler = AsyncTaskScheduler(app)
+            scheduler.recoverAfterProcessStart()
+            repeat(2) { scheduler.recoverAndEnqueueRunnable() }
+
+            assertEquals(2L, repo.observeTaskOverview(0).first().activeCount)
+            assertEquals("retrying", repo.getById(wake)?.status)
+            assertEquals(1, unfinishedStates(asyncTaskWorkName(wake)).size)
+            assertEquals(1, unfinishedStates(asyncTaskWorkName(independent)).size)
+            assertTrue(extra.all { repo.getById(it)?.status == "cancelled" })
+
+            val stale = extra.first()
+            assertEquals(ListenableWorker.Result.success(), worker(stale).doReadyWork())
+            assertTrue(unfinishedStates(asyncTaskWakeUpWorkName(wake, ownerIdentity(stale))).isEmpty(),
+                "a replayed legacy WorkSpec must not fan out another wake")
+        }
+    }
+
+    @Test
     fun processRecoveryArmsOnlyTheHeadOfThePersistedSerialQueue() = runBlocking {
         withRepository(false) { repo, _ ->
             val owner = repo.enqueue("remote_news_fetch", "{}", "process-head")
@@ -356,6 +416,7 @@ class AsyncTaskSuccessorWakeUpTest {
         taskId.toString() + "-" + (runBlocking { currentRepository?.getById(taskId)?.finished_at } ?: 0L)
 
     private var currentRepository: AsyncTaskRepository? = null
+    private var currentDriver: AndroidSqliteDriver? = null
 
     private fun unfinishedStates(name: String) = workManager.getWorkInfosForUniqueWork(name).get()
         .filter { !it.state.isFinished }
@@ -368,7 +429,9 @@ class AsyncTaskSuccessorWakeUpTest {
         block: suspend (AsyncTaskRepository, Counter) -> Unit,
     ) = runBlocking {
         AndroidSqliteDriver(DailySatoriDatabase.Schema, app, null).use { driver ->
-            val repository = AsyncTaskRepository(DailySatoriDatabase(driver))
+            currentDriver = driver
+            val db = DailySatoriDatabase(driver)
+            val repository = AsyncTaskRepository(db)
             currentRepository = repository
             val executed = Counter()
             val newsHandler = object : AsyncTaskHandler {
@@ -391,6 +454,7 @@ class AsyncTaskSuccessorWakeUpTest {
             }
             startKoin { modules(module {
                 single { repository }
+                single { ReminderAiBatchRepository(db) }
                 single { AsyncTaskHandlerRegistry(listOf(newsHandler, syncHandler)) }
             }) }
             block(repository, executed)

@@ -195,6 +195,18 @@ class TaskCenterRetryTest {
     } }
 
     @Test
+    fun aCompactedWakeDoesNotOfferToResumeTheArticleQueue() = runBlocking { withDatabase { db ->
+        val repository = AsyncTaskRepository(db)
+        val retained = repository.enqueueArticleAiWakeup()
+        val duplicate = repository.enqueue(AsyncTaskType.article_ai.name, "{}")
+        assertEquals(retained, repository.enqueueArticleAiWakeup())
+
+        val compacted = assertNotNull(repository.getById(duplicate))
+        assertEquals(AsyncTaskStatus.cancelled.name, compacted.status)
+        assertFalse(taskCenterCanRetry(compacted, false))
+    } }
+
+    @Test
     fun articleAiRetryFallsBackToTheTaskQueueWithoutAQueue() = runBlocking { withDatabase { db ->
         val repository = AsyncTaskRepository(db)
         val failed = repository.enqueue(AsyncTaskType.article_ai.name, """{"articleId":9}""", "retry-article-ai")

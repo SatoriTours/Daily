@@ -60,7 +60,10 @@ class TaskCenterBulkCancelDialogTest {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.3f)) {
                 DailySatoriTheme(darkTheme = dark) {
                     TaskCenterBulkCancelDialog(
-                        TaskCenterBulkCancelState.Confirm(setOf(1L), queued = 300, running = 7, retrying = 12),
+                        TaskCenterBulkCancelState.Confirm(
+                            com.dailysatori.data.repository.AsyncTaskCancellationSnapshot(emptyList(), 0),
+                            queued = 300, running = 7, retrying = 12,
+                        ),
                         onDismiss = { events += "back" },
                         onConfirm = { events += "confirm" },
                     )

@@ -12,6 +12,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeout
 import kotlin.test.assertFailsWith
 
 class AsyncTaskRunnerTest {
@@ -71,6 +72,34 @@ class AsyncTaskRunnerTest {
             val id = repository.enqueue(FakeHandler.TYPE, "{}")
             assertIs<AsyncTaskRunOutcome.Failed>(runner.run(id))
             assertTrue(logger.lines.any { it.contains("TASK failed code=model_timeout message=模型未及时返回") })
+        }
+    }
+
+    @Test
+    fun failingTimeoutCleanupDoesNotLeaveAnOwnedRunningTask() = runBlocking {
+        val handler = object : AsyncTaskHandler {
+            override val type = FakeHandler.TYPE
+            override suspend fun execute(taskId: Long, payloadJson: String, checkpointJson: String,
+                reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult = awaitCancellation()
+            override suspend fun onExecutionTimeout(taskId: Long, payloadJson: String, checkpointJson: String,
+                reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult = error("cleanup failed")
+        }
+        withRunner(listOf(handler), executionTimeoutMs = { 10L }) { tasks, runner, _ ->
+            val id = tasks.enqueue(handler.type, "{}", maxAttempts = 1)
+            assertEquals(AsyncTaskRunOutcome.Failed, runner.run(id))
+            val task = tasks.getById(id)!!
+            assertEquals("failed", task.status)
+            assertEquals(null, task.lease_owner)
+            assertEquals("timeout", task.last_error_code)
+        }
+    }
+
+    @Test
+    fun aHandlerTimeoutStillUsesTheBusinessRetryBudget() = runBlocking {
+        withRunner(listOf(FakeHandler { _, _, _ -> withTimeout(10L) { awaitCancellation() } })) { tasks, runner, _ ->
+            val id = tasks.enqueue(FakeHandler.TYPE, "{}", maxAttempts = 1)
+            assertEquals(AsyncTaskRunOutcome.Failed, runner.run(id))
+            assertEquals("timeout", tasks.getById(id)?.last_error_code)
         }
     }
 

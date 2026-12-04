@@ -132,14 +132,17 @@ private fun RemoteNewsSourceListPage(
         searchQuery = query, onSearchQueryChange = { query = it },
         pageActions = listOf(PageAction("新增远程新闻", Icons.Default.Add, onClick = viewModel::openAdd)),
     ) { modifier ->
-        if (query.isNotBlank() && visibleSources.isEmpty()) SettingsSearchEmptyState(modifier)
-        else if (state.sources.isEmpty()) {
-            LazyColumn(
-                modifier = modifier.fillMaxSize().performanceContent(),
-                contentPadding = PaddingValues(Spacing.m),
-                verticalArrangement = Arrangement.spacedBy(Spacing.m),
-            ) {
-                item { RemoteNewsSyncSummary(state) }
+        if (query.isNotBlank() && visibleSources.isEmpty()) {
+            SettingsSearchEmptyState(modifier)
+            return@AppScaffold
+        }
+        LazyColumn(
+            modifier = modifier.fillMaxSize().performanceContent(),
+            contentPadding = PaddingValues(Spacing.m),
+            verticalArrangement = Arrangement.spacedBy(Spacing.m),
+        ) {
+            item { RemoteNewsSyncSummary(state) }
+            if (state.sources.isEmpty()) {
                 item {
                     EmptyState(
                         icon = Icons.Default.Add,
@@ -150,14 +153,8 @@ private fun RemoteNewsSourceListPage(
                     )
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = modifier.fillMaxSize().performanceContent(),
-                contentPadding = PaddingValues(Spacing.m),
-                verticalArrangement = Arrangement.spacedBy(Spacing.m),
-            ) {
-                item { RemoteNewsSyncSummary(state) }
-                item { ArticleAiHistoryControls(onOpenTasks = onOpenArticleAiTasks) }
+            item { ArticleAiHistoryControls(onOpenTasks = onOpenArticleAiTasks) }
+            if (state.sources.isNotEmpty()) {
                 item { RemoteNewsSourceListHeader(state.sources.size) }
                 items(visibleSources, key = { it.id }) { source ->
                     RemoteNewsSourceRow(

@@ -42,6 +42,19 @@ class RemoteNewsSettingsTextTest {
     }
 
     @Test
+    fun articleAiControlsAreSharedByTheDefaultEmptyAndPopulatedSourceList() {
+        val list = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsScreen.kt")
+            .readText().substringAfter("private fun RemoteNewsSourceListPage").substringBefore("private fun RemoteNewsSyncSummary")
+        assertEquals(1, Regex("""\bLazyColumn\(""").findAll(list).count(), "Both source states share the same list")
+        val ai = list.indexOf("ArticleAiHistoryControls(onOpenTasks = onOpenArticleAiTasks)")
+        val search = list.indexOf("if (query.isNotBlank() && visibleSources.isEmpty())")
+        val noResults = list.indexOf("SettingsSearchEmptyState(modifier)", search)
+        assertTrue(search >= 0 && noResults > search && list.indexOf("return@AppScaffold", noResults) in noResults until ai)
+        assertTrue(list.indexOf("onAction = viewModel::openAdd") in 0 until ai)
+        assertTrue(list.indexOf("if (state.sources.isNotEmpty())") in (ai + 1) until list.indexOf("items(visibleSources"))
+    }
+
+    @Test
     fun sourceRowsExposePerSourceSyncAction() {
         val screen = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsScreen.kt").readText()
         val viewModel = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsViewModel.kt").readText()

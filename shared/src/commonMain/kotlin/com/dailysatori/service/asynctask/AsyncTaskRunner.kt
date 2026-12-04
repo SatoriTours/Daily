@@ -4,12 +4,14 @@ import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.service.diagnostics.*
 import com.dailysatori.shared.db.Async_task
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.datetime.Clock
 import kotlinx.serialization.json.*
 
@@ -137,20 +139,21 @@ class AsyncTaskRunner(
         return try {
             beforeExecute()
             if (!repository.hasRunningLease(taskId, leaseOwner)) return AsyncTaskRunOutcome.Skipped
-            val result = withTimeout(executionTimeoutMs(task.type).coerceAtLeast(1L)) {
-                executeWithLeaseHeartbeat(taskId, leaseOwner) {
-                    handler.execute(taskId, executionPayload, task.checkpoint_json, reporter)
+            val result = try {
+                withTimeout(executionTimeoutMs(task.type).coerceAtLeast(1L)) {
+                    executeWithLeaseHeartbeat(taskId, leaseOwner) {
+                        handler.execute(taskId, executionPayload, task.checkpoint_json, reporter)
+                    }
                 }
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (!repository.hasRunningLease(taskId, leaseOwner)) return AsyncTaskRunOutcome.Skipped
+                timeoutResult(handler, task, executionPayload, reporter)
             }
             finishWithLease(task, leaseOwner, result)
         } catch (_: AsyncTaskCancelledException) {
             log(taskId, "TASK cancelled")
             AsyncTaskRunOutcome.Skipped
-        } catch (_: TimeoutCancellationException) {
-            if (!repository.hasRunningLease(taskId, leaseOwner)) return AsyncTaskRunOutcome.Skipped
-            val result = handler.onExecutionTimeout(taskId, executionPayload, task.checkpoint_json, reporter)
-                ?: AsyncTaskExecutionResult.RetryableFailure("timeout", "任务执行超时，已停止并等待重试")
-            finishWithLease(task, leaseOwner, result)
         } catch (error: CancellationException) {
             repository.withRunningLease(taskId, leaseOwner) {
                 repository.markRetry(
@@ -165,6 +168,23 @@ class AsyncTaskRunner(
                 "exception", error.message.orEmpty().ifBlank { "任务执行失败" },
             ))
         }
+    }
+
+    private suspend fun timeoutResult(
+        handler: AsyncTaskHandler,
+        task: Async_task,
+        executionPayload: String,
+        reporter: AsyncTaskProgressReporter,
+    ): AsyncTaskExecutionResult {
+        val result = try {
+            handler.onExecutionTimeout(task.id, executionPayload, task.checkpoint_json, reporter)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            log(task.id, "TASK timeout cleanup failed")
+            null
+        }
+        return result ?: AsyncTaskExecutionResult.RetryableFailure("timeout", "任务执行超时，已停止并等待重试")
     }
 
     private fun rejectedClaim(task: Async_task): AsyncTaskRunOutcome {

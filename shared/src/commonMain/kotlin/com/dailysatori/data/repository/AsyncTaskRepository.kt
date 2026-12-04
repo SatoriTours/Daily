@@ -8,6 +8,7 @@ import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.dailysatori.service.asynctask.AsyncTaskFilter
 import com.dailysatori.service.asynctask.AsyncTaskListItem
 import com.dailysatori.service.asynctask.AsyncTaskStatus
+import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.asynctask.asyncTaskMaxAttempts
 import com.dailysatori.shared.db.Async_task
 import com.dailysatori.shared.db.DailySatoriDatabase
@@ -47,8 +48,17 @@ data class AsyncTaskCenterPage(
 
 data class AsyncTaskCancellationTarget(val id: Long, val type: String, val status: String)
 
+data class AsyncTaskCancellationSnapshot(
+    val tasks: List<AsyncTaskCancellationTarget>,
+    val articleAiWakeRevision: Long,
+)
+
+const val REDUNDANT_ARTICLE_AI_WAKEUP = "redundant_article_ai_wakeup"
+
 class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
+    private val articleAi get() = ArticleAiRepository(db, SettingRepository(db))
+    private val articleAiWakeRevision get() = SettingRepository(db).get(ARTICLE_AI_WAKE_REVISION)?.toLongOrNull() ?: 0L
 
     fun linkSequentialTasks(taskIds: List<Long>) = q.transaction {
         require(taskIds.distinct().size == taskIds.size) { "Sequential tasks must be distinct" }
@@ -171,6 +181,43 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         priority: Long = 0,
     ): Long = q.transactionWithResult {
         insertTask(type, payloadJson, uniqueKey, batchId, maxAttempts, priority)
+    }
+
+    fun enqueueArticleAiWakeup(): Long = q.transactionWithResult {
+        val reused = compactArticleAiWakeups()
+        if (reused != null) {
+            // Cancel previews must not cancel a shared wake that accepted a newer request.
+            SettingRepository(db).upsert(ARTICLE_AI_WAKE_REVISION, (articleAiWakeRevision + 1).toString())
+            reused
+        } else insertTask(AsyncTaskType.article_ai.name, "{}", null, null, 5, 0)
+    }
+
+    fun reconcileArticleAiWakeups() = q.transaction {
+        compactArticleAiWakeups()
+        q.failExhaustedArticleAiWakeups(Clock.System.now().toEpochMilliseconds())
+        pauseArticleAiIfStranded("wake_unavailable", onlyWithQueuedJobs = true)
+    }
+
+    private fun pauseArticleAiIfStranded(reason: String, onlyWithQueuedJobs: Boolean) {
+        if (q.hasUsableArticleAiWakeup().executeAsOne()) return
+        val queue = articleAi
+        // With no surviving owner, interrupt any in-flight paid request without replaying it.
+        queue.recover()
+        if (queue.blocked().isNotEmpty() || (onlyWithQueuedJobs && queue.nextTime() == null)) return
+        queue.block(reason)
+    }
+
+    private fun Async_task.isSharedArticleAiWakeup(): Boolean =
+        type == AsyncTaskType.article_ai.name && payload_json == "{}" && unique_key == null && batch_id == null
+
+    private fun compactArticleAiWakeups(): Long? {
+        // A running wake may be committing its final result; keep a pending follow-up for new jobs.
+        val pending = q.selectPendingArticleAiWakeups().executeAsList()
+        val retained = pending.firstOrNull() ?: return null
+        if (pending.size > 1) {
+            q.cancelRedundantArticleAiWakeups(Clock.System.now().toEpochMilliseconds(), retained)
+        }
+        return retained
     }
 
     fun enqueueUniqueFamily(
@@ -444,7 +491,8 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         )
     }
 
-    fun finishFailure(id: Long, code: String, message: String) {
+    fun finishFailure(id: Long, code: String, message: String) = q.transaction {
+        val task = getById(id)?.takeIf { it.status == AsyncTaskStatus.running.name } ?: return@transaction
         val now = Clock.System.now().toEpochMilliseconds()
         q.finishAsyncTask(
             status = AsyncTaskStatus.failed.name,
@@ -455,6 +503,9 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             updated_at = now,
             id = id,
         )
+        if (task.type == AsyncTaskType.article_ai.name) {
+            pauseArticleAiIfStranded("wake_unavailable", onlyWithQueuedJobs = true)
+        }
     }
 
     fun markRetry(id: Long, code: String, message: String, runAfterMs: Long, consumeAttempt: Boolean = true) {
@@ -486,23 +537,40 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     }
 
     fun cancel(id: Long) {
-        cancelAt(id, Clock.System.now().toEpochMilliseconds())
+        cancelActive(id, Clock.System.now().toEpochMilliseconds())
     }
 
-    fun activeCancellationSnapshot(): List<AsyncTaskCancellationTarget> =
+    fun activeCancellationSnapshot(): AsyncTaskCancellationSnapshot = q.transactionWithResult {
+        AsyncTaskCancellationSnapshot(activeCancellationTargets(), articleAiWakeRevision)
+    }
+
+    private fun activeCancellationTargets(): List<AsyncTaskCancellationTarget> =
         q.selectActiveAsyncTaskCancellationTargets(::AsyncTaskCancellationTarget).executeAsList()
 
     fun cancelActive(id: Long, nowMs: Long): AsyncTaskCancellationTarget? = q.transactionWithResult {
         val task = getById(id)?.takeIf { it.status in activeStatuses } ?: return@transactionWithResult null
         cancelAt(id, nowMs)
+        if (task.type == AsyncTaskType.article_ai.name) {
+            pauseArticleAiIfStranded("user_cancelled", onlyWithQueuedJobs = false)
+        }
         AsyncTaskCancellationTarget(id, task.type, task.status)
     }
 
     /** Recheck activity in the write transaction. A terminal task must keep its status and result. */
-    fun cancelActiveSnapshot(ids: Set<Long>, nowMs: Long): List<AsyncTaskCancellationTarget> {
+    fun cancelActiveSnapshot(snapshot: AsyncTaskCancellationSnapshot, nowMs: Long): List<AsyncTaskCancellationTarget> {
+        val ids = snapshot.tasks.mapTo(hashSetOf()) { it.id }
         if (ids.isEmpty()) return emptyList()
         return q.transactionWithResult {
-            activeCancellationSnapshot().filter { it.id in ids }.onEach { cancelAt(it.id, nowMs) }
+            val reusedAfterPreview = articleAiWakeRevision != snapshot.articleAiWakeRevision
+            val cancelled = activeCancellationTargets().filter {
+                it.id in ids && !(reusedAfterPreview && it.type == AsyncTaskType.article_ai.name &&
+                    getById(it.id)?.isSharedArticleAiWakeup() == true)
+            }
+            cancelled.forEach { cancelAt(it.id, nowMs) }
+            if (cancelled.any { it.type == AsyncTaskType.article_ai.name }) {
+                pauseArticleAiIfStranded("user_cancelled", onlyWithQueuedJobs = false)
+            }
+            cancelled
         }
     }
 
@@ -547,6 +615,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     }
 
     private companion object {
+        const val ARTICLE_AI_WAKE_REVISION = "article_ai_wake_revision"
         const val DEFAULT_TASK_RETENTION_COUNT = 20L
 
         val activeStatuses = setOf(

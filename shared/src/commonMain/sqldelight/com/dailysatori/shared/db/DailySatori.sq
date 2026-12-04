@@ -1407,6 +1407,33 @@ WHERE type = ?
   AND (run_after_ms IS NULL OR run_after_ms <= ?)
 ORDER BY created_at ASC, id ASC;
 
+selectPendingArticleAiWakeups:
+SELECT id FROM async_task
+WHERE type = 'article_ai' AND payload_json = '{}' AND unique_key IS NULL AND batch_id IS NULL
+  AND status IN ('queued', 'retrying')
+ORDER BY (attempt_count >= max_attempts), (started_at IS NULL), id
+LIMIT 2;
+
+cancelRedundantArticleAiWakeups:
+UPDATE async_task
+SET status = 'cancelled', run_after_ms = NULL, lease_owner = NULL, lease_until_ms = NULL,
+    last_error_code = 'redundant_article_ai_wakeup', last_error_message = '重复唤醒已合并，文章处理请求保留',
+    finished_at = :nowMs, updated_at = :nowMs
+WHERE type = 'article_ai' AND payload_json = '{}' AND unique_key IS NULL AND batch_id IS NULL
+  AND status IN ('queued', 'retrying') AND id != :retainedId;
+
+failExhaustedArticleAiWakeups:
+UPDATE async_task
+SET status = 'failed', run_after_ms = NULL, lease_owner = NULL, lease_until_ms = NULL,
+    last_error_code = 'retry_budget_exhausted', last_error_message = '任务已达到尝试上限，文章处理请求保留',
+    finished_at = :nowMs, updated_at = :nowMs
+WHERE type = 'article_ai' AND payload_json = '{}' AND unique_key IS NULL AND batch_id IS NULL
+  AND status IN ('queued', 'retrying') AND attempt_count >= max_attempts;
+
+hasUsableArticleAiWakeup:
+SELECT EXISTS(SELECT 1 FROM async_task
+WHERE type = 'article_ai' AND status IN ('queued', 'running', 'retrying') AND attempt_count < max_attempts);
+
 selectActiveAsyncTaskByUniqueKeyPrefix:
 SELECT * FROM async_task
 WHERE type = :task_type
@@ -1649,7 +1676,7 @@ WHERE id = ? AND status IN ('queued', 'running', 'retrying');
 markExpiredRunningAsyncTasksForRetry:
 UPDATE async_task
 SET status = ?, lease_owner = NULL, lease_until_ms = NULL, updated_at = ?
-WHERE status = 'running' AND lease_until_ms IS NOT NULL AND lease_until_ms < ?;
+WHERE status = 'running' AND (lease_owner IS NULL OR lease_until_ms IS NULL OR lease_until_ms <= ?);
 
 markRunningAsyncTasksForRetryAfterProcessRestart:
 UPDATE async_task

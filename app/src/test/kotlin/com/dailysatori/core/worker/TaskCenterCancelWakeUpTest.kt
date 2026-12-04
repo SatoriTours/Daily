@@ -207,6 +207,21 @@ class TaskCenterCancelWakeUpTest {
     }
 
     @Test
+    fun bulkConfirmationDoesNotCancelTheWakeReusedByANewerArticleRequest() = withBulkTaskCenter { repository, viewModel ->
+        val articleWake = repository.enqueueArticleAiWakeup()
+        val other = repository.enqueue("remote_news_fetch", "{}")
+        viewModel.requestBulkCancel()
+        withTimeout(5_000) { viewModel.bulkCancel.first { it is TaskCenterBulkCancelState.Confirm } }
+
+        assertEquals(articleWake, repository.enqueueArticleAiWakeup())
+        viewModel.confirmBulkCancel()
+        withTimeout(5_000) { viewModel.bulkCancel.first { it == TaskCenterBulkCancelState.Idle } }
+
+        assertEquals("cancelled", repository.getById(other)?.status)
+        assertEquals("queued", repository.getById(articleWake)?.status)
+    }
+
+    @Test
     fun bulkCancelWithNoActiveTasksNeverOffersConfirmation() = withBulkTaskCenter { repository, viewModel ->
         val historical = repository.enqueue("save_article", "{}").also(repository::cancel)
         viewModel.requestBulkCancel()

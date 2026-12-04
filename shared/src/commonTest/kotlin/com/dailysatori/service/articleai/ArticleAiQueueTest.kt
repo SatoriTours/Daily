@@ -6,14 +6,19 @@ import com.dailysatori.config.DatabaseConfig
 import com.dailysatori.config.SettingKeys
 import com.dailysatori.data.repository.*
 import com.dailysatori.service.ai.AiHttpFailure
+import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
+import com.dailysatori.service.asynctask.AsyncTaskRunner
+import com.dailysatori.service.asynctask.AsyncTaskRunOutcome
 import com.dailysatori.service.migration.DatabaseMigration
 import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.shared.db.Ai_config
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
@@ -28,6 +33,231 @@ The project is open source, with API documentation and examples at https://githu
 private fun chineseTitleFor(title: String) = "中文标题：" + title.take(6)
 
 class ArticleAiQueueTest {
+    @Test fun exhaustedWakePausesRequestsUntilExplicitResume() = withFixture {
+        val id = save("exhausted", "This queued English article has not been sent to AI.")
+        queue.onNewBody(articles.getById(id)!!)
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        driver.execute(null, "UPDATE async_task SET attempt_count=max_attempts WHERE id=${wake.id}", 0)
+
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        assertEquals(AsyncTaskRunOutcome.Failed, runner.run(wake.id))
+        assertEquals("queued", view(id).jobState)
+        assertTrue(queue.historyStatus().blocked.isNotEmpty())
+        assertTrue(requests.isEmpty())
+        repeat(3) { tasks.reconcileArticleAiWakeups() }
+        assertEquals(0L, tasks.observeTaskOverview(0).first().activeCount)
+
+        queue.resume()
+        val resumed = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        assertNotEquals(wake.id, resumed.id)
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(resumed.id))
+        assertEquals(1, requests.size)
+        assertNotNull(view(id).translation)
+    }
+
+    @Test fun startupWithQueuedJobsButNoWakePausesWithoutSilentlyReplaying() = withFixture {
+        val id = save("orphan", "This English article is stored with an old orphaned request.")
+        val interrupted = save("interrupted", "This different English article had already started a paid request.")
+        queue.onNewBody(articles.getById(id)!!)
+        queue.onNewBody(articles.getById(interrupted)!!)
+        driver.execute(null, "UPDATE article_ai_job SET state='running', requests=1 WHERE article_id=$interrupted", 0)
+        driver.execute(null, "DELETE FROM async_task", 0)
+
+        repeat(3) { tasks.reconcileArticleAiWakeups() }
+        assertTrue(view(id).blocked.isNotEmpty())
+        assertEquals("queued", view(id).jobState)
+        assertEquals("failed", view(interrupted).jobState)
+        assertEquals(0L, tasks.observeTaskOverview(0).first().activeCount)
+
+        queue.resume()
+        assertEquals(1L, tasks.observeTaskOverview(0).first().activeCount)
+        val resumed = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(resumed.id))
+        assertEquals(1, requests.size)
+        assertNull(view(interrupted).translation)
+    }
+
+    @Test fun startupRetiresAnExhaustedPlaceholderInsteadOfSpendingANewBudget() = withFixture {
+        val id = save("legacy-budget", "The legacy article is queued, but its task has no retry budget left.")
+        queue.onNewBody(articles.getById(id)!!)
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        driver.execute(null, "UPDATE async_task SET attempt_count=max_attempts WHERE id=${wake.id}", 0)
+
+        repeat(3) { tasks.reconcileArticleAiWakeups() }
+        assertEquals("failed", tasks.getById(wake.id)?.status)
+        assertEquals("retry_budget_exhausted", tasks.getById(wake.id)?.last_error_code)
+        assertTrue(view(id).blocked.isNotEmpty())
+        assertEquals(0L, tasks.observeTaskOverview(0).first().activeCount)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun cancellingLastWakePausesWithoutConsumingOrRestartingRequests() = withFixture {
+        val id = save("cancelled-wake", "This English article should wait for an explicit resume.")
+        queue.onNewBody(articles.getById(id)!!)
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        tasks.cancelActive(wake.id, 1)
+        assertTrue(view(id).blocked.isNotEmpty())
+        assertEquals("queued", view(id).jobState)
+
+        tasks.reconcileArticleAiWakeups()
+        queue.resumeHistory()
+        val later = save("after-cancel", "This later English article must also wait for manual resume.")
+        queue.onNewBody(articles.getById(later)!!)
+        assertEquals(0L, tasks.observeTaskOverview(0).first().activeCount)
+        assertTrue(requests.isEmpty())
+
+        queue.resume()
+        assertTrue(view(id).blocked.isEmpty())
+        assertEquals(1L, tasks.observeTaskOverview(0).first().activeCount)
+    }
+
+    @Test fun exhaustedWakeDoesNotPauseWhenAnotherWakeCanRun() = withFixture {
+        val id = save("handoff-budget", "This English text should run under the remaining wake.")
+        queue.onNewBody(articles.getById(id)!!)
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        val survivor = tasks.enqueue("article_ai", "{}")
+        driver.execute(null, "UPDATE async_task SET attempt_count=max_attempts WHERE id=${wake.id}", 0)
+
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        assertEquals(AsyncTaskRunOutcome.Failed, runner.run(wake.id))
+        assertTrue(view(id).blocked.isEmpty())
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(survivor))
+        assertNotNull(view(id).translation)
+    }
+
+    @Test fun cancellingAnOwnedWakeNeverReplaysItsAlreadySentRequest() = withFixture {
+        val paid = save("paid-cancel", "This English article was sent to the AI provider.")
+        val pending = save("pending-cancel", "This other English article has not yet been sent.")
+        listOf(paid, pending).forEach { queue.onNewBody(articles.getById(it)!!) }
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        beforeResponse = { started.complete(Unit); release.await() }
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+
+        kotlinx.coroutines.coroutineScope {
+            val execution = async { runner.run(wake.id) }
+            withTimeout(5_000) { started.await() }
+            try {
+                tasks.cancelActive(wake.id, 1)
+                assertEquals("failed", view(paid).jobState)
+                assertEquals("queued", view(pending).jobState)
+                assertTrue(view(pending).blocked.isNotEmpty())
+            } finally {
+                release.complete(Unit)
+            }
+            assertEquals(AsyncTaskRunOutcome.Skipped, execution.await())
+        }
+        beforeResponse = {}
+        queue.resume()
+        val resumed = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(resumed.id))
+        assertEquals(2, requests.size)
+        assertNull(view(paid).translation)
+        assertNotNull(view(pending).translation)
+    }
+
+    @Test fun cancellationAndStartupLeaveAnExistingConfigurationPauseIntact() = withFixture {
+        val id = save("configuration-pause", "This English article is queued while credentials need attention.")
+        queue.onNewBody(articles.getById(id)!!)
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        settings.upsert("article_ai_blocked", "configuration")
+
+        tasks.cancelActiveSnapshot(tasks.activeCancellationSnapshot(), 1)
+        repeat(3) { tasks.reconcileArticleAiWakeups() }
+        assertEquals("cancelled", tasks.getById(wake.id)?.status)
+        assertEquals("configuration", view(id).blocked)
+        assertEquals("queued", view(id).jobState)
+        assertEquals(0L, tasks.observeTaskOverview(0).first().activeCount)
+    }
+
+    @Test fun bulkCancellingAnOlderWakeLeavesNewlyEnqueuedWorkAbleToRun() = withFixture {
+        val old = tasks.enqueueArticleAiWakeup()
+        assertTrue(tasks.claimForRun(old, "running", Long.MAX_VALUE))
+        val snapshot = tasks.activeCancellationSnapshot()
+        val id = save("post-preview", "This English article was queued after the cancellation preview.")
+        queue.onNewBody(articles.getById(id)!!)
+        val newer = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        tasks.cancelActiveSnapshot(snapshot, 1)
+        tasks.reconcileArticleAiWakeups()
+        assertEquals("cancelled", tasks.getById(old)?.status)
+        assertTrue(view(id).blocked.isEmpty())
+
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(newer.id))
+        assertNotNull(view(id).translation)
+    }
+
+    @Test fun importingDistinctArticlesSharesOneWakeWithoutLosingJobs() = withFixture {
+        val ids = (1..3).map { save("bulk-$it", "This is distinct imported text in English number $it.") }
+        ids.forEach { queue.onNewBody(articles.getById(it)!!) }
+        assertEquals(1L, tasks.observeTaskOverview(0).first().activeCount)
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        repeat(ids.size) {
+            runner.run(wake.id)
+            driver.execute(null, "UPDATE async_task SET run_after_ms=0 WHERE id=${wake.id}", 0)
+        }
+        assertEquals("succeeded", tasks.getById(wake.id)?.status)
+        ids.forEach { assertNotNull(view(it).translation) }
+        assertEquals(0L, tasks.observeTaskOverview(0).first().activeCount)
+    }
+
+    @Test fun intentDuringAnOwnedWakeLeavesOnlyOneFollowUp() = withFixture {
+        val first = save("first-wake", "This is the first article to read in English.")
+        queue.onNewBody(articles.getById(first)!!)
+        val wake = tasks.runnableTasksByType("article_ai", Long.MAX_VALUE).single()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        beforeResponse = { started.complete(Unit); release.await() }
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        kotlinx.coroutines.coroutineScope {
+            val execution = async { runner.run(wake.id) }
+            started.await()
+            try {
+                (1..3).forEach {
+                    val next = save("during-$it", "There is another distinct article to read in English, number $it.")
+                    queue.onNewBody(articles.getById(next)!!)
+                }
+                assertEquals(2L, tasks.observeTaskOverview(0).first().activeCount)
+                assertEquals("running", tasks.getById(wake.id)?.status)
+            } finally {
+                release.complete(Unit)
+            }
+            assertEquals(AsyncTaskRunOutcome.RetryScheduled, execution.await())
+        }
+    }
+
+    @Test fun legacyWakeBacklogCollapsesWithoutChangingLiveOrIndependentTasks() = withFixture {
+        val live = tasks.enqueue("article_ai", "{}")
+        assertTrue(tasks.claimForRun(live, "live", Long.MAX_VALUE))
+        val redundant = List(502) { tasks.enqueue("article_ai", "{}") }
+        val independent = tasks.enqueue("remote_article_sync", """{"sourceId":12}""", "manual-sync-12")
+        val otherPayload = tasks.enqueue("article_ai", """{"intent":7}""", "independent-intent")
+        val article = save("legacy", "This legacy article is a distinct text in English.")
+        assertEquals(505L, tasks.observeTaskOverview(0).first().activeCount)
+
+        queue.onNewBody(articles.getById(article)!!)
+        queue.resume()
+        assertEquals(4L, tasks.observeTaskOverview(0).first().activeCount)
+        assertTrue(tasks.hasRunningLease(live, "live"))
+        assertTrue(queue.historyStatus().blocked.isEmpty())
+        assertEquals("queued", tasks.getById(independent)?.status)
+        assertEquals("queued", tasks.getById(otherPayload)?.status)
+        assertEquals(501, redundant.count { tasks.getById(it)?.status == "cancelled" })
+
+        tasks.markRunningForRetryAfterProcessRestart(1)
+        queue.resume()
+        queue.resume()
+        assertEquals(3L, tasks.observeTaskOverview(0).first().activeCount)
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(live))
+        assertNotNull(view(article).translation)
+        assertEquals(2L, tasks.observeTaskOverview(0).first().activeCount)
+    }
+
     @Test fun confirmedSummaryReplacesQueuedTranslationEvenAfterManualPromotion() = withFixture {
         val id = save("force", "A trusted article in English.", "这是已经核验的来源摘要。")
         queue.onNewBody(articles.getById(id)!!)
@@ -500,7 +730,8 @@ class ArticleAiQueueTest {
                     ArticleAiUsage(20, 10, null), input.title?.let(::chineseTitleFor))
             }
         }
-        val queue = ArticleAiQueue(repo, articles, AsyncTaskRepository(db), remote, {}, { clock })
+        val tasks = AsyncTaskRepository(db)
+        val queue = ArticleAiQueue(repo, articles, tasks, remote, {}, { clock })
 
         fun save(
             key: String,

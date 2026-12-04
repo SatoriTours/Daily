@@ -3,9 +3,11 @@ package com.dailysatori.ui.feature.settings.taskcenter
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dailysatori.core.task.AsyncTaskLogStore
+import com.dailysatori.data.repository.AsyncTaskCancellationSnapshot
 import com.dailysatori.data.repository.AsyncTaskCenterPage
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
+import com.dailysatori.data.repository.REDUNDANT_ARTICLE_AI_WAKEUP
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskFilter
 import com.dailysatori.service.asynctask.AsyncTaskListItem
@@ -44,7 +46,7 @@ internal sealed interface TaskCenterBulkCancelState {
     data object Empty : TaskCenterBulkCancelState
     data object Failed : TaskCenterBulkCancelState
     data class Confirm(
-        val ids: Set<Long>,
+        val snapshot: AsyncTaskCancellationSnapshot,
         val queued: Int,
         val running: Int,
         val retrying: Int,
@@ -113,6 +115,7 @@ private val taskCenterRetryableTypes = setOf(
 
 internal fun taskCenterCanRetry(task: Async_task, failureSuperseded: Boolean): Boolean =
     !failureSuperseded &&
+        task.last_error_code != REDUNDANT_ARTICLE_AI_WAKEUP &&
         task.status in setOf(AsyncTaskStatus.failed.name, AsyncTaskStatus.cancelled.name) &&
         task.type in taskCenterRetryableTypes
 
@@ -340,11 +343,12 @@ class TaskCenterViewModel(
         if (!bulkCancelState.compareAndSet(TaskCenterBulkCancelState.Idle, TaskCenterBulkCancelState.Loading)) return
         runBulkCancelAction {
             val snapshot = repository.activeCancellationSnapshot()
-            if (snapshot.isEmpty()) TaskCenterBulkCancelState.Empty else TaskCenterBulkCancelState.Confirm(
-                ids = snapshot.mapTo(hashSetOf()) { it.id },
-                queued = snapshot.count { it.status == AsyncTaskStatus.queued.name },
-                running = snapshot.count { it.status == AsyncTaskStatus.running.name },
-                retrying = snapshot.count { it.status == AsyncTaskStatus.retrying.name },
+            val tasks = snapshot.tasks
+            if (tasks.isEmpty()) TaskCenterBulkCancelState.Empty else TaskCenterBulkCancelState.Confirm(
+                snapshot = snapshot,
+                queued = tasks.count { it.status == AsyncTaskStatus.queued.name },
+                running = tasks.count { it.status == AsyncTaskStatus.running.name },
+                retrying = tasks.count { it.status == AsyncTaskStatus.retrying.name },
             )
         }
     }
@@ -362,7 +366,7 @@ class TaskCenterViewModel(
         val snapshot = bulkCancelState.value as? TaskCenterBulkCancelState.Confirm ?: return
         if (!bulkCancelState.compareAndSet(snapshot, TaskCenterBulkCancelState.Cancelling)) return
         runBulkCancelAction {
-            scheduler.cancelSnapshot(snapshot.ids)
+            scheduler.cancelSnapshot(snapshot.snapshot)
             TaskCenterBulkCancelState.Idle
         }
     }

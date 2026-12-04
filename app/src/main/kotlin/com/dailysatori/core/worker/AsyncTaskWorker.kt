@@ -21,8 +21,10 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.dailysatori.DailySatoriApplication
 import com.dailysatori.core.task.AsyncTaskLogStore
+import com.dailysatori.data.repository.AsyncTaskCancellationSnapshot
 import com.dailysatori.data.repository.AsyncTaskCancellationTarget
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.data.repository.REDUNDANT_ARTICLE_AI_WAKEUP
 import com.dailysatori.data.repository.ReminderAiBatchRepository
 import com.dailysatori.core.task.ReminderAiParseTaskHandler
 import com.dailysatori.core.task.reminderAiParseTaskPayloadJson
@@ -73,7 +75,10 @@ class AsyncTaskScheduler(private val context: Context) {
         val ownerIdentity = ownerTaskId.toString() + "-" + (owner.finished_at ?: 0L)
         val favoriteOwner = owner.type == AsyncTaskType.external_favorite_sync.name
         val targets = repo.successorIdsOf(ownerTaskId).toMutableSet()
-        if (!favoriteOwner) repo.serialHead(owner, now)?.id?.let(targets::add)
+        // Compaction already leaves a wake for the queue. Replayed legacy WorkSpecs never owned it.
+        if (!favoriteOwner && owner.last_error_code != REDUNDANT_ARTICLE_AI_WAKEUP) {
+            repo.serialHead(owner, now)?.id?.let(targets::add)
+        }
         // The dedicated favourite worker drains its own lane; only explicit cross-type dependencies escape it.
         val woken = targets.mapNotNull(repo::getById)
             .filter { (!favoriteOwner || it.type != owner.type) && repo.canScheduleNow(it, now) }
@@ -134,10 +139,10 @@ class AsyncTaskScheduler(private val context: Context) {
         notifyTerminal(taskId)
     }
 
-    fun cancelSnapshot(taskIds: Set<Long>) {
+    fun cancelSnapshot(snapshot: AsyncTaskCancellationSnapshot) {
         val repo = GlobalContext.get().get<AsyncTaskRepository>()
         val finishedAt = Clock.System.now().toEpochMilliseconds()
-        completeCancellation(repo, repo.cancelActiveSnapshot(taskIds, finishedAt), finishedAt)
+        completeCancellation(repo, repo.cancelActiveSnapshot(snapshot, finishedAt), finishedAt)
     }
 
     private fun stopExecution(taskId: Long) {
@@ -180,6 +185,7 @@ class AsyncTaskScheduler(private val context: Context) {
         )
         val now = Clock.System.now().toEpochMilliseconds()
         repo.markRunningForRetryAfterProcessRestart(now)
+        repo.reconcileArticleAiWakeups()
         // Repair leases before any UI or worker can start new tasks. Enqueue on IO afterwards.
     }
 
