@@ -6,6 +6,11 @@ plugins {
     kotlin("android")
 }
 
+tasks.withType<Test>().configureEach {
+    // Bound the Robolectric state retained by a single JVM during the full App suite.
+    forkEvery = 35
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
