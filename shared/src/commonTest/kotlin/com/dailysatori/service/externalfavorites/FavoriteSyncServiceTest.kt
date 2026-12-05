@@ -1,6 +1,9 @@
 package com.dailysatori.service.externalfavorites
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
@@ -20,6 +23,66 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class FavoriteSyncServiceTest {
+    @Test
+    fun legacyXWithoutRssStopsBeforeConnectorForManualAutomaticAndRetry() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources)
+            items.upsertDraft(sourceId, xDraft("111"))
+            val before = sources.getById(sourceId)!!
+            val connector = MigrationBlockingConnector()
+
+            val service = FavoriteSyncService(
+                sources, items, FavoriteConnectorRegistry(listOf(connector)),
+            )
+            for ((mode, automatic) in listOf(
+                FavoriteSyncMode.sync to false,
+                FavoriteSyncMode.sync to true,
+                FavoriteSyncMode.retry_failed to false,
+            )) {
+                assertFailsWith<FavoriteRssRequiredException> {
+                    service.syncSource(sourceId, mode, automatic = automatic)
+                }
+            }
+
+            assertEquals(0, connector.fetchCalls)
+            assertEquals(0, connector.refreshCalls)
+            val after = sources.getById(sourceId)!!
+            assertEquals(before.auth_json, after.auth_json)
+            assertEquals(before.config_json, after.config_json)
+            assertEquals("rss_required", after.status)
+            assertEquals("rss_required", after.last_error_code)
+            assertEquals(1, items.countBySource(sourceId).toInt())
+        }
+    }
+
+    @Test
+    fun legacyXWithoutRssMakesZeroOfficialHttpRequestsWithTheRealConnector() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources)
+            items.upsertDraft(sourceId, xDraft("111"))
+            val before = sources.getById(sourceId)!!
+            val requests = mutableListOf<String>()
+            HttpClient(MockEngine { request ->
+                requests += request.url.toString()
+                respond("{}")
+            }).use { http ->
+                val connector = XBookmarksConnector(client = http, sourceRepository = sources)
+                val service = FavoriteSyncService(
+                    sources, items, FavoriteConnectorRegistry(listOf(connector)),
+                )
+                assertFailsWith<FavoriteRssRequiredException> {
+                    service.syncSource(sourceId, FavoriteSyncMode.sync, automatic = true)
+                }
+            }
+            assertTrue(requests.isEmpty())
+            val after = sources.getById(sourceId)!!
+            assertEquals(before.auth_json, after.auth_json)
+            assertEquals(before.config_json, after.config_json)
+            assertEquals("rss_required", after.status)
+            assertEquals(1, items.countBySource(sourceId).toInt())
+        }
+    }
+
     @Test
     fun deferredRetryRequeuesFailedItemsWithoutRepeatingCompletedAiOrFetching() = runBlocking {
         withRepositories { _, sources, items, articles ->
@@ -2435,6 +2498,32 @@ class FavoriteSyncServiceTest {
         ): FavoriteFetchPage {
             probeCalls += 1
             return probe
+        }
+    }
+
+    private class MigrationBlockingConnector : FavoriteConnector {
+        override val provider: String = ExternalFavoriteProvider.X.id
+        override val capabilities: FavoriteConnectorCapabilities = xCapabilities()
+        override val requiresRssMigration: Boolean = true
+        var fetchCalls = 0
+        var refreshCalls = 0
+
+        override suspend fun refreshAuth(source: External_favorite_source): External_favorite_source {
+            refreshCalls += 1
+            return source
+        }
+
+        override suspend fun fetchPage(
+            source: External_favorite_source,
+            cursor: String?,
+            pageSize: Int,
+            httpLogger: FavoriteSyncHttpLogger,
+            taskId: Long?,
+            shouldFetchDetail: FavoriteFetchDetailPolicy,
+            sinceExternalId: String?,
+        ): FavoriteFetchPage {
+            fetchCalls += 1
+            return FavoriteFetchPage(emptyList(), null)
         }
     }
 

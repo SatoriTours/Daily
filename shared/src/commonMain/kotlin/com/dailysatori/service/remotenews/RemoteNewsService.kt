@@ -7,6 +7,7 @@ import io.ktor.client.plugins.ServerResponseException
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.plugins.timeout
@@ -58,9 +59,14 @@ class RemoteNewsService(private val client: HttpClient) {
         limit: Int = REMOTE_FEED_DISPLAY_LIMIT,
         timeoutMillis: Long = DEFAULT_FETCH_TIMEOUT_MS,
         maxBytes: Int = DEFAULT_MAX_DOCUMENT_BYTES,
-    ): RemoteNewsResult<RemoteArticlesResponse> = requestFeed {
+        /**
+         * Private subscriptions may carry a credential in the path or query. Their body must never be
+         * copied into task HTTP capture; ordinary remote-news reads keep the existing behavior.
+         */
+        captureBody: Boolean = true,
+    ): RemoteNewsResult<RemoteArticlesResponse> = requestFeed(captureBody = captureBody) {
         val feedUrl = entryUrl(config)
-        val document = fetchFeedDocument(config, feedUrl, feedUrl, timeoutMillis, maxBytes)
+        val document = fetchFeedDocument(config, feedUrl, feedUrl, timeoutMillis, maxBytes, captureBody)
         val articles = parseRemoteFeedArticles(document.body, document.finalUrl, limit)
         RemoteArticlesResponse(
             articles = articles,
@@ -71,6 +77,34 @@ class RemoteNewsService(private val client: HttpClient) {
                 totalPages = 1,
                 next = null,
             ),
+        )
+    }
+
+    /**
+     * Read-only preview read that also reports entries the article mapper dropped (for example an item
+     * without an http link), so a switch can refuse a feed that is not made only of X posts.
+     */
+    suspend fun fetchSourceFeedPreview(
+        config: RemoteNewsConfigValues,
+        limit: Int = REMOTE_FEED_DISPLAY_LIMIT,
+        timeoutMillis: Long = DEFAULT_FETCH_TIMEOUT_MS,
+        maxBytes: Int = DEFAULT_MAX_DOCUMENT_BYTES,
+    ): RemoteNewsResult<RemoteFeedPreview> = requestFeed(captureBody = false) {
+        val feedUrl = entryUrl(config)
+        val document = fetchFeedDocument(
+            config = config,
+            url = feedUrl,
+            entryUrl = feedUrl,
+            timeoutMillis = timeoutMillis,
+            maxBytes = maxBytes,
+            captureBody = false,
+            privateRead = true,
+        )
+        val entries = parseRemoteFeedEntries(document.body, document.finalUrl)
+        val bounded = entries.take(limit.coerceAtLeast(0))
+        RemoteFeedPreview(
+            entries = bounded.map { RemoteFeedPreviewEntry(link = it.link, article = it.toRemoteArticle()) },
+            entryCount = entries.size,
         )
     }
 
@@ -92,7 +126,7 @@ class RemoteNewsService(private val client: HttpClient) {
         if (remoteFeedDowngradesTransport(target, entry)) {
             throw RemoteFeedFormatException("分页或归档链接会降级到非加密地址，已停止")
         }
-        val document = fetchFeedDocument(config, target, entry, timeoutMillis, maxBytes)
+        val document = fetchFeedDocument(config, target, entry, timeoutMillis, maxBytes, captureBody = true)
         parseRemoteFeedPage(document.body, document.finalUrl, document.finalUrl, document.bytes)
     }
 
@@ -107,7 +141,7 @@ class RemoteNewsService(private val client: HttpClient) {
         maxBytes: Int = PROBE_MAX_BYTES,
     ): RemoteNewsResult<RemoteFeedProbe> = requestFeed {
         val entry = entryUrl(config)
-        val entryDocument = fetchFeedDocument(config, entry, entry, timeoutMillis, maxBytes)
+        val entryDocument = fetchFeedDocument(config, entry, entry, timeoutMillis, maxBytes, captureBody = true)
         val entryPage = parseRemoteFeedPage(entryDocument.body, entryDocument.finalUrl, entryDocument.finalUrl, entryDocument.bytes)
         val mode = remoteFeedPagingMode(entryPage)
         var articles = entryPage.articles.size
@@ -199,8 +233,13 @@ class RemoteNewsService(private val client: HttpClient) {
         entryUrl: String,
         timeoutMillis: Long,
         maxBytes: Int,
+        captureBody: Boolean,
+        privateRead: Boolean = false,
     ): FeedDocument {
         if (timeoutMillis <= 0) throw RemoteFeedTimeoutException("本轮剩余时间不足，未继续读取订阅")
+        if (privateRead) {
+            return fetchPrivateFeedDocument(config, url, entryUrl, timeoutMillis, maxBytes)
+        }
         val response = client.get(url) {
             expectSuccess = false
             if (config.token.isNotBlank() && remoteFeedSameOrigin(url, entryUrl)) bearerAuth(config.token)
@@ -224,8 +263,42 @@ class RemoteNewsService(private val client: HttpClient) {
             throw RemoteFeedStatusException(response.status.value, text, message)
         }
         val body = readBounded(response, maxBytes)
-        TaskHttpCapture.body(currentCaptureTaskId(), currentCaptureHandle(), TaskHttpDirection.RESPONSE, body.text)
+        if (captureBody) {
+            TaskHttpCapture.body(currentCaptureTaskId(), currentCaptureHandle(), TaskHttpDirection.RESPONSE, body.text)
+        }
         return FeedDocument(body.text, finalUrl, body.bytes)
+    }
+
+    /**
+     * Private subscriptions use the streaming statement form: the status and transport are checked
+     * before any body byte is requested, non-2xx/3xx close without reading, and a successful body is
+     * bounded while it is consumed. The shared ordinary-news path keeps its existing behavior.
+     */
+    private suspend fun fetchPrivateFeedDocument(
+        config: RemoteNewsConfigValues,
+        url: String,
+        entryUrl: String,
+        timeoutMillis: Long,
+        maxBytes: Int,
+    ): FeedDocument = client.prepareGet(url) {
+        expectSuccess = false
+        if (config.token.isNotBlank() && remoteFeedSameOrigin(url, entryUrl)) bearerAuth(config.token)
+        header(HttpHeaders.Accept, FEED_ACCEPT)
+        timeout { requestTimeoutMillis = timeoutMillis }
+    }.execute { response ->
+        val finalUrl = response.call.request.url.toString()
+        if (response.status.value in 300..399) {
+            throw RemoteFeedRedirectException("私有订阅返回了重定向，已拒绝")
+        }
+        if (remoteFeedDowngradesTransport(finalUrl, entryUrl)) {
+            throw RemoteFeedFormatException("订阅地址被重定向到非加密地址，已停止")
+        }
+        if (response.status.value !in 200..299) {
+            // Do not touch response.bodyAsChannel()/bodyAsText(): the error payload stays unread.
+            throw RemoteFeedStatusException(response.status.value, feedFailureMessage(response.status.value), "")
+        }
+        val body = readBounded(response, maxBytes)
+        FeedDocument(body.text, finalUrl, body.bytes)
     }
 
     private class BoundedBody(val text: String, val bytes: Int)
@@ -255,25 +328,48 @@ class RemoteNewsService(private val client: HttpClient) {
     private suspend fun bodyOrEmpty(response: HttpResponse): String =
         runCatching { response.bodyAsText() }.getOrDefault("")
 
-    private suspend fun <T> requestFeed(block: suspend () -> T): RemoteNewsResult<T> = try {
+    private suspend fun <T> requestFeed(
+        captureBody: Boolean = true,
+        block: suspend () -> T,
+    ): RemoteNewsResult<T> = try {
         RemoteNewsResult.Success(block())
     } catch (e: RemoteFeedStatusException) {
-        TaskHttpCapture.body(currentCaptureTaskId(), currentCaptureHandle(), TaskHttpDirection.RESPONSE, e.body)
-        RemoteNewsResult.Failure(e.message ?: "无法获取 RSS 订阅", transient = e.status == 408 || e.status == 429 || e.status >= 500)
+        if (captureBody) {
+            TaskHttpCapture.body(currentCaptureTaskId(), currentCaptureHandle(), TaskHttpDirection.RESPONSE, e.body)
+        }
+        RemoteNewsResult.Failure(
+            e.message ?: "无法获取 RSS 订阅",
+            transient = e.status == 408 || e.status == 429 || e.status >= 500,
+            code = when (e.status) {
+                401, 403 -> "auth_failed"
+                404, 410 -> "not_found"
+                408 -> "timeout"
+                429 -> "rate_limited"
+                in 500..599 -> "server_error"
+                else -> "http_error"
+            },
+        )
     } catch (e: RemoteFeedTooLargeException) {
-        RemoteNewsResult.Failure(e.message ?: "订阅文档过大", transient = false)
+        RemoteNewsResult.Failure(e.message ?: "订阅文档过大", transient = false, code = "too_large")
     } catch (e: RemoteFeedTimeoutException) {
-        RemoteNewsResult.Failure(e.message ?: "读取订阅超时", transient = true)
+        RemoteNewsResult.Failure(e.message ?: "读取订阅超时", transient = true, code = "timeout")
+    } catch (e: RemoteFeedRedirectException) {
+        RemoteNewsResult.Failure(
+            e.message ?: "私有订阅返回了重定向，已拒绝",
+            transient = false,
+            code = "redirect",
+        )
     } catch (e: RemoteFeedFormatException) {
         // The address answered, but not with a feed: waiting cannot fix that, so it is not retryable.
         RemoteNewsResult.Failure(
             e.message ?: "返回内容不是有效的 RSS/Atom 订阅，请检查远程新闻地址",
             transient = false,
+            code = "not_feed",
         )
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        RemoteNewsResult.Failure("无法连接 RSS 订阅地址", transient = true)
+        RemoteNewsResult.Failure("无法连接 RSS 订阅地址", transient = true, code = "network")
     }
 
     /**
@@ -340,6 +436,8 @@ class RemoteNewsService(private val client: HttpClient) {
 }
 
 private class RemoteFeedStatusException(val status: Int, message: String, val body: String) : Exception(message)
+
+private class RemoteFeedRedirectException(message: String) : Exception(message)
 
 private class RemoteFeedTimeoutException(message: String) : Exception(message)
 

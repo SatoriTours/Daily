@@ -94,6 +94,8 @@ fun UnifiedNewsScreen(
     onOpportunities: () -> Unit = {},
     onOpportunity: (String) -> Unit = {},
     onTopic: (String) -> Unit = {},
+    onOpenHotNewsSettings: () -> Unit = {},
+    onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     onHotNewsDetailVisibleChange: (Boolean) -> Unit = {},
 ) {
     val viewModel: UnifiedNewsViewModel = koinViewModel()
@@ -102,11 +104,7 @@ fun UnifiedNewsScreen(
     val isHotNewsDetailOpen = state.selectedHotNews != null
     DisposableEffect(isHotNewsDetailOpen) {
         onHotNewsDetailVisibleChange(isHotNewsDetailOpen)
-        onDispose {
-            if (isHotNewsDetailOpen) {
-                onHotNewsDetailVisibleChange(false)
-            }
-        }
+        onDispose { if (isHotNewsDetailOpen) onHotNewsDetailVisibleChange(false) }
     }
 
     LaunchedEffect(state.navigationTarget) {
@@ -128,6 +126,8 @@ fun UnifiedNewsScreen(
         onOpportunities = onOpportunities,
         onOpportunity = onOpportunity,
         onTopic = onTopic,
+        onOpenHotNewsSettings = onOpenHotNewsSettings,
+        onOpenXFavoritesRss = onOpenXFavoritesRss,
     )
 }
 
@@ -224,6 +224,8 @@ private fun UnifiedNewsMainPageRoute(
     onOpportunities: () -> Unit,
     onOpportunity: (String) -> Unit,
     onTopic: (String) -> Unit = {},
+    onOpenHotNewsSettings: () -> Unit = {},
+    onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
 ) {
     BackHandler(enabled = state.page != UnifiedNewsPage.SUMMARY) {
         viewModel.switchPage(UnifiedNewsPage.SUMMARY)
@@ -233,7 +235,10 @@ private fun UnifiedNewsMainPageRoute(
     }
 
     when (state.page) {
-        UnifiedNewsPage.SUMMARY -> UnifiedNewsSummaryPage(state, viewModel, onArticleClick, onMyClick, avatarBadgeCount, onBriefing, onOpportunities, onOpportunity, onTopic)
+        UnifiedNewsPage.SUMMARY -> UnifiedNewsSummaryPage(
+            state, viewModel, onArticleClick, onMyClick, avatarBadgeCount, onBriefing,
+            onOpportunities, onOpportunity, onTopic, onOpenHotNewsSettings,
+        )
         UnifiedNewsPage.LOCAL_ARTICLES -> ArticleListScreen(
             onArticleClick = onArticleClick,
             onBack = { viewModel.switchPage(UnifiedNewsPage.SUMMARY) },
@@ -246,7 +251,11 @@ private fun UnifiedNewsMainPageRoute(
             lockFavoritesFilter = true,
             reserveHomeBottomBar = true,
         )
-        UnifiedNewsPage.SETTINGS -> SettingsScreen(settingsViewModel, onBack = { viewModel.switchPage(UnifiedNewsPage.SUMMARY) })
+        UnifiedNewsPage.SETTINGS -> SettingsScreen(
+            settingsViewModel,
+            onBack = { viewModel.switchPage(UnifiedNewsPage.SUMMARY) },
+            onOpenXFavoritesRss = onOpenXFavoritesRss,
+        )
     }
 }
 
@@ -261,6 +270,7 @@ private fun UnifiedNewsSummaryPage(
     onOpportunities: () -> Unit,
     onOpportunity: (String) -> Unit,
     onTopic: (String) -> Unit = {},
+    onOpenHotNewsSettings: () -> Unit = {},
 ) {
     val snackbar = remember { SnackbarHostState() }
     val runningMessage by rememberUpdatedState(stringResource(R.string.news_focus_background_running))
@@ -335,7 +345,12 @@ private fun UnifiedNewsSummaryPage(
                             onArticleClick = onArticleClick,
                             onRefreshConsumed = viewModel::clearOpportunityRefreshRequest,
                         )
-                        UnifiedNewsSourceSelection.Hotlists -> HotNewsContent(pageState, viewModel, isActive = pageKey == selectedKey)
+                        UnifiedNewsSourceSelection.Hotlists -> HotNewsContent(
+                            state = pageState,
+                            viewModel = viewModel,
+                            isActive = pageKey == selectedKey,
+                            onOpenSourceSettings = onOpenHotNewsSettings,
+                        )
                         is UnifiedNewsSourceSelection.RemoteSource -> UnifiedNewsSourceArticleContent(pageState, selection, viewModel, isActive = pageKey == selectedKey)
                         is UnifiedNewsSourceSelection.ExternalFavoriteSource -> ArticleListScreen(
                             onArticleClick = onArticleClick,

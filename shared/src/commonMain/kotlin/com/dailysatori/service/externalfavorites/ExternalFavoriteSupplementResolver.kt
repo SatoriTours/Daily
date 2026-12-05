@@ -1,6 +1,5 @@
 package com.dailysatori.service.externalfavorites
 
-import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.service.parser.WebpageParserService
 import com.dailysatori.shared.db.External_favorite_item
 import kotlinx.serialization.json.Json
@@ -32,11 +31,11 @@ class DefaultExternalFavoriteSupplementResolver(
     private val fetchXStatusSupplement: suspend (String, Long, FavoriteSyncHttpLogger, Long?) -> ExternalFavoriteSupplement?,
     private val fetchXArticleSupplement: suspend (String, String, Long, FavoriteSyncHttpLogger, Long?) -> ExternalFavoriteSupplement?,
 ) : ExternalFavoriteSupplementResolver {
-    constructor(
-        sourceRepo: ExternalFavoriteSourceRepository,
-        xBookmarksConnector: XBookmarksConnector,
-        webpageParserService: WebpageParserService,
-    ) : this(
+    /**
+     * Production organizer construction: public WebView for ordinary web pages, and no official X
+     * fallback at all. Legacy queued items may still carry pre-upgrade X OAuth; it is not used here.
+     */
+    constructor(webpageParserService: WebpageParserService) : this(
         fetchWebSupplement = { url, httpLogger, taskId ->
             val requestId = DiagnosticLog.newId()
             httpLogger.logRequest(
@@ -48,7 +47,7 @@ class DefaultExternalFavoriteSupplementResolver(
                 requestId = requestId,
                 attempt = 1,
             )
-            webpageParserService.extractContent(url).let { extracted ->
+            webpageParserService.extractPublicArticle(url).let { extracted ->
                 val supplement = ExternalFavoriteSupplement(
                     url = url,
                     title = extracted.title,
@@ -67,19 +66,8 @@ class DefaultExternalFavoriteSupplementResolver(
                 supplement
             }
         },
-        fetchXStatusSupplement = { url, sourceId, httpLogger, taskId ->
-            val postId = xPostIdFromStatusLikeUrl(url)
-            postId?.let {
-                xBookmarksConnector.fetchPostById(null, it, httpLogger, taskId) {
-                    refreshedXSupplementSource(sourceRepo, xBookmarksConnector, sourceId)
-                }?.toSupplement(url, "x_status")
-            }
-        },
-        fetchXArticleSupplement = { url, postId, sourceId, httpLogger, taskId ->
-            xBookmarksConnector.fetchPostById(null, postId, httpLogger, taskId, expectedArticle = true) {
-                refreshedXSupplementSource(sourceRepo, xBookmarksConnector, sourceId)
-            }?.toSupplement(url, "x_article")
-        },
+        fetchXStatusSupplement = { _, _, _, _ -> null },
+        fetchXArticleSupplement = { _, _, _, _, _ -> null },
     )
 
     override suspend fun resolve(
@@ -95,18 +83,6 @@ class DefaultExternalFavoriteSupplementResolver(
             isXStatusLikeUrl(url) -> fetchXStatusSupplement(url, item.source_id, httpLogger, taskId)
             else -> fetchWebSupplement(url, httpLogger, taskId)
         }?.takeIf { it.text.isNotBlank() }
-    }
-}
-
-private suspend fun refreshedXSupplementSource(
-    sourceRepo: ExternalFavoriteSourceRepository,
-    connector: XBookmarksConnector,
-    sourceId: Long,
-): com.dailysatori.shared.db.External_favorite_source? {
-    val source = sourceRepo.getById(sourceId)?.takeIf { it.provider == ExternalFavoriteProvider.X.id && it.enabled == 1L }
-        ?: throw IllegalStateException("该收藏所属 X 来源已删除或停用，无法使用官方授权")
-    return connector.refreshAuth(source).also { refreshed ->
-        if (refreshed.auth_json != source.auth_json) sourceRepo.updateAuthJson(source.id, refreshed.auth_json)
     }
 }
 

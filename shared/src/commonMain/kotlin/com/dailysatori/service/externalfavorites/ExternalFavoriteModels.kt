@@ -2,7 +2,7 @@ package com.dailysatori.service.externalfavorites
 
 enum class ExternalFavoriteProvider(val id: String) { X("x"), GITHUB("github") }
 enum class FavoriteSyncMode { sync, recent, history, full_rescan, retry_failed }
-enum class ExternalSourceStatus { idle, syncing, auth_required, auth_check_required, rate_limited, paused, failed }
+enum class ExternalSourceStatus { idle, syncing, auth_required, auth_check_required, rate_limited, paused, failed, rss_required }
 enum class ExternalSourceHealth { healthy, needs_auth, limited, paused, failing, never_synced }
 enum class ExternalItemSyncStatus { seen, skipped, stale, deleted_remote_unknown, failed }
 enum class ExternalItemImportStatus { not_imported, imported, duplicate_linked, failed }
@@ -61,6 +61,9 @@ open class FavoriteProviderException(
 open class FavoriteAuthException(statusCode: Int, message: String) :
     FavoriteProviderException(statusCode, message)
 
+/** A legacy X source has no private RSS yet; this is a configuration stop, never an official fallback. */
+class FavoriteRssRequiredException(message: String) : FavoriteProviderException(428, message)
+
 open class FavoriteRateLimitException(
     statusCode: Int,
     val rateLimitResetAt: Long?,
@@ -71,7 +74,7 @@ fun sourceHealth(status: String, lastSuccessAt: Long?, lastErrorCode: String): E
     "auth_required", "auth_check_required" -> ExternalSourceHealth.needs_auth
     "rate_limited" -> ExternalSourceHealth.limited
     "paused" -> ExternalSourceHealth.paused
-    "failed" -> ExternalSourceHealth.failing
+    "failed", "rss_required" -> ExternalSourceHealth.failing
     else -> if (lastSuccessAt == null && lastErrorCode.isBlank()) {
         ExternalSourceHealth.never_synced
     } else {

@@ -68,7 +68,7 @@ class XArticleCacheTest {
             val older = env.item("2000", status = ExternalItemAiStatus.completed)
             env.sources.updateConfigJson(env.sourceId, """{"custom":"keep"}""")
             var fetches = 0
-            val service = FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(XBookmarksConnector())),
+            val service = FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(LegacyXConnector(XBookmarksConnector()))),
                 ExternalFavoriteImporter(env.items, env.articles), env.organizer({ fetches++; fullBody() }) { analysis() })
             service.syncSource(env.sourceId, FavoriteSyncMode.retry_failed)
             assertEquals(0, fetches)
@@ -113,7 +113,7 @@ class XArticleCacheTest {
             val repaired = env.item("123", status = ExternalItemAiStatus.completed, original = "Card preview")
             val preserved = env.item("124", status = ExternalItemAiStatus.completed, original = "Manual full original")
             var fetches = 0
-            val connector = XBookmarksConnector()
+            val connector = LegacyXConnector(XBookmarksConnector())
             val service = FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(connector)),
                 ExternalFavoriteImporter(env.items, env.articles), env.organizer({ fetches++; fullBody() }) { analysis() })
             service.syncSource(env.sourceId, FavoriteSyncMode.retry_failed)
@@ -174,7 +174,7 @@ class XArticleCacheTest {
             }
             organizer.organizePending()
             env.expireCache("123")
-            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(XBookmarksConnector())),
+            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(LegacyXConnector(XBookmarksConnector()))),
                 ExternalFavoriteImporter(env.items, env.articles), organizer).syncSource(env.sourceId, FavoriteSyncMode.retry_failed)
             assertEquals(2, fetches)
             assertEquals(2, aiCalls)
@@ -191,7 +191,7 @@ class XArticleCacheTest {
             val organizer = env.organizer({ fetches++; fullBody() }) { aiCalls++; analysis() }
             organizer.organizePending()
             env.expireCache("123")
-            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(XBookmarksConnector())),
+            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(LegacyXConnector(XBookmarksConnector()))),
                 ExternalFavoriteImporter(env.items, env.articles), organizer).syncSource(env.sourceId, FavoriteSyncMode.retry_failed)
             assertEquals(2, fetches)
             assertEquals(1, aiCalls)
@@ -208,7 +208,7 @@ class XArticleCacheTest {
             val organizer = env.organizer({ fetches++; fullBody().copy(text = if (fetches == 1) BODY else "Updated remote body.") }) { analysis() }
             organizer.organizePending()
             env.expireCache("123")
-            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(XBookmarksConnector())),
+            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(LegacyXConnector(XBookmarksConnector()))),
                 ExternalFavoriteImporter(env.items, env.articles), organizer).syncSource(env.sourceId, FavoriteSyncMode.retry_failed)
             assertEquals(2, fetches)
             assertEquals("My manually maintained original", env.articles.getById(id)?.original_markdown_content)
@@ -234,7 +234,7 @@ class XArticleCacheTest {
             organizer.organizePending()
             assertEquals(0, fetches)
             env.expireCache("123")
-            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(XBookmarksConnector())),
+            FavoriteSyncService(env.sources, env.items, FavoriteConnectorRegistry(listOf(LegacyXConnector(XBookmarksConnector()))),
                 ExternalFavoriteImporter(env.items, env.articles), organizer).syncSource(env.sourceId, FavoriteSyncMode.retry_failed)
             assertEquals(1, fetches)
             assertEquals(2, aiCalls)
@@ -282,4 +282,9 @@ class XArticleCacheTest {
         fun draft(id: String) = ExternalFavoriteItemDraft("x", id, "https://x.com/writer/status/$id", "Article", "https://t.co/a", "Writer", null, null,
             """{"is_article":true,"article_content_complete":false,"primary_url":"https://x.com/i/article/456","canonical_tweet_url":"https://x.com/writer/status/$id","text":"https://t.co/a","url_title":"Article","url_description":"Card preview"}""", contentHash = "source-$id", aiInputHash = "ai-$id")
     }
+}
+
+/** Pre-retirement records still exercise local cache repair without claiming official sync is allowed. */
+private class LegacyXConnector(private val delegate: FavoriteConnector) : FavoriteConnector by delegate {
+    override val requiresRssMigration: Boolean = false
 }

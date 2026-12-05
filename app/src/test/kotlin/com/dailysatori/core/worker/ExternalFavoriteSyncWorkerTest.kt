@@ -4,7 +4,9 @@ import androidx.work.NetworkType
 import androidx.work.ListenableWorker
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
 import com.dailysatori.service.externalfavorites.XFavoriteAuthException
+import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.externalfavorites.XFavoriteRateLimitException
+import com.dailysatori.shared.db.External_favorite_source
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -36,6 +38,26 @@ class ExternalFavoriteSyncWorkerTest {
         assertEquals("external-favorite-sync-7-recent", externalFavoriteSyncWorkName(7, "recent"))
         assertEquals("external-favorite-sync-7-history", externalFavoriteSyncWorkName(7, "history"))
     }
+
+    @Test
+    fun legacyXWithoutRssIsBlockedFromPeriodicAndLegacyIngress() {
+        assertTrue(externalFavoriteSourceRequiresRss(xSource(configJson = "{}")))
+        assertFalse(externalFavoriteSourceRequiresRss(xSource(configJson = """{"transport":"rss"}""")))
+        assertFalse(externalFavoriteSourceRequiresRss(source(provider = "github", configJson = "")))
+    }
+
+    private fun xSource(configJson: String) = source(provider = "x", configJson = configJson)
+
+    private fun source(provider: String, configJson: String): External_favorite_source =
+        External_favorite_source(
+            id = 1, provider = provider, display_name = "source", account_id = "account",
+            account_name = "name", enabled = 1, sync_interval_minutes = 720,
+            last_sync_started_at = null, last_sync_completed_at = null, last_success_at = null,
+            last_sync_window_started_at = null, last_items_seen_count = 0, last_pages_seen_count = 0,
+            last_error = "", last_error_code = "", last_error_message = "", status = "idle",
+            last_sync_mode = "", rate_limit_reset_at = null, auth_json = "{}", config_json = configJson,
+            capabilities_json = "{}", created_at = 0, updated_at = 0,
+        )
 
     @Test
     fun automaticAndManualTasksUseSeparateDeduplicationFamilies() {

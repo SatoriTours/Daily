@@ -225,6 +225,9 @@ class HotNewsTranslationRecoveryTest {
             val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
             store.save(HotNewsBoard(HotNewsPlatform.GITHUB, cachedItems, fetchedAt,
                 error = initialError))
+            // These fixtures exercise cached translation recovery, so give the source an explicit RSS
+            // URL; missing configuration has its own zero-request test.
+            store.configure(HotNewsPlatform.GITHUB, true, "https://feed.example/github.rss")
             HttpClient(MockEngine { error("Translation retry must use the cached ranking") }).use { http ->
                 verify(HotNewsService(HotNewsClient(http), store, translate), store)
             }

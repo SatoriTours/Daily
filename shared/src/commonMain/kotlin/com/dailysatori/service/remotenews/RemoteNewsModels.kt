@@ -112,6 +112,18 @@ data class RemoteNewsConfigValues(
     val token: String,
 )
 
+/** One raw feed entry and its mapped article (null when title and body are both missing). */
+data class RemoteFeedPreviewEntry(
+    val link: String?,
+    val article: RemoteArticle?,
+)
+
+/** One preview read: every parsed entry up to the bound plus the full parsed entry count. */
+data class RemoteFeedPreview(
+    val entries: List<RemoteFeedPreviewEntry>,
+    val entryCount: Int,
+)
+
 sealed class RemoteNewsResult<out T> {
     data class Success<T>(val value: T) : RemoteNewsResult<T>()
 
@@ -119,7 +131,12 @@ sealed class RemoteNewsResult<out T> {
      * [transient] is the retry authority: an address that answers 404 or a body that is not an RSS/Atom
      * document cannot heal by waiting, so the owning task ends instead of retrying in the background.
      */
-    data class Failure(val message: String, val transient: Boolean = true) : RemoteNewsResult<Nothing>()
+    data class Failure(
+        val message: String,
+        val transient: Boolean = true,
+        /** Stable, displayable reason; never contains the subscription address or a credential. */
+        val code: String = "unknown",
+    ) : RemoteNewsResult<Nothing>()
 }
 
 private object RemoteArticleViewpointsSerializer : KSerializer<List<String>> {

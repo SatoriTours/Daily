@@ -20,6 +20,7 @@ import com.dailysatori.service.externalfavorites.GitHubStarsConnector
 import com.dailysatori.service.externalfavorites.githubAuthJson
 import com.dailysatori.service.externalfavorites.XOAuthCoordinator
 import com.dailysatori.service.externalfavorites.sourceHealth
+import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.shared.db.Async_task
 import com.dailysatori.shared.db.External_favorite_source
 import kotlinx.coroutines.Dispatchers
@@ -664,11 +665,23 @@ private fun externalFavoriteRunningPhaseLabel(phase: String): String = when (pha
     else -> "读取外部收藏"
 }
 
-fun externalFavoriteIdleDetailLines(item: ExternalFavoriteSourceUi): List<ExternalFavoriteDetailLine> = listOf(
-    ExternalFavoriteDetailLine("上次结果", externalFavoriteSavedResult(item)),
-    ExternalFavoriteDetailLine("历史状态", externalFavoriteHistoryStatusText(item.source.config_json)),
-    ExternalFavoriteDetailLine("一共同步", "${item.syncedItemCount.coerceAtLeast(0)} 条"),
-)
+fun externalFavoriteIdleDetailLines(item: ExternalFavoriteSourceUi): List<ExternalFavoriteDetailLine> = when {
+    item.source.usesXRssTransport() -> listOf(
+        ExternalFavoriteDetailLine("同步方式", "私有 RSS"),
+        ExternalFavoriteDetailLine("同步范围", "当前窗口 · 不补历史"),
+        ExternalFavoriteDetailLine("已保留", "${item.syncedItemCount.coerceAtLeast(0)} 条"),
+    )
+    item.source.provider == ExternalFavoriteProvider.X.id -> listOf(
+        ExternalFavoriteDetailLine("同步方式", "待配置 RSS"),
+        ExternalFavoriteDetailLine("上次结果", externalFavoriteSavedResult(item)),
+        ExternalFavoriteDetailLine("已保留", "${item.syncedItemCount.coerceAtLeast(0)} 条"),
+    )
+    else -> listOf(
+        ExternalFavoriteDetailLine("上次结果", externalFavoriteSavedResult(item)),
+        ExternalFavoriteDetailLine("历史状态", externalFavoriteHistoryStatusText(item.source.config_json)),
+        ExternalFavoriteDetailLine("一共同步", "${item.syncedItemCount.coerceAtLeast(0)} 条"),
+    )
+}
 
 private fun externalFavoriteSavedResult(item: ExternalFavoriteSourceUi): String {
     val config = runCatching { Json.parseToJsonElement(item.source.config_json).jsonObject }.getOrNull()

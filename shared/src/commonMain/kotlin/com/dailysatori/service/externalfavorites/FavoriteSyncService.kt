@@ -16,8 +16,6 @@ import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 class FavoriteSyncService(
     private val sourceRepo: ExternalFavoriteSourceRepository,
@@ -44,9 +42,8 @@ class FavoriteSyncService(
     },
     private val httpLogger: FavoriteSyncHttpLogger = NoopFavoriteSyncHttpLogger,
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val sourceLocks: FavoriteSourceLocks = FavoriteSourceLocks(),
 ) {
-    private val guards = mutableMapOf<Long, Mutex>()
-    private val guardsMutex = Mutex()
 
     fun hasPendingOrganization(sourceId: Long): Boolean = itemRepo.pendingAiBySource(sourceId, 1).isNotEmpty()
 
@@ -60,10 +57,10 @@ class FavoriteSyncService(
         onProgress: suspend (FavoriteSyncProgress) -> Unit = {},
     ) {
         DiagnosticLog.diagnostics.operation(DiagnosticSource.TASK, taskId) {
-            sourceGuard(sourceId).withLock {
+            sourceLocks.withLock(sourceId) {
                 val source = sourceRepo.getById(sourceId)
                 val run: suspend () -> Unit = { syncSourceGuarded(sourceId, mode, taskId, automatic, historyBatch, deferOrganization, onProgress) }
-                if (source?.provider == ExternalFavoriteProvider.X.id) {
+                if (source?.provider == ExternalFavoriteProvider.X.id && source.usesXRssTransport().not()) {
                     withXContentFetchSession(xOfficialContentRequestLimit(source.config_json), httpLogger, taskId, run)
                 } else run()
             }
@@ -84,17 +81,31 @@ class FavoriteSyncService(
             sourceRepo.markPaused(sourceId)
             return
         }
+        val xRss = source.usesXRssTransport()
         if (automatic && source.sync_interval_minutes <= 0L) return
-        if (automatic && mode != FavoriteSyncMode.history && source.provider == ExternalFavoriteProvider.X.id &&
-            automaticXSyncUtcDay(source.config_json) == currentUtcDay()
-        ) return
-
         val connector = registry.get(source.provider)
             ?: error("No external favorite connector registered for provider ${source.provider}")
-        val basePolicy = syncPolicy(mode, connector.capabilities, source.config_json)
+        if (connector.requiresRssMigration && !xRss) {
+            // Legacy official X sources must migrate to private RSS before any auth/probe/import work.
+            val message = "该 X 收藏来源待配置私有 RSS，已停止官方收藏同步"
+            sourceRepo.markSyncFailed(
+                id = sourceId,
+                code = "rss_required",
+                message = message,
+                status = ExternalSourceStatus.rss_required.name,
+            )
+            throw FavoriteRssRequiredException(message)
+        }
+        if (automatic && mode != FavoriteSyncMode.history && !xRss && source.provider == ExternalFavoriteProvider.X.id &&
+            automaticXSyncUtcDay(source.config_json) == currentUtcDay()
+        ) return
+        // RSS has no numeric since-id and no old paging cursor; the feed document is the whole window.
+        val basePolicy = syncPolicy(mode, connector.capabilities, source.config_json).let { policy ->
+            if (xRss) policy.copy(useSinceExternalId = false) else policy
+        }
         val policy = if (historyBatch && mode == FavoriteSyncMode.history) {
             basePolicy.copy(maxPages = minOf(2, basePolicy.maxPages), maxItems = minOf(200, basePolicy.maxItems))
-        } else if (connector.provider == ExternalFavoriteProvider.X.id && mode in setOf(FavoriteSyncMode.sync, FavoriteSyncMode.recent)) {
+        } else if (!xRss && connector.provider == ExternalFavoriteProvider.X.id && mode in setOf(FavoriteSyncMode.sync, FavoriteSyncMode.recent)) {
             basePolicy.copy(maxPages = minOf(3, basePolicy.maxPages), maxItems = minOf(60, basePolicy.maxItems))
         } else basePolicy
         var result = SyncRunResult(itemsSeen = 0, pagesSeen = 0, changedItems = 0, historyComplete = false)
@@ -106,7 +117,7 @@ class FavoriteSyncService(
             }
 
             if (policy.shouldFetch) {
-                val isXLatest = connector.provider == ExternalFavoriteProvider.X.id &&
+                val isXLatest = !xRss && connector.provider == ExternalFavoriteProvider.X.id &&
                     mode in setOf(FavoriteSyncMode.sync, FavoriteSyncMode.recent)
                 val isAutomaticX = automatic && isXLatest
                 if (isAutomaticX) markAutomaticXSyncDay(sourceId)
@@ -127,14 +138,15 @@ class FavoriteSyncService(
                         taskId,
                         onProgress,
                         stopAtKnownItem = isAutomaticX,
+                        preserveExistingBody = xRss,
                     )
                 }
-                if (!automatic && connector.provider == ExternalFavoriteProvider.X.id) {
+                if (!automatic && !xRss && connector.provider == ExternalFavoriteProvider.X.id) {
                     markAutomaticXSyncDay(sourceId)
                 }
             }
 
-            runLocalWork(sourceId, policy, result, taskId, deferOrganization, onProgress)
+            runLocalWork(sourceId, policy, result, taskId, deferOrganization, onProgress, xRss)
             persistLastResult(sourceId, result, mode)
             sourceRepo.markSyncSucceeded(
                 id = sourceId,
@@ -159,7 +171,7 @@ class FavoriteSyncService(
 
     private fun repairHistoricalXArticlesForSource(sourceId: Long): Int {
         val source = sourceRepo.getById(sourceId) ?: return 0
-        if (source.provider != ExternalFavoriteProvider.X.id || importer == null) return 0
+        if (source.provider != ExternalFavoriteProvider.X.id || source.usesXRssTransport() || importer == null) return 0
         val root = favoriteMetadata(source.config_json)
         val cursor = root.textValue("x_article_repair_cursor")?.toLongOrNull()?.coerceAtLeast(0) ?: 0
         val repaired = importer.repairIncompleteXArticles(sourceId, cursor, IMPORT_RETRY_LIMIT)
@@ -204,6 +216,7 @@ class FavoriteSyncService(
         taskId: Long?,
         deferOrganization: Boolean,
         onProgress: suspend (FavoriteSyncProgress) -> Unit,
+        xRss: Boolean,
     ) {
         suspend fun reportLocalProgress(phase: String) {
             onProgress(
@@ -237,7 +250,7 @@ class FavoriteSyncService(
             reportLocalProgress("repair")
             localWorkItems += repairImportedPlaceholderArticles(IMPORT_RETRY_LIMIT)
         }
-        runLocalWorkStep {
+        if (!xRss) runLocalWorkStep {
             reportLocalProgress("repair")
             localWorkItems += repairImportedXLongArticlePendingArticles(IMPORT_RETRY_LIMIT)
         }
@@ -299,6 +312,7 @@ class FavoriteSyncService(
         taskId: Long?,
         onProgress: suspend (FavoriteSyncProgress) -> Unit,
         stopAtKnownItem: Boolean = false,
+        preserveExistingBody: Boolean = false,
     ): SyncRunResult {
         val capabilities = connector.capabilities
         val initialSource = sourceRepo.getById(sourceId) ?: error("External favorite source $sourceId was not found")
@@ -410,7 +424,7 @@ class FavoriteSyncService(
                     itemsSeen += 1
                     return@forEach
                 }
-                val (_, changed) = itemRepo.upsertDraft(sourceId, draft)
+                val (_, changed) = itemRepo.upsertDraft(sourceId, draft, preserveExistingBody)
                 itemsSeen += 1
                 if (changed) {
                     changedItems += 1
@@ -543,11 +557,6 @@ class FavoriteSyncService(
         )
     }
 
-    private suspend fun sourceGuard(sourceId: Long): Mutex =
-        guardsMutex.withLock {
-            guards.getOrPut(sourceId) { Mutex() }
-        }
-
     private fun shouldFetchRemoteDetail(sourceId: Long, draft: ExternalFavoriteItemDraft): Boolean {
         val existing = itemRepo.getBySourceExternalId(sourceId, draft.externalId) ?: return true
         return existing.shouldFetchRemoteDetail()
@@ -561,12 +570,14 @@ class FavoriteSyncService(
             provider == ExternalFavoriteProvider.GITHUB.id && !hasCurrentGitHubAiProcessingVersion(normalized_json)
 
     private fun Throwable.syncFailureStatus(): ExternalSourceStatus = when (this) {
+        is FavoriteRssRequiredException -> ExternalSourceStatus.rss_required
         is FavoriteAuthException -> ExternalSourceStatus.auth_required
         is FavoriteRateLimitException -> ExternalSourceStatus.rate_limited
         else -> ExternalSourceStatus.failed
     }
 
     private fun Throwable.syncFailureCode(): String = when (this) {
+        is FavoriteRssRequiredException -> "rss_required"
         is FavoriteAuthException -> "auth_failed"
         is FavoriteRateLimitException -> "rate_limited"
         is FavoriteProviderException -> "provider_${statusCode}"

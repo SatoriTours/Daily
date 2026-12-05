@@ -91,9 +91,18 @@ import org.koin.compose.koinInject
 fun RemoteNewsSettingsScreen(
     onBack: () -> Unit,
     onOpenArticleAiTasks: (() -> Unit)? = null,
+    initialOpenAdd: Boolean = false,
 ) {
     val viewModel: RemoteNewsSettingsViewModel = koinViewModel()
     val state = viewModel.state.collectAsStateWithLifecycle().value
+    var handledInitialAdd by rememberSaveable(initialOpenAdd) { mutableStateOf(false) }
+
+    LaunchedEffect(initialOpenAdd) {
+        if (initialOpenAdd && !handledInitialAdd) {
+            handledInitialAdd = true
+            if (!state.isEditing) viewModel.openAdd()
+        }
+    }
 
     if (state.isEditing) {
         RemoteNewsSourceEditorPage(state = state, viewModel = viewModel)

@@ -15,8 +15,7 @@ data class HotNewsSourceConfig(val enabled: Boolean = true, val feedUrl: String 
 @Serializable
 data class HotNewsSourcePreferences(val sources: Map<String, HotNewsSourceConfig> = emptyMap()) {
     fun source(platform: HotNewsPlatform): HotNewsSourceConfig {
-        val config = sources[platform.key] ?: HotNewsSourceConfig(enabled = platform.core, feedUrl = platform.defaultFeedUrl)
-        return if (platform == HotNewsPlatform.X) config.copy(feedUrl = "") else config
+        return sources[platform.key] ?: HotNewsSourceConfig(enabled = platform.core, feedUrl = platform.defaultFeedUrl)
     }
 }
 
@@ -29,7 +28,7 @@ class HotNewsStore(private val settings: SettingRepository) {
     val preferences = mutablePreferences.asStateFlow()
 
     suspend fun configure(platform: HotNewsPlatform, enabled: Boolean, feedUrl: String) = settingsMutex.withLock {
-        val url = if (platform == HotNewsPlatform.X) "" else normalizeNewsFeedUrl(feedUrl)
+        val url = normalizeNewsFeedUrl(feedUrl)
         val current = mutablePreferences.value
         val previous = current.source(platform)
         val next = current.copy(sources = current.sources + (platform.key to
@@ -39,7 +38,7 @@ class HotNewsStore(private val settings: SettingRepository) {
     }
     fun load(platform: HotNewsPlatform): HotNewsBoard? = settings.getLargeValue("hot_news.v1:${platform.key}")?.let {
         runCatching { json.decodeFromString<HotNewsBoard>(it) }.getOrNull()
-    }?.takeIf { it.platform == platform && (platform != HotNewsPlatform.X || it.items.none { item -> item.fromFeed }) }
+    }?.takeIf { it.platform == platform }
         ?.copy(refreshing = false)
 
     fun save(board: HotNewsBoard) {

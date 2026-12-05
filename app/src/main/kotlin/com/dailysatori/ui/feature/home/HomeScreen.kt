@@ -152,6 +152,8 @@ fun HomeScreen(
     onIdeaTopics: () -> Unit = {},
     onIdeaTopic: (String) -> Unit = {},
     onLedger: () -> Unit = {},
+    onOpenHotNewsSettings: () -> Unit = {},
+    onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     isFrontDestination: Boolean,
     settingsViewModel: SettingsViewModel,
 ) {
@@ -216,6 +218,8 @@ fun HomeScreen(
                             TODAY_TAB_INDEX -> UnifiedNewsScreen(settingsViewModel = settingsViewModel, onArticleClick = onArticleClick,
                                 onMyClick = onProfileClick, avatarBadgeCount = com.dailysatori.service.reminder.ReminderSummary.todayPendingCount(reminders, today),
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,
+                                onOpenHotNewsSettings = onOpenHotNewsSettings,
+                                onOpenXFavoritesRss = onOpenXFavoritesRss,
                                 onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it })
                             DIARY_TAB_INDEX -> DiaryScreen(onMyClick = onProfileClick) { onIdeaTopic(it) }
                             READING_TAB_INDEX -> BooksScreen(
@@ -243,6 +247,8 @@ fun HomeScreen(
                             )
                             else -> UnifiedNewsScreen(settingsViewModel = settingsViewModel, onArticleClick = onArticleClick, onMyClick = onProfileClick,
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,
+                                onOpenHotNewsSettings = onOpenHotNewsSettings,
+                                onOpenXFavoritesRss = onOpenXFavoritesRss,
                                 onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it })
                         }
                     }

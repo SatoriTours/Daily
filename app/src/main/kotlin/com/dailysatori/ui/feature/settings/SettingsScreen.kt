@@ -34,6 +34,7 @@ import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
 import com.dailysatori.ui.feature.aiconfig.AiConfigScreen
 import com.dailysatori.ui.feature.aiconfig.AiPurposeScreen
 import com.dailysatori.ui.feature.profile.DataPrivacyScreen
+import com.dailysatori.ui.feature.settings.contentsources.ContentSourcesSettingsScreen
 import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsScreen
 import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsScreen
 import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
@@ -55,6 +56,9 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: (() -> Unit)? = null,
     onOpenArticleAiTasks: (() -> Unit)? = null,
+    onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
+    xRssSwitchedNotice: String? = null,
+    onConsumeXRssSwitchedNotice: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
     val i18n: I18nService = koinInject()
@@ -107,12 +111,24 @@ fun SettingsScreen(
             SettingsPage.REMINDERS -> ReminderSettingsScreen(onBack = childBack, initialSection = section)
             SettingsPage.SMS_REMINDERS, SettingsPage.BOOKKEEPING, SettingsPage.PHONE_ASSISTANT, SettingsPage.AUTHORIZATION ->
                 com.dailysatori.ui.feature.phone.AuthorizationScreen(onBack = childBack, initialSection = section)
+            SettingsPage.CONTENT_SOURCES -> ContentSourcesSettingsScreen(
+                onBack = childBack,
+                onOpenArticleAiTasks = onOpenArticleAiTasks,
+                onOpenXFavoritesRss = onOpenXFavoritesRss,
+                xRssSwitchedNotice = xRssSwitchedNotice,
+                onConsumeXRssSwitchedNotice = onConsumeXRssSwitchedNotice,
+            )
             SettingsPage.HOT_NEWS -> HotNewsSettingsScreen(onBack = childBack)
             SettingsPage.REMOTE_NEWS -> RemoteNewsSettingsScreen(
                 onBack = childBack,
                 onOpenArticleAiTasks = onOpenArticleAiTasks,
             )
-            SettingsPage.EXTERNAL_FAVORITES -> ExternalFavoritesSettingsScreen(onBack = childBack)
+            SettingsPage.EXTERNAL_FAVORITES -> ExternalFavoritesSettingsScreen(
+                onBack = childBack,
+                onOpenXFavoritesRss = onOpenXFavoritesRss,
+                xRssSwitchedNotice = xRssSwitchedNotice,
+                onConsumeXRssSwitchedNotice = onConsumeXRssSwitchedNotice,
+            )
             SettingsPage.PRIVACY -> DataPrivacyScreen(onBack = childBack)
             SettingsPage.WEB_SERVICE -> WebServicePage(state, viewModel, childBack)
             SettingsPage.UPDATES -> UpdatesPage(state, viewModel, childBack)
@@ -248,7 +264,7 @@ private fun settingsEntryIcon(page: SettingsPage) = when (page) {
     SettingsPage.AI_CONFIG, SettingsPage.AI_PURPOSE, SettingsPage.SPEECH -> Icons.Default.AutoAwesome
     SettingsPage.SKILLS, SettingsPage.PLUGIN_CENTER -> Icons.Default.Extension
     SettingsPage.MCP_SERVER, SettingsPage.WEB_SERVICE -> Icons.Default.Hub
-    SettingsPage.HOT_NEWS, SettingsPage.REMOTE_NEWS, SettingsPage.EXTERNAL_FAVORITES -> Icons.Default.Article
+    SettingsPage.CONTENT_SOURCES, SettingsPage.HOT_NEWS, SettingsPage.REMOTE_NEWS, SettingsPage.EXTERNAL_FAVORITES -> Icons.Default.Article
     SettingsPage.BACKUP_SETTINGS, SettingsPage.BACKUP_RESTORE -> Icons.Default.CloudSync
     SettingsPage.PRIVACY -> Icons.Outlined.PrivacyTip
     SettingsPage.UPDATES -> Icons.Default.SystemUpdate

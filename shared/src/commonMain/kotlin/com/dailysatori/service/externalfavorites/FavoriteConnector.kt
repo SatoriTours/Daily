@@ -7,6 +7,8 @@ typealias FavoriteFetchDetailPolicy = (ExternalFavoriteItemDraft) -> Boolean
 interface FavoriteConnector {
     val provider: String
     val capabilities: FavoriteConnectorCapabilities
+    /** Official connectors that must stop until the source is migrated to private RSS. */
+    val requiresRssMigration: Boolean get() = false
 
     suspend fun refreshAuth(source: External_favorite_source): External_favorite_source = source
 

@@ -1119,6 +1119,7 @@ speech_test.timeout	Test failed: Transcription did not complete within 30 second
 speech_test.network	Test failed: Unable to read the audio or connect to the service. Check file access, network and proxy settings.
 speech_test.rejected	Test failed: The service rejected the request or returned no valid transcript. Check the audio format, model permissions and provider settings.
 settings_design.hot_news	Core platforms
+settings_design.hot_news_hint	Core platforms & trending
 settings_design.news_hint	Configure remote news services
 settings_design.auth	Authorizations
 settings_design.auth_hint	SMS and notification permissions and sources
@@ -1524,36 +1525,24 @@ auth.records	Processing history
 auth.records_hint	Everything that produced no result or was ignored lives here: rebuild a todo or entry, re-run recognition, or send it to AI again
 auth.retention	Message retention
 auth.retention_hint	Received texts are stored encrypted on this device, including messages without any result yet, so later algorithms can process them again. You can review and clear them in the processing history without affecting generated todos and entries.
-news_sources.title	Content sources
-news_sources.intro	Core platforms are enabled by default. Disabling stops future fetching and excludes the source from new curated summaries. Existing summaries remain. Supplemental feeds start disabled.
+news_sources.title	Platform RSS
+news_sources.intro	Only configured RSS or Atom feeds are used, in feed order.
 news_sources.core	Core platforms
 news_sources.supplemental	Supplemental feeds
-news_sources.official_first	Fetch from the platform API or website first, then fall back to RSSHub.
-news_sources.x_hint	Reuses an enabled X bookmark source. Official trends and search fetch posts from the last 24 hours, ranked by interactions. Up to 20 posts per fetch, cached for 15 minutes, billed by X. Personalized trends with user authorization require X Premium; an app Bearer Token uses worldwide trends.
-news_sources.x_manage_auth	Manage X authorization
-news_sources.x_auth_required	Enable an X bookmark source; sign in again if needed.
-news_sources.x_access_denied	X API access denied. Check token type, app permissions and X Premium eligibility. Cached posts are retained.
-news_sources.x_quota_exceeded	X API credits are insufficient. Check your developer console balance. Cached posts are retained.
-news_sources.x_rate_limited	X API rate limit reached. Try again later. Cached posts are retained.
-news_sources.x_fetch_failed	X API fetch failed. Check your network or authorization. No RSS fallback is used.
-news_sources.xiaohongshu_hint	Enter an RSSHub Xiaohongshu user or board feed with the required ID. No site-wide trending route is available.
-news_sources.linuxdo_hint	Try Linux DO official RSS first. If access is blocked, enter a Discourse route on an RSSHub instance configured for Linux DO.
-news_sources.toutiao_hint	Try Toutiao trending first. The RSSHub fallback is a hot-news channel feed; its order is not a trending rank.
-news_sources.supplemental_hint	Fetch directly from the publisher's official RSS feed.
-news_sources.configured	Feed configured · Edit
+news_sources.rss_ready	RSS configured
+news_sources.configured	Edit RSS
 news_sources.edit_feed	Configure RSS feed
 news_sources.feed_address	Full RSS / Atom URL
-news_sources.feed_hint	Enter a complete HTTP(S) URL, including a self-hosted RSSHub URL. Sources with direct access still work with a blank fallback. Xiaohongshu requires a feed URL. X uses the official API without a feed URL. Supplemental sources fetch this URL directly.
 news_sources.rsshub_docs	RSSHub route documentation
 news_sources.test	Test fetch
 news_sources.testing	Testing…
 news_sources.test_success	%s: fetched %d entries
-news_sources.test_failed	Fetch failed. Check the feed URL, network, and any credentials required by the RSSHub instance.
+news_sources.test_failed	Could not read the feed. Check its URL and your network.
 news_sources.save_failed	Could not save. Please retry.
 news_sources.invalid_url	Enter a complete HTTP(S) URL without a username or password.
 news_sources.defaults	Restore default URL
-news_sources.feed_required	Configure an RSSHub feed in Settings → Content sources → Core platforms.
-news_sources.all_disabled	No content sources are enabled. Enable them in Settings → Content sources.
+news_sources.feed_required	Configure an RSS URL in platform settings first.
+news_sources.all_disabled	No feeds are enabled. Enable them in Content sources.
 news_sources.subscription	RSS feed · Feed order
 article_ai.processing	Processing
 article_ai.queue_paused	Article AI paused

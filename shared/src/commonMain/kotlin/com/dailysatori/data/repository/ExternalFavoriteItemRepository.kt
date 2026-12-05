@@ -23,8 +23,17 @@ import kotlinx.datetime.Clock
 class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
-    fun upsertDraft(sourceId: Long, draft: ExternalFavoriteItemDraft): Pair<External_favorite_item, Boolean> {
-        val existing = q.selectExternalFavoriteItemBySourceExternalId(sourceId, draft.externalId).executeAsOneOrNull()
+    fun upsertDraft(
+        sourceId: Long,
+        incomingDraft: ExternalFavoriteItemDraft,
+        preserveExistingBody: Boolean = false,
+    ): Pair<External_favorite_item, Boolean> {
+        val existing = q.selectExternalFavoriteItemBySourceExternalId(sourceId, incomingDraft.externalId).executeAsOneOrNull()
+        val draft = if (preserveExistingBody && existing != null) {
+            existing.preserveExistingBody(incomingDraft)
+        } else {
+            incomingDraft
+        }
         val now = Clock.System.now().toEpochMilliseconds()
         return if (existing == null) {
             q.insertExternalFavoriteItem(
@@ -238,6 +247,29 @@ class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
             message,
             Clock.System.now().toEpochMilliseconds(),
             itemId,
+        )
+    }
+
+    /**
+     * Once a source has saved a body, a private feed sample is never allowed to replace it. Provenance
+     * is the existing saved row, not a guess from length, ellipsis or "summary" wording. A trustworthy
+     * feed body is only used for a new item or an item whose saved text is still empty.
+     */
+    private fun External_favorite_item.preserveExistingBody(
+        incoming: ExternalFavoriteItemDraft,
+    ): ExternalFavoriteItemDraft {
+        if (text.isBlank()) return incoming
+        return incoming.copy(
+            canonicalUrl = canonical_url,
+            title = title,
+            text = text,
+            authorName = author_name,
+            sourceCreatedAt = source_created_at,
+            favoritedAt = favorited_at,
+            normalizedJson = normalized_json,
+            debugJson = debug_json,
+            contentHash = content_hash,
+            aiInputHash = ai_input_hash,
         )
     }
 

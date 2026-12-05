@@ -1,5 +1,7 @@
 package com.dailysatori.service.hotnews
 
+import com.dailysatori.service.externalfavorites.isXArticleUrl
+import com.dailysatori.service.parser.isTwitterStatusUrl
 import com.dailysatori.service.retryTransientFailure
 import com.dailysatori.service.diagnostics.*
 import com.dailysatori.service.unifiednews.UnifiedNewsSourceItem
@@ -74,6 +76,15 @@ class HotNewsService(
     private suspend fun refreshBoard(platform: HotNewsPlatform, force: Boolean, translationsOnly: Boolean = false) {
         val config = preferences.value.source(platform)
         if (!config.enabled) return
+        if (!translationsOnly && config.feedUrl.isBlank()) {
+            // Missing configuration is a fact, not a cache hit. Keep items/fetchedAt untouched and do
+            // not let a fresh/translated legacy cache hide FEED_NOT_CONFIGURED. A translation-only
+            // retry never fetches and may still operate on the existing cached items.
+            commit(platform, config) {
+                update(platform) { it.copy(error = HotNewsError.FEED_NOT_CONFIGURED, refreshing = false) }
+            }
+            return
+        }
         val previous = board(platform)
         val ttl = if (platform == HotNewsPlatform.GITHUB) 60 * 60_000L else 15 * 60_000L
         val hasCache = previous.items.isNotEmpty() || (platform == HotNewsPlatform.X && previous.fetchedAt > 0)
@@ -92,7 +103,13 @@ class HotNewsService(
             val cached = board(platform).items.associateBy { it.id }
             val merged = raw.map { item ->
                 cached[item.id]?.takeIf { it.fingerprint == item.fingerprint }?.let {
-                    item.copy(chineseTitle = it.chineseTitle, chineseSummary = it.chineseSummary, originalContent = it.originalContent)
+                    item.copy(
+                        chineseTitle = it.chineseTitle,
+                        chineseSummary = it.chineseSummary,
+                        // Only an RSS-derived saved body may be reused. A legacy official body must not
+                        // be relabelled as the payload of a newly fetched RSS item.
+                        originalContent = if (it.fromFeed) it.originalContent else item.originalContent,
+                    )
                 } ?: item
             }
             val fetchedAt = if (useCache) previous.fetchedAt else now()
@@ -207,6 +224,11 @@ class HotNewsService(
     suspend fun ensureContent(item: HotNewsItem): HotNewsItem = contentMutex.withLock {
         val current = find(item.identity) ?: item
         if (current.originalContent.length >= 40) return@withLock current
+        // Hot-news X content must come from its RSS payload. The generic article loader can resolve an
+        // enabled X favorite source and reach the official API, so it is never called for this path.
+        if (isXHotNewsTarget(current.url)) {
+            throw IllegalStateException("暂未获取可阅读正文")
+        }
         val content = withTimeoutOrNull(20_000) { loadContent(current.url) }?.trim()?.take(12_000).orEmpty()
         require(content.length >= 40) { "暂未获取可阅读正文" }
         val enriched = current.copy(originalContent = content)
@@ -249,6 +271,9 @@ class HotNewsService(
     }
     private fun now(): Long = Clock.System.now().toEpochMilliseconds()
 }
+
+private fun isXHotNewsTarget(url: String): Boolean =
+    isTwitterStatusUrl(url) || isXArticleUrl(url)
 
 private fun isHotNewsNetworkFailure(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.take(8).any { it is IOException || it is HttpRequestTimeoutException }

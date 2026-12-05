@@ -17,7 +17,7 @@ enum class HotNewsPlatform(
     TOUTIAO("toutiao", "今日头条", "https://www.toutiao.com/", "https://rsshub.app/toutiao/channel/news_hot"),
     ZHIHU("zhihu", "知乎", "https://www.zhihu.com/hot", "https://rsshub.app/zhihu/hot"),
     V2EX("v2ex", "V2EX", "https://www.v2ex.com/?tab=hot", "https://rsshub.app/v2ex/topics/hot"),
-    LINUX_DO("linuxdo", "Linux DO", "https://linux.do/top"),
+    LINUX_DO("linuxdo", "Linux DO", "https://linux.do/top", "https://linux.do/top/daily.rss"),
     CHINA_NEWS("chinanews", "中新网", "https://www.chinanews.com.cn/", "https://www.chinanews.com.cn/rss/importnews.xml", false),
     IT_HOME("ithome", "IT之家", "https://www.ithome.com/", "https://www.ithome.com/rss/", false),
 }

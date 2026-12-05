@@ -48,6 +48,8 @@ import com.dailysatori.ui.feature.book.BooksViewModel
 import com.dailysatori.ui.feature.diary.DiaryViewModel
 import com.dailysatori.ui.feature.diary.DiaryThoughtViewModel
 import com.dailysatori.ui.feature.settings.plugin.PluginCenterViewModel
+import com.dailysatori.ui.feature.settings.contentsources.ContentSourcesSettingsViewModel
+import com.dailysatori.ui.feature.settings.contentsources.XFavoritesRssSettingsViewModel
 import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsViewModel
 import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsViewModel
 import com.dailysatori.ui.feature.settings.speech.SpeechSettingsViewModel
@@ -354,6 +356,22 @@ val viewModelModule: Module = module {
             asyncTaskScheduler = get(),
             remoteNewsService = get(),
             historyRepo = get(),
+        )
+    }
+    viewModel {
+        ContentSourcesSettingsViewModel(
+            favoriteSourceRepo = get(),
+            favoriteItemRepo = get(),
+            remoteNewsSourceRepo = get(),
+            hotNewsService = get(),
+        )
+    }
+    viewModel { params ->
+        XFavoritesRssSettingsViewModel(
+            sourceId = params.getOrNull<Long>(),
+            sourceRepo = get(),
+            rssService = get(),
+            onSchedulePeriodicSync = get<com.dailysatori.core.worker.ExternalFavoriteSyncScheduler>()::enqueuePeriodic,
         )
     }
     viewModel {

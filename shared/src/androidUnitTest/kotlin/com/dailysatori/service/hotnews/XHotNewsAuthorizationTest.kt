@@ -30,6 +30,28 @@ class XHotNewsAuthorizationTest {
         }
     }
 
+    @Test fun rssSourceDoesNotShadowAnOfficialXAuthorization() = withSources { repo ->
+        repo.save(
+            provider = "x", displayName = "RSS", accountId = "x-rss-local-1", accountName = "RSS",
+            authJson = """{"rss_url":"https://private.example/feed","rss_token":"private"}""",
+            configJson = """{"transport":"rss"}""",
+        )
+        HttpClient(MockEngine { error("RSS source must not trigger OAuth") }).use { http ->
+            val connector = XBookmarksConnector(http, sourceRepository = repo)
+            assertEquals(
+                HotNewsError.X_AUTH_REQUIRED,
+                assertFailsWith<XHotNewsException> { xHotNewsAuthorization(repo, connector) }.error,
+            )
+            repo.save(
+                provider = "x", displayName = "official", accountId = "official-1", accountName = "one",
+                authJson = """{"bearer_token":"official-token"}""",
+            )
+            val auth = xHotNewsAuthorization(repo, connector)
+            assertEquals("official-token", auth.token)
+            assertFalse(auth.toString().contains("private"))
+        }
+    }
+
     @Test fun concurrentConsumersRefreshOneTokenAndPersistItBeforeReleasingOwnership() = withSources { repo ->
         val sourceId = repo.save(provider = "x", displayName = "test", accountId = "1", accountName = "one",
             authJson = """{"client_id":"test-client","access_token":"expired","refresh_token":"refresh-test","expires_at":1}""")

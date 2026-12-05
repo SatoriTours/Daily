@@ -5,11 +5,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material3.*
@@ -19,31 +19,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
+import com.dailysatori.core.diagnostics.performanceContent
 import com.dailysatori.service.hotnews.*
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.ui.component.settings.SettingsScaffold
-import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsScreen
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
 @Composable
-fun HotNewsSettingsScreen(onBack: () -> Unit, viewModel: HotNewsSettingsViewModel = koinViewModel()) {
+fun HotNewsSettingsScreen(
+    onBack: () -> Unit,
+    viewModel: HotNewsSettingsViewModel = koinViewModel(),
+) {
     val state by viewModel.state.collectAsState()
     val i18n: I18nService = koinInject()
     val uriHandler = LocalUriHandler.current
-    var manageX by remember { mutableStateOf(false) }
-    if (manageX) {
-        BackHandler { manageX = false }
-        ExternalFavoritesSettingsScreen(onBack = { manageX = false })
+    state.editor?.let { platform ->
+        FeedEditor(platform, state, viewModel, i18n)
         return
     }
-    SettingsScaffold(title = i18n.t("news_sources.title"), onBack = onBack, useGroupNavigation = true) { modifier ->
+    SettingsScaffold(title = i18n.t("news_sources.title"), onBack = onBack) { modifier ->
         Column(
-            modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.m),
+            modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.m).performanceContent(),
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
             Text(
@@ -101,7 +102,6 @@ fun HotNewsSettingsScreen(onBack: () -> Unit, viewModel: HotNewsSettingsViewMode
                                     state = state,
                                     viewModel = viewModel,
                                     i18n = i18n,
-                                    onManageX = { manageX = true },
                                 )
                                 if (index < platforms.lastIndex) {
                                     HorizontalDivider(
@@ -146,25 +146,13 @@ private fun SourceSettingRow(
     state: HotNewsSettingsState,
     viewModel: HotNewsSettingsViewModel,
     i18n: I18nService,
-    onManageX: () -> Unit,
 ) {
     val config = state.preferences.source(platform)
     val actionsEnabled = !state.saving && state.testing == null
     val isTesting = state.testing == platform
-    var hintExpanded by remember(platform) { mutableStateOf(false) }
-    var hintHasOverflow by remember(platform) { mutableStateOf(false) }
-
-    val hint = when (platform) {
-        HotNewsPlatform.X -> "x_hint"
-        HotNewsPlatform.XIAOHONGSHU -> "xiaohongshu_hint"
-        HotNewsPlatform.LINUX_DO -> "linuxdo_hint"
-        HotNewsPlatform.TOUTIAO -> "toutiao_hint"
-        HotNewsPlatform.CHINA_NEWS, HotNewsPlatform.IT_HOME -> "supplemental_hint"
-        else -> "official_first"
-    }
-
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.m),
+        modifier = Modifier.fillMaxWidth().testTag("hot-news-source-${platform.key}")
+            .padding(horizontal = Spacing.m, vertical = Spacing.m),
         verticalArrangement = Arrangement.spacedBy(Spacing.s),
     ) {
         Row(
@@ -183,13 +171,13 @@ private fun SourceSettingRow(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (platform != HotNewsPlatform.X && config.feedUrl.isNotBlank()) {
+                if (config.feedUrl.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(Radius.circular),
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                     ) {
                         Text(
-                            text = "RSS 已配",
+                            text = i18n.t("news_sources.rss_ready"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = Spacing.s, vertical = Spacing.xxs),
@@ -205,34 +193,15 @@ private fun SourceSettingRow(
             )
         }
 
-        Text(
-            text = i18n.t("news_sources.$hint"),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = if (hintExpanded) Int.MAX_VALUE else 2,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { if (!hintExpanded) hintHasOverflow = it.hasVisualOverflow },
-            modifier = if (hintHasOverflow || hintExpanded) {
-                Modifier.fillMaxWidth().clickable { hintExpanded = !hintExpanded }
-            } else {
-                Modifier.fillMaxWidth()
-            },
-        )
-
         Row(
             horizontalArrangement = Arrangement.spacedBy(Spacing.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SourceActionPill(
-                icon = if (platform == HotNewsPlatform.X) Icons.Outlined.Key else Icons.Outlined.RssFeed,
-                label = i18n.t(when {
-                    platform == HotNewsPlatform.X -> "news_sources.x_manage_auth"
-                    config.feedUrl.isBlank() -> "news_sources.edit_feed"
-                    else -> "news_sources.configured"
-                }),
+                icon = Icons.Outlined.RssFeed,
+                label = i18n.t(if (config.feedUrl.isBlank()) "news_sources.edit_feed" else "news_sources.configured"),
                 enabled = actionsEnabled,
-                highlighted = platform != HotNewsPlatform.X && config.feedUrl.isNotBlank(),
-                onClick = { if (platform == HotNewsPlatform.X) onManageX() else viewModel.edit(platform) },
+                onClick = { viewModel.edit(platform) },
             )
             SourceActionPill(
                 icon = Icons.Outlined.PlayArrow,
@@ -300,25 +269,40 @@ private fun FeedEditor(
     viewModel: HotNewsSettingsViewModel,
     i18n: I18nService,
 ) {
-    AlertDialog(
-        onDismissRequest = viewModel::closeEditor,
-        shape = RoundedCornerShape(Radius.xl),
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = Radius.none,
-        title = { Text(platform.displayName, style = MaterialTheme.typography.titleMedium.editorial()) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                Text(i18n.t("news_sources.feed_hint"), style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value = state.feedUrlDraft, onValueChange = viewModel::updateFeedUrl,
-                    label = { Text(i18n.t("news_sources.feed_address")) }, modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.saving, isError = state.editorError != null)
-                state.editorError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                TextButton(onClick = { viewModel.updateFeedUrl(platform.defaultFeedUrl) }, enabled = !state.saving) {
-                    Text(i18n.t("news_sources.defaults"))
-                }
+    BackHandler(onBack = viewModel::closeEditor)
+    SettingsScaffold(
+        title = "${platform.displayName} · RSS",
+        onBack = viewModel::closeEditor,
+        navigationBusy = state.saving,
+        showAssistant = false,
+    ) { modifier ->
+        Column(
+            modifier = modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
+                .padding(Spacing.l).performanceContent(),
+            verticalArrangement = Arrangement.spacedBy(Spacing.m),
+        ) {
+            OutlinedTextField(
+                value = state.feedUrlDraft,
+                onValueChange = viewModel::updateFeedUrl,
+                label = { Text(i18n.t("news_sources.feed_address")) },
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                singleLine = true,
+                enabled = !state.saving,
+                isError = state.editorError != null,
+                supportingText = state.editorError?.let { error -> { Text(error) } },
+            )
+            if (platform.defaultFeedUrl.isNotBlank() && state.feedUrlDraft != platform.defaultFeedUrl) {
+                TextButton(
+                    onClick = { viewModel.updateFeedUrl(platform.defaultFeedUrl) },
+                    enabled = !state.saving,
+                ) { Text(i18n.t("news_sources.defaults")) }
             }
-        },
-        confirmButton = { TextButton(onClick = viewModel::saveFeedUrl, enabled = !state.saving) { Text(i18n.t("button.save")) } },
-        dismissButton = { TextButton(onClick = viewModel::closeEditor, enabled = !state.saving) { Text(i18n.t("button.cancel")) } },
-    )
+            Button(
+                onClick = viewModel::saveFeedUrl,
+                enabled = !state.saving,
+                modifier = Modifier.fillMaxWidth().heightIn(min = Height.touchTarget),
+            ) { Text(i18n.t("button.save")) }
+        }
+    }
 }

@@ -47,16 +47,17 @@ import com.dailysatori.service.externalfavorites.ExternalFavoriteAiOrganizer
 import com.dailysatori.service.externalfavorites.ExternalFavoriteImporter
 import com.dailysatori.service.externalfavorites.ExternalFavoriteSupplementResolver
 import com.dailysatori.service.externalfavorites.FavoriteConnectorRegistry
+import com.dailysatori.service.externalfavorites.FavoriteSourceLocks
 import com.dailysatori.service.externalfavorites.FavoriteSyncService
 import com.dailysatori.service.externalfavorites.GitHubStarsConnector
 import com.dailysatori.service.externalfavorites.NoopFavoriteSyncHttpLogger
 import com.dailysatori.service.externalfavorites.XBookmarksConnector
+import com.dailysatori.service.externalfavorites.XFavoritesRssReader
+import com.dailysatori.service.externalfavorites.XFavoritesRssSourceService
 import com.dailysatori.service.hotnews.HotNewsClient
 import com.dailysatori.service.hotnews.HotNewsService
 import com.dailysatori.service.hotnews.HotNewsStore
 import com.dailysatori.service.hotnews.HotNewsTranslator
-import com.dailysatori.service.hotnews.XHotNewsClient
-import com.dailysatori.service.hotnews.xHotNewsAuthorization
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.service.import.ImportService
 import com.dailysatori.service.mcp.AiSearchOrchestrator
@@ -161,19 +162,24 @@ val sharedModule: Module = module {
     single { PluginService(get(), get()) }
     single { RemoteNewsService(get()) }
     single { CrayfishNewsService(get()) }
-    single { XBookmarksConnector(get(), sourceRepository = get()) }
+    single { FavoriteSourceLocks() }
+    single { XFavoritesRssReader(RemoteNewsService(createHttpClient(followRedirects = false))) }
+    single { XBookmarksConnector(get(), sourceRepository = get(), rssReader = get(), sourceLocks = get()) }
+    single { XFavoritesRssSourceService(get(), get(), get(), sourceLocks = get()) }
     single { GitHubStarsConnector(get()) }
     single { FavoriteConnectorRegistry(listOf(get<XBookmarksConnector>(), get<GitHubStarsConnector>())) }
     single { ExternalFavoriteImporter(get(), get()) }
     single<ExternalFavoriteSupplementResolver> {
-        DefaultExternalFavoriteSupplementResolver(
-            sourceRepo = get(),
-            xBookmarksConnector = get(),
-            webpageParserService = get(),
-        )
+        DefaultExternalFavoriteSupplementResolver(webpageParserService = get())
     }
     single { ExternalFavoriteAiOrganizer(get(), get(), get(), get(), get(), settingRepo = get(), sourceRepo = get()) }
-    single { FavoriteSyncService(get(), get(), get(), get(), get(), httpLogger = getOrNull() ?: NoopFavoriteSyncHttpLogger) }
+    single {
+        FavoriteSyncService(
+            get(), get(), get(), get(), get(),
+            httpLogger = getOrNull() ?: NoopFavoriteSyncHttpLogger,
+            sourceLocks = get(),
+        )
+    }
     single { RemoteArticleFavoriteService(get(), get()) }
     single { com.dailysatori.data.repository.RemoteFeedSyncStateRepository(get()) }
     single { com.dailysatori.data.repository.RemoteFeedHistoryRepository(get()) }
@@ -185,19 +191,16 @@ val sharedModule: Module = module {
     single { RemoteFeedSourceSyncService(get(), get(), get(), get()) }
     single { MemoryExtractService(get(), get(), get()) }
     single<MemoryExtractor> { get<MemoryExtractService>() }
-    single {
-        val sources: ExternalFavoriteSourceRepository = get()
-        val connector: XBookmarksConnector = get()
-        XHotNewsClient(get(), { xHotNewsAuthorization(sources, connector) })
-    }
-    single { HotNewsClient(get(), get<XHotNewsClient>()::fetch) }
+    single { HotNewsClient(get()) }
     single { HotNewsStore(get()) }
     single { HotNewsTranslator(get(), get()) }
     single {
         val translator: HotNewsTranslator = get()
         val parser: WebpageParserService = get()
         HotNewsService(get(), get(), translator::translate) { url ->
-            com.dailysatori.service.parser.articleOriginalMarkdown(parser.extractContent(url), url)
+            // Only the public WebView path; never the generic extractor that may resolve an X favorite
+            // source and use its OAuth for official X REST.
+            com.dailysatori.service.parser.articleOriginalMarkdown(parser.fetchPublicPage(url), url)
         }
     }
     single { UnifiedNewsSummaryService(get(), get(), get(), get(), get(), get(), get()) }

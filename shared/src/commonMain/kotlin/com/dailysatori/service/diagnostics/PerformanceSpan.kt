@@ -14,7 +14,7 @@ enum class PerformanceResult { OK, EMPTY, FAILED, CANCELLED, ROLLED_BACK }
 enum class PerformanceScreen {
     HomeRoute, LifeArchiveRoute, LedgerRoute, LedgerEntryRoute, PhoneHistoryRoute, ProfileRoute,
     MyThoughtsRoute, MyOpportunitiesRoute, MyOpportunityRoute, PersonalChatRoute, AssistantRoute,
-    DataPrivacyRoute, ProfileFavoritesRoute, ProfileExternalFavoritesRoute, RemoteNewsSettingsRoute,
+    DataPrivacyRoute, ProfileFavoritesRoute, ProfileExternalFavoritesRoute, HotNewsSettingsRoute, XFavoritesRssSettingsRoute, RemoteNewsSettingsRoute,
     TaskCenterRoute, ArticleDetailRoute, NewsBriefingRoute, BookSearchRoute, BookContentSearchRoute,
     AiConfigRoute, SpeechSettingsRoute, AiConfigEditRoute, SettingsRoute, ReminderListRoute,
     ReminderSettingsRoute, SmsSettingsRoute, ReminderDetailRoute, ReminderEditRoute, ReminderRoute,

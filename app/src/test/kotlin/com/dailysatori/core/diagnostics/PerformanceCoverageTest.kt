@@ -75,6 +75,8 @@ class PerformanceCoverageTest {
             PerformanceScreen.DataPrivacyRoute to "profile/DataPrivacyScreen",
             PerformanceScreen.ProfileFavoritesRoute to "article/ArticleListScreen",
             PerformanceScreen.ProfileExternalFavoritesRoute to "settings/externalfavorites/ExternalFavoritesSettingsScreen",
+            PerformanceScreen.HotNewsSettingsRoute to "settings/hotnews/HotNewsSettingsScreen",
+            PerformanceScreen.XFavoritesRssSettingsRoute to "settings/contentsources/XFavoritesRssSettingsScreen",
             PerformanceScreen.RemoteNewsSettingsRoute to "settings/remotenews/RemoteNewsSettingsScreen",
             PerformanceScreen.TaskCenterRoute to "settings/taskcenter/TaskCenterScreen",
             PerformanceScreen.ArticleDetailRoute to "article/ArticleDetailScreen",

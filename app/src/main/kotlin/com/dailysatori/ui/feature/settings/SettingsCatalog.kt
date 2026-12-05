@@ -4,7 +4,7 @@ internal enum class SettingsPage {
     MAIN, AI_CONFIG, AI_PURPOSE, SPEECH, DIARY_TAGS, MCP_SERVER, PLUGIN_CENTER,
     BACKUP_SETTINGS, BACKUP_RESTORE, SKILLS, DIAGNOSTICS,
     REMINDERS, SMS_REMINDERS, PHONE_ASSISTANT, BOOKKEEPING, AUTHORIZATION,
-    HOT_NEWS, REMOTE_NEWS, EXTERNAL_FAVORITES, PRIVACY, WEB_SERVICE, UPDATES,
+    CONTENT_SOURCES, HOT_NEWS, REMOTE_NEWS, EXTERNAL_FAVORITES, PRIVACY, WEB_SERVICE, UPDATES,
 }
 
 internal data class SettingsDestination(val page: SettingsPage, val section: String? = null)
@@ -35,7 +35,7 @@ internal val settingsHomeEntries = listOf(
     entry("capabilities", "models", SettingsPage.AI_CONFIG, "模型 AI 默认 服务商 API Key model provider default"),
     entry("capabilities", "skills", SettingsPage.SKILLS, "提示词 技能 插件 prompt skills plugins"),
     entry("capabilities", "tools", SettingsPage.MCP_SERVER, "外部工具 工具 连接 MCP tools connection"),
-    entry("data", "sources", SettingsPage.HOT_NEWS, "内容 来源 新闻 收藏 GitHub Hacker News X 小红书 今日头条 知乎 V2EX Linux DO RSSHub news source favorites"),
+    entry("data", "sources", SettingsPage.CONTENT_SOURCES, "内容 来源 新闻 收藏 RSS GitHub Hacker News X 小红书 今日头条 知乎 V2EX Linux DO RSSHub news source favorites"),
     entry("data", "storage", SettingsPage.BACKUP_SETTINGS, "数据 管理 备份 backup data storage"),
     entry("data", "privacy", SettingsPage.PRIVACY, "隐私 privacy"),
     action("application", "check_update", SettingsPage.UPDATES, SettingsAction.CHECK_UPDATE,
@@ -54,6 +54,7 @@ private val settingsSearchEntries = settingsHomeEntries + listOf(
     entry("capabilities", "ai_purpose", SettingsPage.AI_PURPOSE, "功能 模型 分配 快速 经济 深度 交互 后台 总结 purpose model assignment"),
     entry("capabilities", "plugins", SettingsPage.PLUGIN_CENTER, "提示词插件 prompt plugins"),
     entry("capabilities", "web", SettingsPage.WEB_SERVICE, "Web 服务 地址 Token 令牌 token server address"),
+    entry("data", "hot_news", SettingsPage.HOT_NEWS, "核心 平台 热榜 热点 GitHub Hacker News 小红书 今日头条 知乎 V2EX Linux DO RSSHub hot news"),
     entry("data", "news", SettingsPage.REMOTE_NEWS, "远程 新闻 remote news"),
     entry("data", "favorites", SettingsPage.EXTERNAL_FAVORITES, "外部 收藏 favorites external"),
     entry("data", "restore", SettingsPage.BACKUP_RESTORE, "恢复 还原 restore"),
@@ -98,5 +99,7 @@ internal fun SettingsPage.tabKey(): String = "settings_design." + when (this) {
     else -> error("Page has no settings tab: $this")
 }
 
-internal fun SettingsPage.groupTitleKey(): String? = settingsHomeEntries
-    .firstOrNull { it.destination.page == groupPages().firstOrNull() }?.title
+internal fun SettingsPage.groupTitleKey(): String? = when (groupPages().firstOrNull()) {
+    SettingsPage.HOT_NEWS -> "settings_design.sources"
+    else -> settingsHomeEntries.firstOrNull { it.destination.page == groupPages().firstOrNull() }?.title
+}

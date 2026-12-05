@@ -38,12 +38,13 @@ class HotNewsSettingsViewModel(
     }
 
     fun edit(platform: HotNewsPlatform) {
-        if (platform == HotNewsPlatform.X) return
         mutableState.update { it.copy(editor = platform, feedUrlDraft = it.preferences.source(platform).feedUrl, editorError = null) }
     }
 
     fun updateFeedUrl(value: String) { mutableState.update { it.copy(feedUrlDraft = value, editorError = null) } }
-    fun closeEditor() { if (!state.value.saving) mutableState.update { it.copy(editor = null, editorError = null) } }
+    fun closeEditor() {
+        if (!state.value.saving) mutableState.update { it.copy(editor = null, feedUrlDraft = "", editorError = null) }
+    }
 
     fun saveFeedUrl() {
         val platform = state.value.editor ?: return
@@ -59,7 +60,7 @@ class HotNewsSettingsViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 service.configure(platform, enabled, url)
-                mutableState.update { it.copy(editor = if (closeEditor) null else it.editor) }
+                if (closeEditor) mutableState.update { it.copy(editor = null, feedUrlDraft = "") }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 val message = i18n.t("news_sources.save_failed")
@@ -71,25 +72,18 @@ class HotNewsSettingsViewModel(
     fun test(platform: HotNewsPlatform) {
         if (state.value.testing != null || state.value.saving) return
         val config = service.preferences.value.source(platform)
+        if (config.feedUrl.isBlank()) {
+            mutableState.update { it.copy(message = i18n.t("news_sources.feed_required")) }
+            return
+        }
         mutableState.update { it.copy(testing = platform, message = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val count = client.fetch(platform, config.feedUrl).size
                 mutableState.update { it.copy(message = i18n.t("news_sources.test_success", platform.displayName, count)) }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: XHotNewsException) {
-                val key = when (error.error) {
-                    HotNewsError.X_AUTH_REQUIRED -> "x_auth_required"
-                    HotNewsError.X_ACCESS_DENIED -> "x_access_denied"
-                    HotNewsError.X_QUOTA_EXCEEDED -> "x_quota_exceeded"
-                    HotNewsError.X_RATE_LIMITED -> "x_rate_limited"
-                    else -> "x_fetch_failed"
-                }
-                mutableState.update { it.copy(message = i18n.t("news_sources.$key")) }
-            }
             catch (_: Exception) {
-                val key = if (platform == HotNewsPlatform.X) "x_fetch_failed" else "test_failed"
-                mutableState.update { it.copy(message = i18n.t("news_sources.$key")) }
+                mutableState.update { it.copy(message = i18n.t("news_sources.test_failed")) }
             } finally { mutableState.update { it.copy(testing = null) } }
         }
     }

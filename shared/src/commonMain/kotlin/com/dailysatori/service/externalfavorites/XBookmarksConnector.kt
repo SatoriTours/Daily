@@ -41,6 +41,8 @@ class XBookmarksConnector(
     private val fxEmbedBaseUrl: String = "https://api.fxtwitter.com",
     private val sourceRepository: ExternalFavoriteSourceRepository? = null,
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val rssReader: XFavoritesRssReader? = null,
+    private val sourceLocks: FavoriteSourceLocks? = null,
 ) : FavoriteConnector {
     private val log = Logger.withTag("XBookmarksConnector")
     private val authRefreshMutex = Mutex()
@@ -48,6 +50,7 @@ class XBookmarksConnector(
     private var fxBackoffUntil = 0L
 
     override val provider: String = ExternalFavoriteProvider.X.id
+    override val requiresRssMigration: Boolean = true
 
     override val capabilities: FavoriteConnectorCapabilities = FavoriteConnectorCapabilities(
         maxPageSize = X_BOOKMARKS_MAX_PAGE_SIZE,
@@ -61,11 +64,26 @@ class XBookmarksConnector(
     )
 
     override suspend fun refreshAuth(source: External_favorite_source): External_favorite_source = authRefreshMutex.withLock {
+        val gate = sourceLocks
+        if (gate == null) refreshAuthClosed(source)
+        else gate.withOfficialGate(source.id) { refreshAuthClosed(source) }
+    }
+
+    /**
+     * OAuth request and its auth write share one closure. The row is read after taking the gate, so a
+     * refresh queued before a switch cannot POST or write with the old transport. A no-network early
+     * return still returns the authoritative current row, never a stale caller snapshot.
+     */
+    private suspend fun refreshAuthClosed(source: External_favorite_source): External_favorite_source {
         val current = if (sourceRepository == null) source
             else sourceRepository.getById(source.id) ?: throw XFavoriteAuthException(401)
-        refreshAuthToken(current).also { refreshed ->
-            if (refreshed.auth_json != current.auth_json) sourceRepository?.updateAuthJson(current.id, refreshed.auth_json)
+        // A private RSS source owns its own credential; the old OAuth fields are never a fallback.
+        if (current.usesXRssTransport()) return current
+        val refreshed = refreshAuthToken(current)
+        if (refreshed.auth_json != current.auth_json) {
+            sourceRepository?.updateAuthJson(current.id, refreshed.auth_json)
         }
+        return refreshed
     }
 
     private suspend fun refreshAuthToken(source: External_favorite_source): External_favorite_source {
@@ -106,6 +124,28 @@ class XBookmarksConnector(
         )
     }
 
+    /**
+     * Reads only the documented current window. A non-null cursor belongs to the old transport and is
+     * deliberately ignored; no paging is guessed and no official X request is made.
+     */
+    private suspend fun fetchRssPage(source: External_favorite_source): FavoriteFetchPage {
+        val subscription = xFavoritesRssSubscription(source.auth_json)
+            ?: throw FavoriteAuthException(401, "X 收藏 RSS 订阅地址缺失，请重新配置")
+        val reader = rssReader ?: error("X favorites RSS reader is not configured")
+        // The whole bounded document is the window; maxItems still caps how much the sync may write.
+        return when (val result = reader.read(subscription, limit = X_RSS_MAX_ENTRIES)) {
+            is XFavoritesRssReadResult.Failure -> throw when (result.code) {
+                XFavoritesRssErrorCode.auth_failed -> FavoriteAuthException(401, result.message)
+                XFavoritesRssErrorCode.rate_limited -> FavoriteRateLimitException(429, null, result.message)
+                else -> FavoriteProviderException(422, result.message)
+            }
+            is XFavoritesRssReadResult.Success -> FavoriteFetchPage(
+                items = result.entries.map { it.toDraft() },
+                nextCursor = null,
+            )
+        }
+    }
+
     override suspend fun fetchPage(
         source: External_favorite_source,
         cursor: String?,
@@ -115,6 +155,11 @@ class XBookmarksConnector(
         shouldFetchDetail: FavoriteFetchDetailPolicy,
         sinceExternalId: String?,
     ): FavoriteFetchPage {
+        // The transport is read from the current row on every run, so a queued/expired X cursor can
+        // never reach the official API after the user switched this source to a private feed.
+        if (source.usesXRssTransport()) {
+            return fetchRssPage(source)
+        }
         val httpClient = client ?: error("XBookmarksConnector requires an HttpClient to fetch remote bookmarks")
         val token = extractXAccessToken(source.auth_json)
             ?: error("X bookmarks auth_json must contain access_token, bearer_token, or token")
@@ -213,6 +258,9 @@ class XBookmarksConnector(
         val session = currentXContentFetchSession()
         session?.requireCapacity()
         val officialSource = resolveSource() ?: error("X favorite source is not enabled for official fallback")
+        if (officialTransportBlocked(officialSource)) {
+            error("X favorite source uses private RSS; official X completion is not allowed")
+        }
         val article = fetchOfficialPostById(officialSource, postId, httpLogger, taskId, articleOnly = true) ?: return null
         val metadata = favoriteMetadata(article.normalizedJson)
         val result = if (expectedArticle || xIsArticle(article.canonicalUrl, metadata)) {
@@ -221,6 +269,9 @@ class XBookmarksConnector(
         session?.record(if (result == null) "body_missing" else "official_success")
         return result
     }
+
+    private fun officialTransportBlocked(source: External_favorite_source): Boolean =
+        source.usesXRssTransport() || sourceRepository?.getById(source.id)?.usesXRssTransport() == true
 
     private suspend fun fetchFxEmbedPost(postId: String, expectedArticle: Boolean, httpLogger: FavoriteSyncHttpLogger, taskId: Long?): ExternalFavoriteItemDraft? {
         if (postId.isBlank() || !postId.all(Char::isDigit)) return null
@@ -284,8 +335,34 @@ class XBookmarksConnector(
         taskId: Long?,
         articleOnly: Boolean,
     ): ExternalFavoriteItemDraft? {
+        // Claim the shared content budget before taking the source gate. Holding the gate while a
+        // budget wait suspends would block the switch this gate exists to serialize.
+        currentXContentFetchSession()?.requireCapacity(claim = true)
+        val gate = sourceLocks
+        return if (gate == null) {
+            dispatchOfficialPost(source, postId, httpLogger, taskId, articleOnly)
+        } else {
+            gate.withOfficialGate(source.id) {
+                dispatchOfficialPost(source, postId, httpLogger, taskId, articleOnly)
+            }
+        }
+    }
+
+    private suspend fun dispatchOfficialPost(
+        source: External_favorite_source,
+        postId: String,
+        httpLogger: FavoriteSyncHttpLogger,
+        taskId: Long?,
+        articleOnly: Boolean,
+    ): ExternalFavoriteItemDraft? {
+        // Final authorization closure: the row is read inside the gate, so a switch that completed
+        // while fxEmbed, budget or auth refresh was suspended still refuses the old official call.
+        val current = sourceRepository?.getById(source.id) ?: source
+        if (officialTransportBlocked(current)) {
+            error("X favorite source uses private RSS; official X completion is not allowed")
+        }
         val httpClient = client ?: error("XBookmarksConnector requires an HttpClient to fetch posts")
-        val token = extractXAccessToken(source.auth_json)
+        val token = extractXAccessToken(current.auth_json)
             ?: error("X auth_json must contain access_token, bearer_token, or token")
         val requestUrl = "$apiBaseUrl/2/tweets/${postId.trim()}"
         val requestParameters = xPostLookupRequestParameters(articleOnly)
@@ -299,7 +376,6 @@ class XBookmarksConnector(
             requestId = requestId,
             attempt = 1,
         )
-        currentXContentFetchSession()?.requireCapacity(claim = true)
         val response = httpClient.get(requestUrl) {
             bearerAuth(token)
             requestParameters.forEach { (key, value) -> parameter(key, value) }
@@ -317,7 +393,7 @@ class XBookmarksConnector(
         logXApiResponseBody(
             label = "post_lookup",
             statusCode = response.status.value,
-            metadata = "account=${source.account_id}, postId=${postId.trim()}",
+            metadata = "account=${current.account_id}, postId=${postId.trim()}",
             body = body,
         )
         if (response.status.value == 429) {

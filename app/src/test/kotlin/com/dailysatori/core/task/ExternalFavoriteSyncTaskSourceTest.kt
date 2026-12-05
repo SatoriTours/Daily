@@ -42,6 +42,14 @@ class ExternalFavoriteSyncTaskSourceTest {
     }
 
     @Test
+    fun taskHandlerMapsRssRequiredToPermanentFailureBeforeResume() {
+        val source = File("src/main/kotlin/com/dailysatori/core/task/ExternalFavoriteSyncTaskHandler.kt").readText()
+        assertTrue(source.contains("FavoriteRssRequiredException"))
+        assertTrue(source.contains("PermanentFailure(\"rss_required\""))
+        assertTrue(source.indexOf("FavoriteRssRequiredException") < source.indexOf("articleProcessingScheduler.enqueueResume()"))
+    }
+
+    @Test
     fun taskHandlerResumesArticleProcessingAfterSuccessfulSync() {
         val source = File("src/main/kotlin/com/dailysatori/core/task/ExternalFavoriteSyncTaskHandler.kt").readText()
 

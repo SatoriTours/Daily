@@ -49,7 +49,6 @@ import com.dailysatori.service.hotnews.HotNewsError
 import com.dailysatori.service.hotnews.HotNewsItem
 import com.dailysatori.service.hotnews.HotNewsPlatform
 import com.dailysatori.service.i18n.I18nService
-import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
 import com.dailysatori.ui.theme.Height
 import com.dailysatori.ui.theme.IconSize
 import com.dailysatori.ui.theme.Radius
@@ -124,15 +123,14 @@ internal fun hotNewsFeedEntries(
 }
 
 @Composable
-internal fun HotNewsContent(state: UnifiedNewsState, viewModel: UnifiedNewsViewModel, isActive: Boolean) {
+internal fun HotNewsContent(
+    state: UnifiedNewsState,
+    viewModel: UnifiedNewsViewModel,
+    isActive: Boolean,
+    onOpenSourceSettings: () -> Unit = {},
+) {
     val favoriteUrls = remember(state.favoriteArticleIdentities) {
         state.favoriteArticleIdentities.values.filterNotNull().toSet()
-    }
-    var showSourceSettings by remember { mutableStateOf(false) }
-    if (showSourceSettings) {
-        BackHandler(enabled = isActive) { showSourceSettings = false }
-        HotNewsSettingsScreen(onBack = { showSourceSettings = false })
-        return
     }
     LaunchedEffect(isActive) { if (isActive) viewModel.refreshHotNews() }
     val owner = LocalUiVisit.current?.trace
@@ -146,7 +144,7 @@ internal fun HotNewsContent(state: UnifiedNewsState, viewModel: UnifiedNewsViewM
         onClearPlatform = { viewModel.selectHotNewsPlatform(null) },
         onOpen = { viewModel.openHotNews(it, owner) },
         onRetry = viewModel::retryHotNews,
-        onConfigure = { showSourceSettings = true },
+        onConfigure = onOpenSourceSettings,
     )
 }
 
@@ -456,8 +454,7 @@ internal fun HotNewsBoardStatusRow(
 }
 
 private fun isConfigureHotNewsError(board: HotNewsBoard, error: HotNewsError): Boolean =
-    error == HotNewsError.FEED_NOT_CONFIGURED ||
-        error == HotNewsError.X_AUTH_REQUIRED ||
+    hotNewsRetryReasonResource(board, error) == null ||
         (error == HotNewsError.FETCH_FAILED && board.platform == HotNewsPlatform.XIAOHONGSHU)
 
 private fun isTranslationHotNewsError(error: HotNewsError): Boolean =
@@ -466,26 +463,18 @@ private fun isTranslationHotNewsError(error: HotNewsError): Boolean =
         error == HotNewsError.TRANSLATION_NETWORK_FAILED
 
 @Composable
-private fun hotNewsErrorReason(board: HotNewsBoard, error: HotNewsError): String {
-    val i18n: I18nService = koinInject()
-    val feedOnly = board.platform == HotNewsPlatform.XIAOHONGSHU
-    return when (error) {
-        HotNewsError.FETCH_FAILED -> stringResource(
-            when {
-                feedOnly -> R.string.news_hotnews_feed_failed
-                board.items.isEmpty() -> R.string.news_hotnews_fetch_failed_empty
-                else -> R.string.news_hotnews_fetch_failed
-            },
-        )
-        HotNewsError.AI_NOT_CONFIGURED -> stringResource(R.string.news_hotnews_ai_missing)
-        HotNewsError.TRANSLATION_FAILED -> stringResource(R.string.news_hotnews_translation_failed)
-        HotNewsError.TRANSLATION_NETWORK_FAILED -> stringResource(R.string.news_hotnews_translation_network_failed)
-        HotNewsError.FEED_NOT_CONFIGURED -> i18n.t("news_sources.feed_required")
-        HotNewsError.X_AUTH_REQUIRED -> i18n.t("news_sources.x_auth_required")
-        HotNewsError.X_ACCESS_DENIED -> i18n.t("news_sources.x_access_denied")
-        HotNewsError.X_QUOTA_EXCEEDED -> i18n.t("news_sources.x_quota_exceeded")
-        HotNewsError.X_RATE_LIMITED -> i18n.t("news_sources.x_rate_limited")
-    }
+private fun hotNewsErrorReason(board: HotNewsBoard, error: HotNewsError): String =
+    hotNewsRetryReasonResource(board, error)?.let { stringResource(it) }
+        ?: koinInject<I18nService>().t("news_sources.feed_required")
+
+// No retry reason: this board needs an RSS feed rather than another fetch.
+private fun hotNewsRetryReasonResource(board: HotNewsBoard, error: HotNewsError): Int? = when (error) {
+    HotNewsError.FETCH_FAILED -> if (board.items.isEmpty()) R.string.news_hotnews_fetch_failed_empty else R.string.news_hotnews_fetch_failed
+    HotNewsError.AI_NOT_CONFIGURED -> R.string.news_hotnews_ai_missing
+    HotNewsError.TRANSLATION_FAILED -> R.string.news_hotnews_translation_failed
+    HotNewsError.TRANSLATION_NETWORK_FAILED -> R.string.news_hotnews_translation_network_failed
+    HotNewsError.FEED_NOT_CONFIGURED, HotNewsError.X_AUTH_REQUIRED, HotNewsError.X_ACCESS_DENIED,
+    HotNewsError.X_QUOTA_EXCEEDED, HotNewsError.X_RATE_LIMITED -> null
 }
 
 @Composable

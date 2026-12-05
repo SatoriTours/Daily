@@ -136,7 +136,10 @@ class WebpageParserService(
             return null
         }
         return try {
-            val extracted = existingArticleOriginalExtractedContent(article) ?: article.url?.let { extractContent(it) }
+            // Automatic recovery must not resolve an X favorite source and use official OAuth. It may
+            // reuse saved/RSS content or read the public page without account authorization; explicit
+            // user refresh/share continues to use extractContent().
+            val extracted = existingArticleOriginalExtractedContent(article) ?: article.url?.let { extractPublicArticle(it) }
             if (extracted != null) updateArticleAfterExtraction(article, extracted)
             processAiTasks(article.id, extracted)
             null
@@ -561,6 +564,14 @@ class WebpageParserService(
 
     /** Loads a public page without applying article-length gates; cancellation stops the WebView load. */
     suspend fun fetchPublicPage(url: String): ExtractedContent = contentFetcher.fetchPublicPage(url)
+
+    /** Public-only article read used by automatic recovery and background organizer supplements. */
+    suspend fun extractPublicArticle(url: String): ExtractedContent =
+        measureArticleProcessingStage("extraction") {
+            DiagnosticLog.diagnostics.operation(DiagnosticSource.PARSER) {
+                contentFetcher.extractPublicArticle(url)
+            }
+        }
 
     suspend fun refreshArticle(articleId: Long) {
         val article = articleRepo.getById(articleId)

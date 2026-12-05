@@ -29,7 +29,9 @@ import com.dailysatori.ui.feature.home.HomeScreen
 import com.dailysatori.ui.feature.profile.DataPrivacyScreen
 import com.dailysatori.ui.feature.article.ArticleListScreen
 import com.dailysatori.ui.feature.settings.taskcenter.TaskCenterScreen
+import com.dailysatori.ui.feature.settings.contentsources.XFavoritesRssSettingsScreen
 import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsScreen
+import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
 import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsScreen
 import com.dailysatori.ui.feature.settings.speech.SpeechSettingsScreen
 import com.dailysatori.ui.feature.settings.SettingsScreen
@@ -47,6 +49,7 @@ private const val ANIM_DURATION = 350
 private const val SELECTED_BOOK_ID_KEY = "selectedBookId"
 private const val SELECTED_VIEWPOINT_ID_KEY = "selectedViewpointId"
 private const val BOOK_ANALYSIS_MESSAGE_KEY = "bookAnalysisMessage"
+private const val X_RSS_SWITCHED_NOTICE_KEY = "xRssSwitchedNotice"
 
 @Composable
 fun DailySatoriNavHost(navController: NavHostController, settingsViewModel: SettingsViewModel) {
@@ -128,6 +131,8 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onIdeaTopics = { navController.navigate(IdeaTopicListRoute) },
                 onIdeaTopic = { navController.navigate(IdeaTopicDetailRoute(it)) },
                 onLedger = { navController.navigate(LedgerRoute) },
+                onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute) },
+                onOpenXFavoritesRss = { sourceId -> navController.navigate(XFavoritesRssSettingsRoute(sourceId)) },
                 settingsViewModel = settingsViewModel,
             )
         }
@@ -180,12 +185,22 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 navController.popBackStack()
             }
         }
-        measuredDestination<ProfileRoute>(performance) {
+        measuredDestination<ProfileRoute>(performance) { backStackEntry ->
+            val xRssSwitchedNotice by backStackEntry.savedStateHandle
+                .getStateFlow<String?>(X_RSS_SWITCHED_NOTICE_KEY, null)
+                .collectAsState()
             SettingsScreen(
                 viewModel = settingsViewModel,
                 onBack = { navController.popBackStack() },
                 onOpenArticleAiTasks = {
                     navController.navigate(TaskCenterRoute(initialType = com.dailysatori.service.asynctask.AsyncTaskType.article_ai.name))
+                },
+                onOpenXFavoritesRss = { sourceId ->
+                    navController.navigate(XFavoritesRssSettingsRoute(sourceId))
+                },
+                xRssSwitchedNotice = xRssSwitchedNotice,
+                onConsumeXRssSwitchedNotice = {
+                    backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
                 },
             )
         }
@@ -207,7 +222,48 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 lockFavoritesFilter = true,
             )
         }
-        measuredDestination<ProfileExternalFavoritesRoute>(performance) { ExternalFavoritesSettingsScreen(onBack = { navController.popBackStack() }) }
+        measuredDestination<ProfileExternalFavoritesRoute>(performance) { backStackEntry ->
+            val xRssSwitchedNotice by backStackEntry.savedStateHandle
+                .getStateFlow<String?>(X_RSS_SWITCHED_NOTICE_KEY, null)
+                .collectAsState()
+            ExternalFavoritesSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenXFavoritesRss = { sourceId ->
+                    navController.navigate(XFavoritesRssSettingsRoute(sourceId))
+                },
+                xRssSwitchedNotice = xRssSwitchedNotice,
+                onConsumeXRssSwitchedNotice = {
+                    backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
+                },
+            )
+        }
+        measuredDestination<HotNewsSettingsRoute>(performance) {
+            HotNewsSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        measuredDestination<XFavoritesRssSettingsRoute>(
+            performance,
+            enterTransition = {
+                slideInHorizontally(
+                    animationSpec = tween(ANIM_DURATION),
+                    initialOffsetX = { it },
+                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
+            },
+            exitTransition = {
+                slideOutHorizontally(
+                    animationSpec = tween(ANIM_DURATION),
+                    targetOffsetX = { it },
+                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
+            },
+        ) { backStackEntry ->
+            val route = backStackEntry.toRoute<XFavoritesRssSettingsRoute>()
+            XFavoritesRssSettingsScreen(
+                sourceId = route.sourceId,
+                onBack = { popXFavoritesRssEntry(navController, backStackEntry.id) },
+                onSwitched = { notice ->
+                    popXFavoritesRssEntry(navController, backStackEntry.id, notice)
+                },
+            )
+        }
         measuredDestination<RemoteNewsSettingsRoute>(performance) {
             RemoteNewsSettingsScreen(
                 onBack = { navController.popBackStack() },
@@ -368,12 +424,22 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                     targetOffsetX = { it },
                 ) + fadeOut(animationSpec = tween(ANIM_DURATION))
             },
-        ) {
+        ) { backStackEntry ->
+            val xRssSwitchedNotice by backStackEntry.savedStateHandle
+                .getStateFlow<String?>(X_RSS_SWITCHED_NOTICE_KEY, null)
+                .collectAsState()
             SettingsScreen(
                 viewModel = settingsViewModel,
                 onBack = { navController.popBackStack() },
                 onOpenArticleAiTasks = {
                     navController.navigate(TaskCenterRoute(initialType = com.dailysatori.service.asynctask.AsyncTaskType.article_ai.name))
+                },
+                onOpenXFavoritesRss = { sourceId ->
+                    navController.navigate(XFavoritesRssSettingsRoute(sourceId))
+                },
+                xRssSwitchedNotice = xRssSwitchedNotice,
+                onConsumeXRssSwitchedNotice = {
+                    backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
                 },
             )
         }
@@ -493,3 +559,19 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
 }
 
 fun shouldNavigateHomeAfterPop(popBackStackSucceeded: Boolean): Boolean = !popBackStackSucceeded
+
+/**
+ * Only the currently active X favorites RSS back-stack entry may deliver its completion notice to
+ * its parent and pop itself, preventing stale callbacks or exit transitions from popping the parent.
+ */
+internal fun popXFavoritesRssEntry(
+    navController: NavHostController,
+    entryId: String,
+    notice: String? = null,
+): Boolean {
+    if (navController.currentBackStackEntry?.id != entryId) return false
+    if (!notice.isNullOrBlank()) {
+        navController.previousBackStackEntry?.savedStateHandle?.set(X_RSS_SWITCHED_NOTICE_KEY, notice)
+    }
+    return navController.popBackStack()
+}

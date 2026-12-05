@@ -178,7 +178,7 @@ val appModule: Module = module {
         )
     }
     single { ArticleProcessingScheduler(androidContext(), get(), get(), get()) }
-    single { ExternalFavoriteSyncScheduler(androidContext(), get(), get()) }
+    single { ExternalFavoriteSyncScheduler(androidContext(), get(), get(), get()) }
     single { SharedPreferencesXOAuthSessionStore(androidContext()) }
     single {
         XOAuthCoordinator(

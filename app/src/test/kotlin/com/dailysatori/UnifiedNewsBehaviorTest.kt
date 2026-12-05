@@ -30,6 +30,17 @@ import com.dailysatori.service.unifiednews.sanitizeGeneratedUnifiedNewsContent
 import com.dailysatori.service.unifiednews.unifiedNewsWindowFor
 import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.service.remotenews.RemoteDigest
+import com.dailysatori.service.remotenews.RemoteNewsConfigValues
+import com.dailysatori.service.remotenews.RemoteNewsResult
+import com.dailysatori.service.remotenews.RemoteNewsService
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.runBlocking
 import com.dailysatori.ui.feature.remotenews.remoteArticleDetailPageContent
 import com.dailysatori.ui.feature.settings.SettingsPage
 import com.dailysatori.ui.feature.settings.groupPages
@@ -1367,19 +1378,58 @@ class UnifiedNewsBehaviorTest {
     }
 
     @Test
-    fun remoteNewsServiceFetchesTheConfiguredFeedUrlAsRss() {
+    fun remoteNewsServiceFetchesTheConfiguredFeedUrlAsRss() = runBlocking {
         val source = java.io.File("../shared/src/commonMain/kotlin/com/dailysatori/service/remotenews/RemoteNewsService.kt").readText()
 
         assertTrue(source.contains("fun fetchSourceArticles"))
         assertTrue(source.contains("val feedUrl = entryUrl(config)"))
-        assertTrue(source.contains("fetchFeedDocument(config, feedUrl, feedUrl, timeoutMillis, maxBytes)"))
+        assertTrue(
+            Regex("""fetchFeedDocument\s*\(\s*config\s*,\s*feedUrl\s*,\s*feedUrl\s*,\s*timeoutMillis\s*,\s*maxBytes\b""")
+                .containsMatchIn(source),
+            "fetchSourceArticles must delegate to fetchFeedDocument with the configured entry URL, timeout and byte budget",
+        )
         assertTrue(source.contains("parseRemoteFeedArticles"))
         assertTrue(source.contains("if (config.token.isNotBlank() && remoteFeedSameOrigin(url, entryUrl)) bearerAuth(config.token)"))
-        assertTrue(source.contains("readBounded(response, maxBytes)"), "a feed document is streamed under the byte budget")
         assertFalse(source.contains("fun fetchTopArticlesToday"))
         assertFalse(source.contains("buildTopArticlesTodayUrl"))
         assertTrue(source.contains("externalApiRootFromRemoteNewsUrl"))
-        assertTrue(source.contains("limit"))
+
+        // Behavioral contract: exact URL + query preserved, bearer token sent on same origin, RSS parsed under limit and maxBytes.
+        val requestedUrls = mutableListOf<String>()
+        val authHeaders = mutableListOf<String?>()
+        val feedXml = """<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel><title>Tech Feed</title>
+            <item><guid>a1</guid><title>Article One</title><link>https://news.example.test/p/1</link><description>Summary 1</description></item>
+            <item><guid>a2</guid><title>Article Two</title><link>https://news.example.test/p/2</link><description>Summary 2</description></item>
+            </channel></rss>"""
+        val client = HttpClient(MockEngine { request ->
+            requestedUrls += request.url.toString()
+            authHeaders += request.headers[HttpHeaders.Authorization]
+            respond(
+                content = feedXml,
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Xml.toString()),
+            )
+        })
+        val service = RemoteNewsService(client)
+        val configuredUrl = "https://news.example.test/rss.xml?channel=ai&lang=zh"
+        val ok = service.fetchSourceArticles(
+            config = RemoteNewsConfigValues(configuredUrl, "feed-secret-token"),
+            limit = 1,
+        )
+        assertTrue(ok is RemoteNewsResult.Success, "expected success but got $ok")
+        assertEquals(listOf(configuredUrl), requestedUrls)
+        assertEquals(listOf<String?>("Bearer feed-secret-token"), authHeaders)
+        assertEquals(1, ok.value.articles.size)
+        assertEquals("Article One", ok.value.articles.single().title)
+        assertNull(ok.value.pagination.next)
+
+        val tooLarge = service.fetchSourceArticles(
+            config = RemoteNewsConfigValues(configuredUrl, ""),
+            limit = 5,
+            maxBytes = 32,
+        )
+        assertTrue(tooLarge is RemoteNewsResult.Failure && tooLarge.code == "too_large", "expected too_large but got $tooLarge")
     }
 
     @Test
@@ -1651,8 +1701,8 @@ class UnifiedNewsBehaviorTest {
         assertFalse(settings.contains("小龙虾新闻设置"))
         assertTrue(settings.contains("SettingsPage.REMOTE_NEWS -> RemoteNewsSettingsScreen"))
         val sourcesEntry = settingsHomeEntries.single { it.title == "settings_design.sources" }
-        assertEquals(SettingsPage.HOT_NEWS, sourcesEntry.destination.page)
-        assertTrue(SettingsPage.REMOTE_NEWS in sourcesEntry.destination.page.groupPages())
+        assertEquals(SettingsPage.CONTENT_SOURCES, sourcesEntry.destination.page)
+        assertTrue(SettingsPage.REMOTE_NEWS in SettingsPage.HOT_NEWS.groupPages())
         assertTrue(searchSettings("remote news") { it }.any {
             it.destination.page == SettingsPage.REMOTE_NEWS
         })
@@ -1696,7 +1746,9 @@ class UnifiedNewsBehaviorTest {
     fun unifiedNewsSettingsBackReturnsToSummary() {
         val unified = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsScreen.kt").readText()
 
-        assertTrue(unified.contains("SettingsScreen(settingsViewModel, onBack = { viewModel.switchPage(UnifiedNewsPage.SUMMARY) })"))
+        val settingsRoute = unified.requiredSubstringAfter("UnifiedNewsPage.SETTINGS -> SettingsScreen(")
+            .requiredSubstringBefore("\n        )")
+        assertTrue(settingsRoute.contains("onBack = { viewModel.switchPage(UnifiedNewsPage.SUMMARY) }"))
     }
 
     @Test

@@ -27,6 +27,7 @@ import androidx.work.workDataOf
 import androidx.lifecycle.Observer
 import com.dailysatori.core.task.externalFavoriteSyncTaskPayloadJson
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.shared.db.External_favorite_source
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.asynctask.AsyncTaskStatus
@@ -36,7 +37,9 @@ import com.dailysatori.service.asynctask.AsyncTaskRunner
 import com.dailysatori.core.task.AsyncTaskLogStore
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
 import com.dailysatori.service.externalfavorites.FavoriteSyncProgress
+import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.externalfavorites.FavoriteSyncService
+import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.service.externalfavorites.FavoriteAuthException
 import com.dailysatori.service.externalfavorites.FavoriteRateLimitException
 import kotlinx.coroutines.CancellationException
@@ -75,6 +78,7 @@ class ExternalFavoriteSyncScheduler(
     private val context: Context,
     private val asyncTaskRepo: AsyncTaskRepository? = null,
     private val asyncTaskScheduler: AsyncTaskScheduler? = null,
+    private val sourceRepo: ExternalFavoriteSourceRepository? = null,
 ) {
     fun enqueueOrganization(sourceId: Long, afterTaskId: Long? = null): Long? {
         val repo = asyncTaskRepo ?: return null
@@ -125,6 +129,8 @@ class ExternalFavoriteSyncScheduler(
     internal suspend fun deliverLegacyWork(workId: UUID, sourceId: Long, mode: String, automatic: Boolean) {
         val repo = asyncTaskRepo ?: return
         legacyIngress.withLock {
+            val source = sourceRepo?.getById(sourceId)
+            if (source != null && externalFavoriteSourceRequiresRss(source)) return
             val work = WorkManager.getInstance(context).getWorkInfoByIdFlow(workId).first() ?: return
             if (work.state.isFinished) return
             // Older periodic requests carried exactly the same input as one-time work.
@@ -215,6 +221,7 @@ class ExternalFavoriteSyncScheduler(
     }
 
     fun enqueuePeriodic(source: External_favorite_source) {
+        if (externalFavoriteSourceRequiresRss(source)) return
         if (externalFavoriteShouldSchedulePeriodic(source.enabled, source.sync_interval_minutes)) {
             val interval = externalFavoriteAutomaticIntervalMinutes(source.provider, source.sync_interval_minutes)
             enqueuePeriodic(source.id, interval)
@@ -494,6 +501,9 @@ internal fun externalFavoriteSyncMode(value: String?): FavoriteSyncMode? =
 
 internal fun externalFavoriteShouldSchedulePeriodic(enabled: Long, intervalMinutes: Long): Boolean =
     enabled == 1L && intervalMinutes > 0L
+
+internal fun externalFavoriteSourceRequiresRss(source: External_favorite_source): Boolean =
+    source.provider == ExternalFavoriteProvider.X.id && !source.usesXRssTransport()
 
 internal fun externalFavoriteAutomaticIntervalMinutes(provider: String, configuredMinutes: Long): Long =
     if (provider == com.dailysatori.service.externalfavorites.ExternalFavoriteProvider.X.id) {

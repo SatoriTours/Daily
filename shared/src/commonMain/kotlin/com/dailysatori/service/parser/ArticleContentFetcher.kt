@@ -17,6 +17,7 @@ import com.dailysatori.service.externalfavorites.withXContentFetchSession
 import com.dailysatori.service.externalfavorites.xArticleOwningPostId
 import com.dailysatori.service.externalfavorites.xIsArticle
 import com.dailysatori.service.externalfavorites.xOfficialContentRequestLimit
+import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.service.externalfavorites.xPostIdFromStatusUrl
 import io.ktor.http.URLBuilder
 import io.ktor.http.takeFrom
@@ -31,6 +32,8 @@ internal class ArticleContentFetcher(
     private val externalFavoriteSourceRepo: ExternalFavoriteSourceRepository,
     private val xBookmarksConnector: XBookmarksConnector,
     private val externalFavoriteItemRepo: ExternalFavoriteItemRepository?,
+    /** Test/alternative loader seam; production uses the public WebView loader below. */
+    private val publicPageExtractor: (suspend (String) -> ExtractedContent)? = null,
 ) {
     private val log = Logger.withTag("WebpageParser")
 
@@ -50,6 +53,31 @@ internal class ArticleContentFetcher(
                 if (isXArticleUrl(url)) throw e
                 failedExtractionFallback(url)
             }
+        }
+    }
+
+    /**
+     * Public-only article extraction. It never resolves an X favorite source or calls the official X
+     * API, but keeps the same retry/cancellation, error logging and usable-article gate as the normal
+     * extractor. X URLs require already saved/RSS content and are not scraped here.
+     */
+    suspend fun extractPublicArticle(url: String): ExtractedContent = withContext(Dispatchers.Default) {
+        if (isTwitterStatusUrl(url) || isXArticleUrl(url)) {
+            throw IllegalStateException("X article requires saved or RSS content")
+        }
+        try {
+            retryTransientFailure(
+                maxAttempts = ARTICLE_EXTRACTION_MAX_ATTEMPTS,
+                initialDelayMs = ARTICLE_EXTRACTION_RETRY_DELAY_MS,
+                shouldRetry = ::isRetryableArticleExtractionFailure,
+            ) {
+                val extracted = publicPageExtractor?.invoke(url) ?: fetchPublicPageOnce(url)
+                extracted.copy(content = usableArticleContentOrThrow(extracted.content, url))
+            }
+        } catch (e: Exception) {
+            if (!shouldPersistArticleProcessingError(e)) throw e
+            log.e { webpageExtractionFailureLogMessage(url, e) }
+            failedExtractionFallback(url)
         }
     }
 
@@ -103,12 +131,16 @@ internal class ArticleContentFetcher(
         val reference = if (articleUrl != null) externalFavoriteItemRepo?.findXArticleReference(articleUrl)
             ?: throw IllegalStateException("未找到 X 文章对应的父推文，请先同步收藏后重试")
         else xPostIdFromStatusUrl(url)?.let { externalFavoriteItemRepo?.findXPostReference(it) }
+        val referenceSource = reference?.source_id?.let { externalFavoriteSourceRepo.getById(it) }
+        if (referenceSource?.usesXRssTransport() == true) {
+            throw IllegalStateException("该 X 收藏来源已切换为私有 RSS，不能使用官方授权补全")
+        }
         val expectedArticle = articleUrl != null || reference?.let {
             xIsArticle(it.canonical_url, favoriteMetadata(it.normalized_json)) || favoriteHasArticleCache(it)
         } == true
         val postId = if (expectedArticle && reference != null) xArticleOwningPostId(reference) else xPostIdFromStatusUrl(url)
         if (postId == null) throw IllegalStateException("未找到有效的父推文，请先同步收藏后重试")
-        val config = reference?.source_id?.let { externalFavoriteSourceRepo.getById(it)?.config_json }.orEmpty()
+        val config = referenceSource?.config_json.orEmpty()
         return withXContentFetchSession(xOfficialContentRequestLimit(config)) {
             val draft = xBookmarksConnector.fetchPostById(null, postId, expectedArticle = expectedArticle) {
                 resolveXSource(reference)
@@ -121,12 +153,27 @@ internal class ArticleContentFetcher(
     }
 
     private suspend fun resolveXSource(reference: com.dailysatori.shared.db.External_favorite_item?): com.dailysatori.shared.db.External_favorite_source {
-        val source = if (reference != null) externalFavoriteSourceRepo.getById(reference.source_id)
-            ?.takeIf { it.provider == ExternalFavoriteProvider.X.id && it.enabled == 1L }
-            ?: throw IllegalStateException("该收藏所属 X 来源已删除或停用")
-        else externalFavoriteSourceRepo.getEnabled().filter { it.provider == ExternalFavoriteProvider.X.id }.singleOrNull()
-            ?: throw IllegalStateException("无法确定 X 授权来源，请先同步该链接的收藏")
+        val source = if (reference != null) {
+            externalFavoriteSourceRepo.getById(reference.source_id)
+                ?.takeIf {
+                    it.provider == ExternalFavoriteProvider.X.id &&
+                        it.enabled == 1L &&
+                        !it.usesXRssTransport()
+                }
+                ?: throw IllegalStateException("该收藏所属 X 来源已切换为私有 RSS、删除或停用，不能使用官方授权补全")
+        } else {
+            externalFavoriteSourceRepo.getEnabled()
+                .filter { it.provider == ExternalFavoriteProvider.X.id && !it.usesXRssTransport() }
+                .singleOrNull()
+                ?: throw IllegalStateException("无法确定可用的 X 官方授权来源，请先同步该链接的收藏")
+        }
         return xBookmarksConnector.refreshAuth(source).also { refreshed ->
+            // Re-read the row after refresh may have suspended; a stale refreshed copy is not authority.
+            if (externalFavoriteSourceRepo.getById(source.id)?.usesXRssTransport() == true ||
+                refreshed.usesXRssTransport()
+            ) {
+                throw IllegalStateException("该 X 收藏来源已切换为私有 RSS，已停止官方请求")
+            }
             if (refreshed.auth_json != source.auth_json) externalFavoriteSourceRepo.updateAuthJson(source.id, refreshed.auth_json)
         }
     }

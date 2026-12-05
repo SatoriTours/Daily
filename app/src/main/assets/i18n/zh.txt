@@ -1119,6 +1119,7 @@ speech_test.timeout	测试失败：30 秒内未完成转写。请检查网络和
 speech_test.network	测试失败：无法读取音频或连接服务。请检查文件访问权限、网络和代理设置后重试。
 speech_test.rejected	测试失败：服务拒绝请求或未返回有效转写文字。请检查音频格式、模型权限及服务商配置后重试。
 settings_design.hot_news	核心平台
+settings_design.hot_news_hint	核心平台与热点源
 settings_design.news_hint	配置远程新闻服务
 settings_design.auth	授权管理
 settings_design.auth_hint	短信、通知的读取授权与来源
@@ -1524,36 +1525,24 @@ auth.records	处理记录
 auth.records_hint	未识别或被忽略的信息都在这里：可以补建待办、补建账目、重新识别，或交给 AI 二次处理
 auth.retention	原文保留
 auth.retention_hint	收到的新信息原文会加密保存在本机，包括暂时没有识别结果的内容，便于以后用新算法重新识别；处理记录里可以查看和逐条清除，清除后不影响已生成的待办与账目。
-news_sources.title	内容来源
-news_sources.intro	核心平台默认启用；关闭后停止后续获取，并从新生成的精选中排除。历史精选会保留。补充订阅默认关闭。
+news_sources.title	平台 RSS
+news_sources.intro	只读取配置的 RSS / Atom，按订阅顺序显示。
 news_sources.core	核心平台
 news_sources.supplemental	补充订阅
-news_sources.official_first	优先从平台官方接口或网页获取，失败时使用 RSSHub 订阅。
-news_sources.x_hint	复用已启用的 X 收藏来源授权，通过官方趋势与搜索获取近 24 小时帖子，按互动量排序。每次最多 20 帖，沿用 15 分钟缓存，按 X 官方规则计费。登录授权的个性化趋势需要 X Premium；应用 Bearer Token 使用全球趋势。
-news_sources.x_manage_auth	管理 X 授权
-news_sources.x_auth_required	请启用 X 收藏来源；必要时重新登录。
-news_sources.x_access_denied	X 官方 API 无访问权限，请检查令牌类型、应用权限和 X Premium 资格；已有榜单仍保留。
-news_sources.x_quota_exceeded	X 官方 API 额度不足，请在 X 开发者控制台检查余额；已有榜单仍保留。
-news_sources.x_rate_limited	X 官方 API 请求受限，请稍后重试；已有榜单仍保留。
-news_sources.x_fetch_failed	X 官方 API 获取失败，请检查网络或授权；不会回退 RSS。
-news_sources.xiaohongshu_hint	填写 RSSHub 小红书用户或专辑订阅地址，需指定用户／专辑 ID；当前没有全站热榜路由。
-news_sources.linuxdo_hint	优先读取 Linux DO 官方 RSS；若受访问限制，可填写已配置 Linux DO 的 RSSHub Discourse 路由。
-news_sources.toutiao_hint	优先读取今日头条热榜；RSSHub 备用为热点频道订阅，顺序不代表热榜排名。
-news_sources.supplemental_hint	直接读取媒体官方 RSS。
-news_sources.configured	订阅已配置 · 修改
+news_sources.rss_ready	RSS 已配置
+news_sources.configured	修改 RSS
 news_sources.edit_feed	配置 RSS 订阅
 news_sources.feed_address	RSS / Atom 完整地址
-news_sources.feed_hint	填写完整 HTTP(S) 地址，可使用自建 RSSHub。支持直连的来源留空仍使用平台接口；小红书必须填写订阅地址。X 使用官方 API，无需订阅地址。补充订阅使用此地址直连。
 news_sources.rsshub_docs	查看 RSSHub 路由文档
 news_sources.test	测试获取
 news_sources.testing	测试中…
 news_sources.test_success	%s：成功获取 %d 条内容
-news_sources.test_failed	获取失败，请检查订阅地址、网络，以及 RSSHub 实例所需的凭据配置。
+news_sources.test_failed	读取订阅失败，请检查地址和网络。
 news_sources.save_failed	保存失败，请重试。
 news_sources.invalid_url	请输入完整 HTTP(S) 地址，不支持包含用户名或密码的地址。
 news_sources.defaults	恢复默认地址
-news_sources.feed_required	请在设置 → 内容来源 → 核心平台中配置 RSSHub 订阅地址。
-news_sources.all_disabled	尚未启用内容来源，可在设置 → 内容来源中开启。
+news_sources.feed_required	请先在平台设置中配置 RSS 地址。
+news_sources.all_disabled	尚未启用平台 RSS。
 news_sources.subscription	RSS 订阅 · 按订阅顺序
 article_ai.processing	处理中
 article_ai.queue_paused	文章 AI 已暂停

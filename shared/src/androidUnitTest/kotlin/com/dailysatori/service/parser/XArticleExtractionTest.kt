@@ -51,10 +51,9 @@ class XArticleExtractionTest {
             val own = sources.save(provider = "x", displayName = "Second", accountId = "2", accountName = "second", authJson = """{"access_token":"second-token"}""", enabled = true)
             val items = ExternalFavoriteItemRepository(db)
             val (item, _) = items.upsertDraft(own, com.dailysatori.service.externalfavorites.XArticleCacheTest.draft("123"))
-            val resolver = com.dailysatori.service.externalfavorites.DefaultExternalFavoriteSupplementResolver(sources,
-                XBookmarksConnector(client), parser(db, sources, client))
+            val resolver = com.dailysatori.service.externalfavorites.DefaultExternalFavoriteSupplementResolver(parser(db, sources, client))
             val input = com.dailysatori.service.externalfavorites.ExternalFavoriteAiInput("x", "Article", item.text, "Writer", null, item.canonical_url!!)
-            assertTrue(resolver.resolve(item, input)?.articleContentComplete == true)
+            assertNull(resolver.resolve(item, input))
         }
     }
 
@@ -68,10 +67,9 @@ class XArticleExtractionTest {
                 normalizedJson = """{"primary_url":"https://x.com/writer/status/123","canonical_tweet_url":"https://x.com/writer/status/123"}"""))
             items.cacheContentIfUnchanged(item, com.dailysatori.service.externalfavorites.XArticleCacheTest.fullBody()) { true }
             val cached = items.getBySourceExternalId(sourceId, "123")!!
-            val resolver = com.dailysatori.service.externalfavorites.DefaultExternalFavoriteSupplementResolver(sources,
-                XBookmarksConnector(client), parser(db, sources, client))
+            val resolver = com.dailysatori.service.externalfavorites.DefaultExternalFavoriteSupplementResolver(parser(db, sources, client))
             val input = com.dailysatori.service.externalfavorites.ExternalFavoriteAiInput("x", "Article", cached.text, "Writer", null, cached.canonical_url!!)
-            assertTrue(resolver.resolve(cached, input)?.articleContentComplete == true)
+            assertNull(resolver.resolve(cached, input))
         }
     }
 

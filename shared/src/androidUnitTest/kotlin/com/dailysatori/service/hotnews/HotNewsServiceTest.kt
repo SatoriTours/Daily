@@ -16,31 +16,23 @@ import kotlinx.datetime.Clock
 import kotlin.test.*
 
 class HotNewsServiceTest {
-    @Test fun hackerNewsKeepsPlatformRankAndDiscussionWhenAnItemIsDeleted() = runBlocking {
+    @Test fun hackerNewsConfiguredRssKeepsSubscriptionOrderAndNoDirectApi() = runBlocking {
+        val requests = mutableListOf<String>()
         val client = HttpClient(MockEngine { request ->
-            respond(when (request.url.encodedPath) {
-                "/v0/topstories.json" -> "[11,12,13]"
-                "/v0/item/11.json" -> """{"id":11,"title":"A document tool","url":"https://example.com/a","type":"story","score":123,"descendants":42}"""
-                "/v0/item/12.json" -> """{"id":12,"deleted":true}"""
-                else -> """{"id":13,"title":"Ask HN: Reading tools","type":"story","text":"<p>What do you use?</p>"}"""
-            })
+            requests += request.url.toString()
+            respond("""<rss version="2.0"><channel>
+                <item><guid>11</guid><title>A document tool</title><link>https://example.com/a</link><description>Body 11</description></item>
+                <item><guid>13</guid><title>Ask HN: Reading tools</title><link>https://news.ycombinator.com/item?id=13</link><description>Body 13</description></item>
+            </channel></rss>""")
         })
-        val items = HotNewsClient(client).fetch(HotNewsPlatform.HACKER_NEWS)
-        assertEquals(listOf(1, 3), items.map { it.rank })
-        assertEquals("https://news.ycombinator.com/item?id=11", items.first().discussionUrl)
-        assertEquals("https://news.ycombinator.com/item?id=13", items.last().url)
-        assertEquals("123", items.first().heat)
+        val items = HotNewsClient(client).fetch(
+            HotNewsPlatform.HACKER_NEWS,
+            "https://feed.example/hackernews.rss",
+        )
+        assertEquals(listOf(1, 2), items.map { it.rank })
+        assertTrue(items.all { it.fromFeed })
+        assertEquals(listOf("https://feed.example/hackernews.rss"), requests)
         client.close()
-    }
-
-    @Test fun githubExtractsDescriptionAndDailyGrowthWithoutUsingTotalStarsAsRank() {
-        val items = parseGithubHotNews("""<article class="Box-row"><h2><a href="/acme/docs">acme / docs</a></h2>
-            <p>Convert documents into Markdown</p><a href="/acme/docs/stargazers">12,345</a>
-            <span class="float-sm-right">678 stars today</span></article>""")
-        assertEquals("acme/docs", items.single().id)
-        assertEquals("Convert documents into Markdown", items.single().description)
-        assertEquals("678", items.single().heat)
-        assertEquals(1, items.single().rank)
     }
 
     @Test fun failedRefreshRetainsChineseCacheAndUnchangedContentIsNotTranslatedAgain() = runBlocking {
@@ -50,7 +42,9 @@ class HotNewsServiceTest {
             var translations = 0
             val http = HttpClient(MockEngine {
                 if (fail) respond("unavailable", HttpStatusCode.ServiceUnavailable)
-                else respond("""[{"id":8,"title":"A personal reading tool","url":"https://v2ex.com/t/8","content":"Body","replies":12}]""")
+                else respond("""<rss version="2.0"><channel><item><guid>8</guid>
+                    <title>A personal reading tool</title><link>https://v2ex.com/t/8</link>
+                    <description>Body</description></item></channel></rss>""")
             })
             val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
             val service = HotNewsService(HotNewsClient(http), store, { items ->

@@ -343,6 +343,25 @@ class HotNewsLayoutTest {
     }
 
     @Test
+    fun retiredXErrorsOpenFeedSettingsInsteadOfRetrying() {
+        for (error in listOf(HotNewsError.X_ACCESS_DENIED, HotNewsError.X_QUOTA_EXCEEDED, HotNewsError.X_RATE_LIMITED)) {
+            var configured = 0
+            val layout = render {
+                HotNewsBoardStatusRow(
+                    board = HotNewsBoard(HotNewsPlatform.X, error = error),
+                    showPlatformPrefix = false,
+                    onRetry = { kotlin.test.fail("Unexpected retry for $error") },
+                    onConfigure = { configured++ },
+                )
+            }
+            generateSequence(layout.text("配置来源")) { it.parent }
+                .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
+                .config[SemanticsActions.OnClick].action!!.invoke()
+            assertEquals(1, configured, error.name)
+        }
+    }
+
+    @Test
     fun searchMatchesStayAboveEmptyFailedBoardsWhilePreservingConfigureAction() {
         val xhsBoard = HotNewsBoard(HotNewsPlatform.XIAOHONGSHU, items = emptyList(), error = HotNewsError.FEED_NOT_CONFIGURED)
         val ghBoard = HotNewsBoard(

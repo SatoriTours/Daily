@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
+import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
 import com.dailysatori.ui.component.settings.matchesSettingsQuery
 import com.dailysatori.ui.component.settings.SettingsSearchEmptyState
@@ -78,26 +79,29 @@ import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 
 @Composable
-fun ExternalFavoritesSettingsScreen(onBack: () -> Unit) {
+fun ExternalFavoritesSettingsScreen(
+    onBack: () -> Unit,
+    initialOpenGitHub: Boolean = false,
+    onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
+    xRssSwitchedNotice: String? = null,
+    onConsumeXRssSwitchedNotice: () -> Unit = {},
+) {
     val viewModel: ExternalFavoritesSettingsViewModel = koinViewModel()
     val state = viewModel.state.collectAsStateWithLifecycle().value
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var showAddPage by remember { mutableStateOf(false) }
-    val connectX = {
-        viewModel.createXAuthorizationUrl()?.let { url ->
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            }.onFailure {
-                viewModel.showMessage("无法打开授权页面，请确认设备已安装浏览器")
-            }.isSuccess
-        } ?: false
-    }
+    var showAddPage by rememberSaveable { mutableStateOf(initialOpenGitHub) }
     val openAddPage = { viewModel.finishEditing(); showAddPage = true }
     val closeFormPage = { viewModel.finishEditing(); showAddPage = false }
 
     BackHandler(enabled = showAddPage) {
-        closeFormPage()
+        if (initialOpenGitHub && state.editingSourceId == null) onBack() else closeFormPage()
+    }
+
+    LaunchedEffect(xRssSwitchedNotice) {
+        val notice = xRssSwitchedNotice ?: return@LaunchedEffect
+        viewModel.load()
+        viewModel.showMessage(notice)
+        onConsumeXRssSwitchedNotice()
     }
 
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -116,15 +120,12 @@ fun ExternalFavoritesSettingsScreen(onBack: () -> Unit) {
         ExternalFavoriteAddServicePage(
             state = state,
             viewModel = viewModel,
-            onBack = closeFormPage,
-            onConnectX = {
-                val clientIdSaved = viewModel.saveXOAuthClientIdForConnect()
-                val authorizationLaunched = if (clientIdSaved) connectX() else false
-                if (externalFavoriteShouldCloseAddPageAfterConnect(clientIdSaved, authorizationLaunched)) {
-                    showAddPage = false
+            onBack = { if (initialOpenGitHub && state.editingSourceId == null) onBack() else closeFormPage() },
+            onConnectGitHub = {
+                viewModel.connectGitHub {
+                    if (initialOpenGitHub && state.editingSourceId == null) onBack() else showAddPage = false
                 }
             },
-            onConnectGitHub = { viewModel.connectGitHub { showAddPage = false } },
         )
     } else {
         ExternalFavoriteSourceListPage(
@@ -132,7 +133,16 @@ fun ExternalFavoritesSettingsScreen(onBack: () -> Unit) {
             viewModel = viewModel,
             onBack = onBack,
             openAddPage = openAddPage,
-            openEditPage = { sourceId -> viewModel.beginEdit(sourceId); showAddPage = true },
+            canOpenXSettings = externalFavoriteCanOpenXSettingsAction(onOpenXFavoritesRss != null),
+            openEditPage = { sourceId ->
+                val target = state.sources.firstOrNull { it.id == sourceId }?.source
+                if (target?.provider == ExternalFavoriteProvider.X.id) {
+                    onOpenXFavoritesRss?.invoke(sourceId)
+                } else {
+                    viewModel.beginEdit(sourceId)
+                    showAddPage = true
+                }
+            },
         )
     }
 }
@@ -143,6 +153,7 @@ private fun ExternalFavoriteSourceListPage(
     viewModel: ExternalFavoritesSettingsViewModel,
     onBack: () -> Unit,
     openAddPage: () -> Unit,
+    canOpenXSettings: Boolean,
     openEditPage: (Long) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -179,6 +190,7 @@ private fun ExternalFavoriteSourceListPage(
                 state = state.copy(sources = visibleSources),
                 viewModel = viewModel,
                 openAddPage = openAddPage,
+                canOpenXSettings = canOpenXSettings,
                 openEditPage = openEditPage,
                 modifier = modifier,
             )
@@ -191,12 +203,9 @@ private fun ExternalFavoriteAddServicePage(
     state: ExternalFavoritesSettingsState,
     viewModel: ExternalFavoritesSettingsViewModel,
     onBack: () -> Unit,
-    onConnectX: () -> Unit,
     onConnectGitHub: () -> Unit,
 ) {
     val editingSource = state.editingSourceId?.let { id -> state.sources.firstOrNull { it.id == id }?.source }
-    val showGitHub = editingSource == null || editingSource.provider == ExternalFavoriteProvider.GITHUB.id
-    val showX = editingSource == null || editingSource.provider == ExternalFavoriteProvider.X.id
     AppScaffold(
         title = externalFavoriteFormPageTitle(editingSource != null),
         onBack = onBack,
@@ -211,31 +220,19 @@ private fun ExternalFavoriteAddServicePage(
             verticalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
             ExternalFavoriteAddHelperCard(editing = editingSource != null)
-            if (showGitHub) {
-                Text("GitHub Stars", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
-                    value = state.gitHubToken,
-                    onValueChange = viewModel::updateGitHubToken,
-                    label = { Text("GitHub Personal Access Token") },
-                    supportingText = { Text("验证成功后才会替换原 Token；已有收藏不会删除") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(onClick = onConnectGitHub, enabled = !state.connectingGitHub, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.Bookmark, contentDescription = null)
-                    Text(if (state.connectingGitHub) "正在验证…" else if (editingSource != null) "验证并保存" else "连接 GitHub 并同步 Stars")
-                }
-            }
-            if (showX) {
-                Text("X 收藏", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(value = state.xOAuthClientId, onValueChange = viewModel::updateXOAuthClientId,
-                    label = { Text(externalFavoriteXClientIdLabel()) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                ExternalFavoriteAddNotes()
-                Button(onClick = onConnectX, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.Bookmark, contentDescription = null)
-                    Text(if (editingSource != null) "重新授权并保存" else externalFavoriteConnectXActionLabel())
-                }
+            Text("GitHub Stars", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                value = state.gitHubToken,
+                onValueChange = viewModel::updateGitHubToken,
+                label = { Text("GitHub Personal Access Token") },
+                supportingText = { Text("验证成功后才会替换原 Token；已有收藏不会删除") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(onClick = onConnectGitHub, enabled = !state.connectingGitHub, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Bookmark, contentDescription = null)
+                Text(if (state.connectingGitHub) "正在验证…" else if (editingSource != null) "验证并保存" else "连接 GitHub 并同步 Stars")
             }
             state.message?.takeIf { it.isNotBlank() }?.let { ExternalFavoriteMessage(it) }
             TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
@@ -375,6 +372,7 @@ private fun ExternalFavoriteSourceList(
     state: ExternalFavoritesSettingsState,
     viewModel: ExternalFavoritesSettingsViewModel,
     openAddPage: () -> Unit,
+    canOpenXSettings: Boolean,
     openEditPage: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -409,6 +407,7 @@ private fun ExternalFavoriteSourceList(
                 onToggleEnabled = { viewModel.toggleEnabled(source.id, it) },
                 onReconnect = { openEditPage(source.id) },
                 onEdit = { openEditPage(source.id) },
+                canOpenXSettings = canOpenXSettings,
                 onDelete = { pendingDeleteSourceId = source.id },
             )
         }
@@ -471,9 +470,14 @@ private fun ExternalFavoriteSourceCard(
     onToggleEnabled: (Boolean) -> Unit,
     onReconnect: () -> Unit,
     onEdit: () -> Unit,
+    canOpenXSettings: Boolean = true,
     onDelete: () -> Unit,
 ) {
     val source = item.source
+    val isXSource = source.provider == ExternalFavoriteProvider.X.id
+    val isXRss = source.usesXRssTransport()
+    val needsXRss = isXSource && !isXRss
+    val configureX = needsXRss || (isXSource && item.health == ExternalSourceHealth.needs_auth)
     var menuExpanded by remember { mutableStateOf(false) }
     var showProgress by remember { mutableStateOf(false) }
     var confirmRescan by remember { mutableStateOf(false) }
@@ -539,7 +543,7 @@ private fun ExternalFavoriteSourceCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                ExternalFavoriteHealthPill(item.health, syncWork)
+                ExternalFavoriteHealthPill(item.health, syncWork, if (needsXRss) "待配置 RSS" else null)
             }
 
             if (syncWork != null && syncWork.active) {
@@ -570,6 +574,8 @@ private fun ExternalFavoriteSourceCard(
                 Button(
                     onClick = if (syncing) {
                         { showProgress = true }
+                    } else if (configureX) {
+                        onEdit
                     } else when (item.health) {
                         ExternalSourceHealth.paused -> {
                             { onToggleEnabled(true) }
@@ -577,7 +583,11 @@ private fun ExternalFavoriteSourceCard(
                         ExternalSourceHealth.needs_auth -> onReconnect
                         else -> onSyncNow
                     },
-                    enabled = externalFavoriteSyncActionEnabled(item.health, item.enabled, syncWork),
+                    enabled = if (!syncing && configureX) {
+                        canOpenXSettings
+                    } else {
+                        externalFavoriteSyncActionEnabled(item.health, item.enabled, syncWork)
+                    },
                     colors = if (syncing) {
                         ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
@@ -589,33 +599,47 @@ private fun ExternalFavoriteSourceCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(
-                        if (item.health == ExternalSourceHealth.needs_auth && !syncing) Icons.Default.Link else Icons.Default.Refresh,
+                        if (!syncing && (configureX || item.health == ExternalSourceHealth.needs_auth)) Icons.Default.Link else Icons.Default.Refresh,
                         contentDescription = null,
                     )
-                    Text(externalFavoriteSyncActionLabel(item.health, syncWork))
+                    Text(
+                        if (!syncing && configureX) {
+                            if (isXRss) "配置私有 RSS" else "切换为私有 RSS"
+                        } else {
+                            externalFavoriteSyncActionLabel(item.health, syncWork)
+                        },
+                    )
                 }
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(MoreActionsIcon, contentDescription = "更多")
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("编辑连接") },
-                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                            enabled = !syncing,
-                            onClick = { menuExpanded = false; onEdit() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(externalFavoriteFullSyncMenuLabel()) },
-                            leadingIcon = {
-                                Icon(Icons.Default.Refresh, contentDescription = null)
-                            },
-                            enabled = externalFavoriteCanRunSyncAction(item.health, item.enabled) && !syncing,
-                            onClick = {
-                                menuExpanded = false
-                                confirmRescan = true
-                            },
-                        )
+                        if (!isXSource || canOpenXSettings) {
+                            DropdownMenuItem(
+                                text = { Text(when {
+                                    isXRss -> "配置私有 RSS"
+                                    isXSource -> "切换为私有 RSS"
+                                    else -> "编辑连接"
+                                }) },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                enabled = !syncing,
+                                onClick = { menuExpanded = false; onEdit() },
+                            )
+                        }
+                        if (!isXSource) {
+                            DropdownMenuItem(
+                                text = { Text(externalFavoriteFullSyncMenuLabel()) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Refresh, contentDescription = null)
+                                },
+                                enabled = externalFavoriteCanRunSyncAction(item.health, item.enabled) && !syncing,
+                                onClick = {
+                                    menuExpanded = false
+                                    confirmRescan = true
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(externalFavoriteToggleSyncMenuLabel(item.enabled)) },
                             leadingIcon = {
@@ -665,9 +689,10 @@ private fun ExternalFavoriteProviderBadge(provider: String) {
 }
 
 @Composable
-private fun ExternalFavoriteHealthPill(health: ExternalSourceHealth, syncWork: ExternalFavoriteSyncWorkUi? = null) {
+private fun ExternalFavoriteHealthPill(health: ExternalSourceHealth, syncWork: ExternalFavoriteSyncWorkUi? = null, label: String? = null) {
     val color = when {
         syncWork?.active == true -> MaterialTheme.colorScheme.primary
+        label != null -> MaterialTheme.colorScheme.tertiary
         health == ExternalSourceHealth.healthy -> MaterialTheme.colorScheme.primary
         health == ExternalSourceHealth.never_synced || health == ExternalSourceHealth.limited -> MaterialTheme.colorScheme.tertiary
         health == ExternalSourceHealth.needs_auth || health == ExternalSourceHealth.failing -> MaterialTheme.colorScheme.error
@@ -689,7 +714,7 @@ private fun ExternalFavoriteHealthPill(health: ExternalSourceHealth, syncWork: E
                     .clip(RoundedCornerShape(Radius.circular))
                     .background(color),
             )
-            Text(externalFavoriteEffectiveHealthLabel(health, syncWork), style = MaterialTheme.typography.labelSmall, color = color)
+            Text(label ?: externalFavoriteEffectiveHealthLabel(health, syncWork), style = MaterialTheme.typography.labelSmall, color = color)
         }
     }
 }
@@ -840,8 +865,8 @@ private fun ExternalFavoriteEmptyConnectionCard(message: String?, onAction: () -
 private fun ExternalFavoriteConnectionSteps() {
     ExternalFavoriteStepList(
         steps = listOf(
-            "1" to "在 X Developer Portal 配置回调地址 dailysatori://oauth/x。",
-            "2" to "填写 X OAuth Client ID，打开浏览器完成授权。",
+            "1" to "连接 GitHub Stars：填写只读 Personal Access Token，即可通过 GitHub API 同步 Star 列表。",
+            "2" to "已有 X 收藏可在“内容来源”中切换为私有 RSS，旧收藏与文章完整保留。",
             "3" to "同步结果进入本地文章库，后续由 AI 整理标题、摘要和标签。",
         ),
     )
@@ -877,6 +902,8 @@ private fun ExternalFavoriteStepList(steps: List<Pair<String, String>>) {
         }
     }
 }
+
+internal fun externalFavoriteCanOpenXSettingsAction(hasCallback: Boolean): Boolean = hasCallback
 
 @Composable
 private fun ExternalFavoriteMessage(message: String) {

@@ -6,6 +6,7 @@ import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
+import com.dailysatori.service.externalfavorites.FavoriteRssRequiredException
 import com.dailysatori.service.externalfavorites.FavoriteSyncService
 import com.dailysatori.service.externalfavorites.XFavoriteAuthException
 import com.dailysatori.service.externalfavorites.XFavoriteRateLimitException
@@ -69,6 +70,8 @@ class ExternalFavoriteSyncTaskHandler(
             AsyncTaskExecutionResult.Success()
         } catch (error: CancellationException) {
             throw error
+        } catch (error: FavoriteRssRequiredException) {
+            AsyncTaskExecutionResult.PermanentFailure("rss_required", error.message.orEmpty().ifBlank { "待配置收藏 RSS" })
         } catch (error: XFavoriteAuthException) {
             AsyncTaskExecutionResult.PermanentFailure("auth_failed", error.message.orEmpty().ifBlank { "X 授权失败" })
         } catch (error: XFavoriteRateLimitException) {

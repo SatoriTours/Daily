@@ -19,7 +19,7 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HotNewsSettingsViewModelTest {
-    @Test fun editorRejectsInvalidAddressesThenPersistsValidFeedAndEnabledState() = withModel { model, service ->
+    @Test fun editorRejectsInvalidAddressesThenPersistsValidFeedAndEnabledState() = withModel { model, service, _ ->
         model.edit(HotNewsPlatform.XIAOHONGSHU)
         model.updateFeedUrl("javascript:alert(1)")
         model.saveFeedUrl()
@@ -36,25 +36,30 @@ class HotNewsSettingsViewModelTest {
         assertFalse(service.preferences.value.source(HotNewsPlatform.XIAOHONGSHU).enabled)
     }
 
-    @Test fun connectionTestReturnsCountWithoutTranslatingOrChangingBoardCache() = withModel { model, service ->
+    @Test fun xFeedEditorPersistsTheAddressAndProbesOnlyThatFeedWithoutTranslation() = withModel { model, service, requests ->
+        model.edit(HotNewsPlatform.X)
+        assertEquals(HotNewsPlatform.X, model.state.value.editor)
+        model.updateFeedUrl("https://feeds.example/x?channel=tech")
+        model.saveFeedUrl()
+        withTimeout(5_000) { model.state.first { !it.saving && it.editor == null } }
+        assertEquals("https://feeds.example/x?channel=tech", service.preferences.value.source(HotNewsPlatform.X).feedUrl)
         model.test(HotNewsPlatform.X)
         val result = withTimeout(5_000) { model.state.first { it.testing == null && it.message != null } }
         assertEquals("X：成功获取 1 条内容", result.message)
+        assertEquals(listOf("https://feeds.example/x?channel=tech"), requests)
         assertTrue(service.boards.value.all { it.items.isEmpty() })
     }
 
-    @Test fun xHasNoRssEditorAndConnectionTestExplainsOfficialQuotaErrors() =
-        withModel(xFailure = HotNewsError.X_QUOTA_EXCEEDED) { model, _ ->
-            model.edit(HotNewsPlatform.X)
-            assertNull(model.state.value.editor)
-            model.test(HotNewsPlatform.X)
-            val result = withTimeout(5_000) { model.state.first { it.testing == null && it.message != null } }
-            assertTrue(result.message.orEmpty().contains("额度不足"))
-            assertFalse(result.message.orEmpty().contains("RSSHub"))
-        }
+    @Test fun testingXWithoutAFeedPromptsConfigurationWithoutARequest() = withModel { model, _, requests ->
+        model.test(HotNewsPlatform.X)
+        val result = withTimeout(5_000) { model.state.first { it.testing == null && it.message != null } }
+        assertTrue(result.message.orEmpty().contains("配置 RSS"), result.message)
+        assertTrue(requests.isEmpty())
+    }
 
-    private fun withModel(xFailure: HotNewsError? = null,
-        block: suspend (HotNewsSettingsViewModel, HotNewsService) -> Unit) = runBlocking {
+    private fun withModel(
+        block: suspend (HotNewsSettingsViewModel, HotNewsService, List<String>) -> Unit,
+    ) = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         try {
             JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
@@ -64,19 +69,15 @@ class HotNewsSettingsViewModelTest {
                     loadTranslation("zh", File("src/main/assets/i18n/zh.yaml").readText())
                     init("zh")
                 }
+                val requests = mutableListOf<String>()
                 HttpClient(MockEngine { request ->
-                    respond(if (request.url.encodedPath.endsWith("personalized_trends"))
-                        """{"data":[{"trend_name":"测试"}]}"""
-                    else """{"data":[{"id":"1","text":"测试新闻","public_metrics":{"like_count":3}}]}""")
+                    requests += request.url.toString()
+                    respond("""<rss version="2.0"><channel><item><title>测试新闻</title><link>https://x.com/sample/status/123</link></item></channel></rss>""")
                 }).use { http ->
-                    val x = XHotNewsClient(http, { XHotNewsAuthorization("test-token") })
-                    val client = HotNewsClient(http) {
-                        if (xFailure != null) throw XHotNewsException(xFailure)
-                        x.fetch()
-                    }
+                    val client = HotNewsClient(http)
                     val service = HotNewsService(client, HotNewsStore(settings), { error("Must not call AI") })
                     val model = HotNewsSettingsViewModel(service, client, i18n)
-                    try { block(model, service) }
+                    try { block(model, service, requests) }
                     finally { model.viewModelScope.coroutineContext[Job]!!.cancelAndJoin() }
                 }
             }

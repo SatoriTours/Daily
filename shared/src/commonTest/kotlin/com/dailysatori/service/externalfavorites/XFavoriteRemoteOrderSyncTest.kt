@@ -51,10 +51,13 @@ class XFavoriteRemoteOrderSyncTest {
             }
         }
         val connector = XBookmarksConnector(client)
+        val legacyConnector = object : FavoriteConnector by connector {
+            override val requiresRssMigration: Boolean = false
+        }
         FavoriteSyncService(
             sourceRepo = sources,
             itemRepo = items,
-            registry = FavoriteConnectorRegistry(listOf(connector)),
+            registry = FavoriteConnectorRegistry(listOf(legacyConnector)),
             importPending = { 0 },
             organizePending = { 0 },
         ).syncSource(sourceId, FavoriteSyncMode.sync)

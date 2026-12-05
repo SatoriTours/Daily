@@ -90,7 +90,7 @@ internal fun remoteFeedHttpUrl(value: String?): String? {
     return trimmed.takeIf { it.startsWith("http://") || it.startsWith("https://") }
 }
 
-private fun RemoteFeedEntry.toRemoteArticle(): RemoteArticle? {
+internal fun RemoteFeedEntry.toRemoteArticle(): RemoteArticle? {
     val url = remoteFeedHttpUrl(link) ?: return null
     val cleanTitle = title?.trim()?.takeIf(String::isNotEmpty)
     fun markdown(html: String?) = html?.takeIf(String::isNotBlank)

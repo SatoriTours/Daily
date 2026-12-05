@@ -320,11 +320,28 @@ class ExternalFavoritesSettingsTextTest {
 
     @Test
     fun idleSourceDetailsMatchProgressMockup() {
-        val source = sourceUi(
+        val githubSource = sourceUi(
             ExternalSourceHealth.healthy,
+            provider = "github",
             itemsSeen = 241,
             pagesSeen = 3,
             configJson = """{"history_complete":false}""",
+            syncedItemCount = 211,
+        )
+        val legacyXSource = sourceUi(
+            ExternalSourceHealth.healthy,
+            provider = "x",
+            itemsSeen = 241,
+            pagesSeen = 3,
+            configJson = """{"history_complete":true}""",
+            syncedItemCount = 211,
+        )
+        val rssXSource = sourceUi(
+            ExternalSourceHealth.healthy,
+            provider = "x",
+            itemsSeen = 20,
+            pagesSeen = 1,
+            configJson = """{"transport":"rss","x_rss_scope":"current_window"}""",
             syncedItemCount = 211,
         )
 
@@ -334,7 +351,23 @@ class ExternalFavoritesSettingsTextTest {
                 ExternalFavoriteDetailLine("历史状态", "仍在逐步补全"),
                 ExternalFavoriteDetailLine("一共同步", "211 条"),
             ),
-            externalFavoriteIdleDetailLines(source),
+            externalFavoriteIdleDetailLines(githubSource),
+        )
+        assertEquals(
+            listOf(
+                ExternalFavoriteDetailLine("同步方式", "待配置 RSS"),
+                ExternalFavoriteDetailLine("上次结果", "读取 3 页 · 看到 241 条"),
+                ExternalFavoriteDetailLine("已保留", "211 条"),
+            ),
+            externalFavoriteIdleDetailLines(legacyXSource),
+        )
+        assertEquals(
+            listOf(
+                ExternalFavoriteDetailLine("同步方式", "私有 RSS"),
+                ExternalFavoriteDetailLine("同步范围", "当前窗口 · 不补历史"),
+                ExternalFavoriteDetailLine("已保留", "211 条"),
+            ),
+            externalFavoriteIdleDetailLines(rssXSource),
         )
         assertEquals("@daily · 上次成功：刚刚", externalFavoriteSourceSubtitle("@daily", 1_700_000_000_000, 720, 1_700_000_030_000))
         assertEquals("@daily · 每 12 小时自动同步", externalFavoriteSourceSubtitle("@daily", null, 720, 1_700_000_030_000))
@@ -426,6 +459,7 @@ class ExternalFavoritesSettingsTextTest {
     private fun sourceUi(
         health: ExternalSourceHealth,
         id: Long = health.name.hashCode().toLong(),
+        provider: String = "x",
         enabled: Boolean = true,
         status: String = "idle",
         itemsSeen: Long = 0,
@@ -437,7 +471,7 @@ class ExternalFavoritesSettingsTextTest {
         ExternalFavoriteSourceUi(
             source = com.dailysatori.shared.db.External_favorite_source(
                 id = id,
-                provider = "x",
+                provider = provider,
                 display_name = "X 收藏",
                 account_id = "account-${health.name}",
                 account_name = "",

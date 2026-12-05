@@ -5,6 +5,7 @@ import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.externalfavorites.FavoriteProviderException
 import com.dailysatori.service.externalfavorites.XBookmarksConnector
 import com.dailysatori.service.externalfavorites.extractXAccessToken
+import com.dailysatori.service.externalfavorites.usesXRssTransport
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.plugins.timeout
@@ -26,7 +27,8 @@ suspend fun xHotNewsAuthorization(
     sources: ExternalFavoriteSourceRepository,
     connector: XBookmarksConnector,
 ): XHotNewsAuthorization {
-    val source = sources.getEnabled().firstOrNull { it.provider == ExternalFavoriteProvider.X.id }
+    val source = sources.getEnabled()
+        .firstOrNull { it.provider == ExternalFavoriteProvider.X.id && !it.usesXRssTransport() }
         ?: throw XHotNewsException(HotNewsError.X_AUTH_REQUIRED)
     val refreshed = try { connector.refreshAuth(source) }
         catch (error: FavoriteProviderException) { throw XHotNewsException(xHotNewsHttpError(error.statusCode)) }

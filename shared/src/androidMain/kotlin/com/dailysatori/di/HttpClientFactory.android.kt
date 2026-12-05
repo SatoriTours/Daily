@@ -10,8 +10,9 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 
-actual fun createHttpClient(): HttpClient {
+actual fun createHttpClient(followRedirects: Boolean): HttpClient {
     return HttpClient(DiagnosticOkHttp) {
+        this.followRedirects = followRedirects
         engine { config { eventListenerFactory(diagnosticEventListenerFactory(DiagnosticSource.HTTP)) } }
         install(DiagnosticTracePlugin)
         install(HttpTimeout) {

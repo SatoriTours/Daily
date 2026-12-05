@@ -44,6 +44,26 @@ class XBookmarksConnectorTest {
     }
 
     @Test
+    fun rssSourceNeverFallsBackToOfficialXApi() = runBlocking {
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            requests += request.url.toString()
+            respondJson("{}")
+        })
+        val source = xTestSource().copy(
+            config_json = """{"transport":"rss"}""",
+            auth_json = """{"access_token":"old-oauth","rss_url":"https://private.example/feed"}""",
+        )
+
+        val error = assertFailsWith<IllegalStateException> {
+            XBookmarksConnector(client = client).fetchPostById(null, "123") { source }
+        }
+
+        assertTrue(error.message.orEmpty().contains("private RSS"))
+        assertTrue(requests.none { it.contains("api.x.com") })
+    }
+
+    @Test
     fun bookmarkEndpointUsesAuthenticatedUserIdPath() {
         assertEquals("/2/users/2244994945/bookmarks", xBookmarksEndpointPath("2244994945"))
     }

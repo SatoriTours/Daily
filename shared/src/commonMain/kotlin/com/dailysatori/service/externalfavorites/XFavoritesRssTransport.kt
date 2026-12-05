@@ -1,0 +1,284 @@
+package com.dailysatori.service.externalfavorites
+
+import com.dailysatori.service.remotenews.RemoteFeedPreview
+import com.dailysatori.service.remotenews.RemoteNewsConfigValues
+import com.dailysatori.service.remotenews.RemoteNewsResult
+import com.dailysatori.service.remotenews.RemoteNewsService
+import com.dailysatori.shared.db.External_favorite_source
+import kotlinx.datetime.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+/** Values stored in the non-secret config_json of an external favorite source. */
+const val X_FAVORITES_TRANSPORT_SCHEMA_KEY = "transport"
+const val X_FAVORITES_RSS_TRANSPORT = "rss"
+const val X_FAVORITES_RSS_SCOPE = "current_window"
+const val X_FAVORITES_RSS_URL_SECRET_KEY = "rss_url"
+const val X_FAVORITES_RSS_TOKEN_SECRET_KEY = "rss_token"
+
+/** The private subscription is stored only in the encrypted auth_json column. */
+data class XFavoritesRssSubscription(val url: String, val token: String)
+
+enum class XFavoritesRssErrorCode {
+    source_not_found,
+    source_not_x,
+    invalid_url,
+    insecure_url,
+    auth_failed,
+    rate_limited,
+    not_found,
+    not_feed,
+    no_x_posts,
+    too_large,
+    timeout,
+    server_error,
+    network,
+    redirect_refused,
+    unverified_entries,
+    feed_changed,
+    duplicate_source,
+    invalid_limit,
+    sample_limit_changed,
+    confirmation_required,
+    preview_required,
+    preview_expired,
+    preview_mismatch,
+    subscription_changed,
+    stale_preview,
+}
+
+sealed interface XFavoritesRssReadResult {
+    data class Success(
+        val entries: List<XFavoritesRssEntry>,
+        val entryCount: Int,
+        val inspectedEntries: Int,
+        val unverifiedEntries: Int,
+        val duplicateEntries: Int,
+    ) : XFavoritesRssReadResult
+
+    data class Failure(val code: XFavoritesRssErrorCode, val message: String) : XFavoritesRssReadResult
+}
+
+/** One X post recognized inside a private favorites feed. [canonicalUrl] is public, the feed URL is not. */
+data class XFavoritesRssEntry(
+    val statusId: String,
+    val canonicalUrl: String,
+    val title: String,
+    val text: String,
+    val publishedAt: String?,
+) {
+    fun toDraft(): ExternalFavoriteItemDraft = ExternalFavoriteItemDraft(
+        provider = ExternalFavoriteProvider.X.id,
+        externalId = statusId,
+        canonicalUrl = canonicalUrl,
+        title = title,
+        text = text,
+        authorName = canonicalUrl.authorHandle(),
+        sourceCreatedAt = publishedAt?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() },
+        // A feed never proves when the user favorited the post, so no synthetic time is invented.
+        favoritedAt = null,
+        normalizedJson = buildJsonObject {
+            put("source", "x_rss")
+            put("canonical_tweet_url", canonicalUrl)
+            put("x_rss_scope", X_FAVORITES_RSS_SCOPE)
+        }.toString(),
+        // Deliberately no feed address, query, token, or raw document here.
+        debugJson = "",
+        contentHash = sha256Hex("x-rss|$statusId|$title|$text"),
+        aiInputHash = sha256Hex("x-rss-ai|$statusId|$title|$text"),
+    )
+}
+
+/**
+ * Reads one bounded private RSS/Atom document as an X favorites window. It never guesses pages, never
+ * invents history, never writes, and suppresses the raw response body from task HTTP capture.
+ */
+class XFavoritesRssReader(private val remoteNews: RemoteNewsService) {
+    suspend fun read(
+        subscription: XFavoritesRssSubscription,
+        limit: Int = X_RSS_MAX_ENTRIES,
+        timeoutMillis: Long = X_RSS_TIMEOUT_MS,
+        maxBytes: Int = X_RSS_MAX_BYTES,
+    ): XFavoritesRssReadResult {
+        val url = subscription.url.trim()
+        if (url.isBlank() || url.any(Char::isWhitespace)) {
+            return XFavoritesRssReadResult.Failure(XFavoritesRssErrorCode.invalid_url, "请填写有效的 X 收藏 RSS 地址")
+        }
+        if (!url.startsWith("https://")) {
+            return XFavoritesRssReadResult.Failure(XFavoritesRssErrorCode.insecure_url, "私有收藏订阅必须使用 HTTPS 地址")
+        }
+        val boundedLimit = limit.coerceIn(1, X_RSS_MAX_ENTRIES)
+        return when (val result = remoteNews.fetchSourceFeedPreview(
+            config = RemoteNewsConfigValues(url, subscription.token.trim()),
+            limit = boundedLimit,
+            timeoutMillis = timeoutMillis,
+            maxBytes = maxBytes,
+        )) {
+            is RemoteNewsResult.Success -> fromPreview(result.value)
+            is RemoteNewsResult.Failure -> XFavoritesRssReadResult.Failure(
+                code = result.code.toRssErrorCode(),
+                message = result.code.toRssErrorMessage(),
+            )
+        }
+    }
+
+    private fun fromPreview(preview: RemoteFeedPreview): XFavoritesRssReadResult {
+        val seen = HashSet<String>()
+        val entries = ArrayList<XFavoritesRssEntry>()
+        var unverified = 0
+        var duplicates = 0
+        // Validate every raw entry before any GUID-based article deduplication. Two different X
+        // status ids that share a GUID must both survive; only the stable status id deduplicates.
+        for (entry in preview.entries) {
+            val statusUrl = entry.link?.trim()?.takeIf { xPostIdFromStatusUrl(it) != null }
+            val statusId = statusUrl?.let(::xPostIdFromStatusUrl)
+            if (statusUrl == null || statusId == null) {
+                unverified += 1
+                continue
+            }
+            if (!seen.add(statusId)) {
+                duplicates += 1
+                continue
+            }
+            val article = entry.article
+            entries += XFavoritesRssEntry(
+                statusId = statusId,
+                canonicalUrl = canonicalizeXStatusUrl(statusUrl) ?: "https://x.com/i/status/$statusId",
+                title = article?.title?.trim().orEmpty(),
+                text = article?.content?.trim()?.takeIf(String::isNotBlank)
+                    ?: article?.summary?.trim().orEmpty(),
+                publishedAt = article?.publishedAt,
+            )
+        }
+        if (entries.isEmpty()) {
+            return XFavoritesRssReadResult.Failure(
+                XFavoritesRssErrorCode.no_x_posts,
+                "订阅中没有可识别的 X 帖子链接，未切换",
+            )
+        }
+        return XFavoritesRssReadResult.Success(
+            entries = entries,
+            entryCount = preview.entryCount,
+            inspectedEntries = preview.entries.size,
+            unverifiedEntries = unverified,
+            duplicateEntries = duplicates,
+        )
+    }
+}
+
+fun xTransportGeneration(configJson: String): Long = runCatching {
+    Json.parseToJsonElement(configJson).jsonObject[X_FAVORITES_TRANSPORT_GENERATION_KEY]
+        ?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+}.getOrNull() ?: 0L
+
+fun xFavoriteTransport(configJson: String): String? = runCatching {
+    Json.parseToJsonElement(configJson).jsonObject[X_FAVORITES_TRANSPORT_SCHEMA_KEY]
+        ?.jsonPrimitive?.contentOrNull
+}.getOrNull()
+
+fun External_favorite_source.usesXRssTransport(): Boolean =
+    provider == ExternalFavoriteProvider.X.id && xFavoriteTransport(config_json) == X_FAVORITES_RSS_TRANSPORT
+
+fun xFavoritesRssSubscription(authJson: String): XFavoritesRssSubscription? {
+    val root = runCatching { Json.parseToJsonElement(authJson).jsonObject }.getOrNull() ?: return null
+    val url = root[X_FAVORITES_RSS_URL_SECRET_KEY]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    if (url.isBlank()) return null
+    return XFavoritesRssSubscription(
+        url = url,
+        token = root[X_FAVORITES_RSS_TOKEN_SECRET_KEY]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+    )
+}
+
+/** Adds the private subscription to auth_json while preserving unrelated existing credentials. */
+internal fun xFavoritesRssAuthJson(existingAuthJson: String, url: String, token: String): String {
+    val values = runCatching { Json.parseToJsonElement(existingAuthJson).jsonObject }
+        .getOrNull()
+        ?.toMutableMap()
+        ?: mutableMapOf()
+    values[X_FAVORITES_RSS_URL_SECRET_KEY] = JsonPrimitive(url.trim())
+    if (token.isBlank()) values.remove(X_FAVORITES_RSS_TOKEN_SECRET_KEY)
+    else values[X_FAVORITES_RSS_TOKEN_SECRET_KEY] = JsonPrimitive(token.trim())
+    return JsonObject(values).toString()
+}
+
+/**
+ * Marks the source as an RSS-backed X favorites window and drops every cursor/history fact that
+ * belongs to the old Bookmarks API. Items, articles and unrelated config keys are untouched.
+ */
+internal fun xFavoritesRssConfigJson(existingConfigJson: String, generation: Long): String {
+    val values = runCatching { Json.parseToJsonElement(existingConfigJson).jsonObject }
+        .getOrNull()
+        ?.toMutableMap()
+        ?: mutableMapOf()
+    values[X_FAVORITES_TRANSPORT_SCHEMA_KEY] = JsonPrimitive(X_FAVORITES_RSS_TRANSPORT)
+    values["x_rss_scope"] = JsonPrimitive(X_FAVORITES_RSS_SCOPE)
+    values[X_FAVORITES_TRANSPORT_GENERATION_KEY] = JsonPrimitive(generation)
+    X_RSS_OLD_SYNC_KEYS.forEach(values::remove)
+    return JsonObject(values).toString()
+}
+
+private fun String.toRssErrorCode(): XFavoritesRssErrorCode = when (this) {
+    "auth_failed" -> XFavoritesRssErrorCode.auth_failed
+    "rate_limited" -> XFavoritesRssErrorCode.rate_limited
+    "not_found" -> XFavoritesRssErrorCode.not_found
+    "not_feed" -> XFavoritesRssErrorCode.not_feed
+    "too_large" -> XFavoritesRssErrorCode.too_large
+    "timeout" -> XFavoritesRssErrorCode.timeout
+    "server_error" -> XFavoritesRssErrorCode.server_error
+    "redirect" -> XFavoritesRssErrorCode.redirect_refused
+    else -> XFavoritesRssErrorCode.network
+}
+
+private fun String.toRssErrorMessage(): String = when (this) {
+    "auth_failed" -> "订阅需要有效凭据或当前凭据已失效，未切换，也未回退到 X 官方接口"
+    "rate_limited" -> "订阅服务请求过于频繁，请稍后重试"
+    "not_found" -> "订阅地址不存在，请检查完整地址"
+    "not_feed" -> "返回内容不是有效的 RSS/Atom 订阅，未切换"
+    "too_large" -> "订阅文档超过读取上限，未切换"
+    "timeout" -> "读取订阅超时，请稍后重试"
+    "server_error" -> "订阅服务暂时不可用，请稍后重试"
+    "redirect" -> "私有订阅返回了重定向，已拒绝，未发送到其他地址"
+    else -> "无法读取订阅，请检查地址与网络后重试"
+}
+
+private fun String.authorHandle(): String {
+    val path = removePrefix("https://x.com/").removePrefix("http://x.com/")
+    val handle = path.substringBefore("/status/")
+    return handle.takeIf { it.isNotBlank() && it != "i" }.orEmpty()
+}
+
+const val X_FAVORITES_TRANSPORT_GENERATION_KEY = "x_transport_generation"
+
+internal const val X_RSS_MAX_ENTRIES = 200
+internal const val X_RSS_TIMEOUT_MS = 20_000L
+internal const val X_RSS_MAX_BYTES = 2_000_000
+
+internal val X_RSS_PROTECTED_CONFIG_KEYS = setOf(
+    X_FAVORITES_TRANSPORT_SCHEMA_KEY,
+    "x_rss_scope",
+    X_FAVORITES_TRANSPORT_GENERATION_KEY,
+)
+
+internal val X_RSS_OLD_CURSOR_KEYS = setOf(
+    "x_latest_cursor",
+    "x_latest_boundary",
+    "x_latest_candidate",
+    "x_latest_order",
+    "history_cursor",
+    "history_complete",
+    "history_complete_anchor_cursor",
+    "x_article_repair_cursor",
+)
+
+internal val X_RSS_OLD_SYNC_KEYS = X_RSS_OLD_CURSOR_KEYS + setOf(
+    "last_added_items",
+    "last_existing_items",
+    "latest_check_complete",
+    "last_latest_added_items",
+)

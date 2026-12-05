@@ -4,25 +4,38 @@ import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import org.jsoup.nodes.Element
 import com.dailysatori.service.parser.articleHtmlToMarkdown
-
-internal actual fun parseGithubHotNews(html: String): List<HotNewsItem> =
-    Jsoup.parse(html, "https://github.com").select("article.Box-row").mapIndexedNotNull { index, article ->
-        val link = article.selectFirst("h2 a") ?: return@mapIndexedNotNull null
-        val id = link.attr("href").trim('/')
-        if (!Regex("[\\w.-]+/[\\w.-]+").matches(id)) return@mapIndexedNotNull null
-        val description = article.selectFirst("p")?.text().orEmpty()
-        val growth = article.selectFirst("span.float-sm-right")?.text()?.let {
-            Regex("[\\d,]+").find(it)?.value?.replace(",", "")
-        }
-        HotNewsItem(id, HotNewsPlatform.GITHUB, index + 1, id, "https://github.com/$id", description, heat = growth)
-    }
+import org.xml.sax.InputSource
+import org.xml.sax.helpers.DefaultHandler
+import java.io.StringReader
+import javax.xml.XMLConstants
+import javax.xml.parsers.SAXParserFactory
 
 internal actual fun parseHotNewsFeed(body: String, feedUrl: String, platform: HotNewsPlatform): List<HotNewsItem> {
+    validateWellFormedNewsFeed(body)
     val document = Jsoup.parse(body, feedUrl, Parser.xmlParser())
     require(document.children().any { it.tagName() in setOf("rss", "feed", "rdf:RDF") }) { "Invalid news feed" }
     return document.select("item, entry").mapIndexedNotNull { index, entry ->
         feedItem(entry, platform, index + 1)
     }.distinctBy { it.id }
+}
+
+/**
+ * Jsoup's XML parser is deliberately recovery-oriented and accepts a truncated document. Reject
+ * anything SAX cannot read to END_DOCUMENT before mapping entries, with DTD/external entities off.
+ */
+private fun validateWellFormedNewsFeed(body: String) {
+    require(body.isNotBlank()) { "Invalid news feed" }
+    val factory = SAXParserFactory.newInstance()
+    factory.isNamespaceAware = true
+    runCatching { factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+    runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+    runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+    runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+    val parser = factory.newSAXParser()
+    val reader = parser.xmlReader
+    reader.contentHandler = DefaultHandler()
+    reader.entityResolver = org.xml.sax.EntityResolver { _, _ -> InputSource(StringReader("")) }
+    reader.parse(InputSource(StringReader(body)))
 }
 
 private fun feedItem(entry: Element, platform: HotNewsPlatform, rank: Int): HotNewsItem? {

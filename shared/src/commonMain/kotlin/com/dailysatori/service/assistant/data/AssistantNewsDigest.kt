@@ -233,9 +233,9 @@ internal class AssistantNewsDigest(
          * - remote_article comes from a user-configured feed; its URL may embed a token and an independent
          *   token may be sent as Authorization (docs/08-remote-news-api.md), and remote_news_source.api_token
          *   is mandatory. source_type/source_filename only name the channel.
-         * - hot_news may come from the user-editable per-platform feedUrl, and the X board is fetched with
-         *   the user's own bearer token (XHotNewsClient), so a built-in platform key or a token-free URL is
-         *   not proof of public content.
+         * - hot_news comes from the user-editable per-platform RSS/Atom feedUrl (including X), so a
+         *   built-in platform key or a token-free URL is not proof of public content; RSS-only does not
+         *   make a private feed publishable.
          * - local_favorite is local private content.
          * Replace this predicate only with an explicit, verifiable per-source public authorization; a
          * missing token, a domain or a source name must never be treated as that proof.
