@@ -81,8 +81,7 @@ data class RemoteNewsSettingsState(
     val draft: RemoteNewsDraft get() = RemoteNewsDraft(name, baseUrl, enabled, historyStrategy)
     val activeModeToken: String get() = if (apiTransport) apiToken else rssToken
     val hasChanges: Boolean get() = isEditing && (
-        draft != savedDraft || transport != savedTransport || baseUrl != savedModeAddress ||
-            activeModeToken != savedModeToken
+        draft != savedDraft || transport != savedTransport || activeModeToken != savedModeToken
         )
     val apiTransport: Boolean get() = transport == REMOTE_NEWS_TRANSPORT_API
 }
