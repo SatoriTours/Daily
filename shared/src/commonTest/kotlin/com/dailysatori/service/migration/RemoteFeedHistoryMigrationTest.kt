@@ -7,6 +7,7 @@ import com.dailysatori.data.repository.SettingRepository
 import com.dailysatori.service.remotenews.RemoteFeedHistoryState
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStrategy
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -25,9 +26,8 @@ class RemoteFeedHistoryMigrationTest {
             DailySatoriDatabase.Schema.create(driver)
             val db = DailySatoriDatabase(driver)
             val sources = RemoteNewsSourceRepository(db)
-            sources.save(null, "旧订阅", "https://feed.test/rss", "token", enabled = true)
-            val sourceId = sources.getAll().single().id
-            // Reproduce a version 50 database: no history table, no policy column.
+            // Reproduce a version 50 database with its real source shape: no history table, no policy
+            // column, no transport/slot columns, and the legacy address+token pair written by raw SQL.
             driver.execute(null, "DROP TABLE remote_feed_history_state", 0)
             driver.execute(
                 null,
@@ -40,9 +40,10 @@ class RemoteFeedHistoryMigrationTest {
             driver.execute(
                 null,
                 "INSERT INTO remote_news_source_old (id,name,base_url,api_token,enabled,created_at,updated_at) " +
-                    "SELECT id,name,base_url,api_token,enabled,created_at,updated_at FROM remote_news_source",
+                    "VALUES (7, '旧订阅', 'https://feed.test/rss?token=legacy-query', 'legacy-token', 1, 1, 1)",
                 0,
             )
+            val sourceId = 7L
             driver.execute(null, "DROP TABLE remote_news_source", 0)
             driver.execute(null, "ALTER TABLE remote_news_source_old RENAME TO remote_news_source", 0)
             val settings = SettingRepository(db)
@@ -52,8 +53,16 @@ class RemoteFeedHistoryMigrationTest {
 
             assertEquals(target, settings.get("schema_version"))
             val migrated = assertNotNull(sources.getById(sourceId))
-            assertEquals("https://feed.test/rss", migrated.base_url)
-            assertEquals("token", migrated.api_token)
+            assertEquals(7L, migrated.id, "the upgrade keeps the original source id")
+            assertEquals("https://feed.test/rss?token=legacy-query", migrated.base_url)
+            assertEquals(
+                "https://feed.test/rss?token=legacy-query", migrated.activeNewsConfig().baseUrl,
+                "the legacy address stays the RSS address",
+            )
+            assertEquals("legacy-token", migrated.rss_token, "the legacy token belongs to the RSS subscription")
+            assertEquals("legacy-token", migrated.activeNewsConfig().token)
+            assertEquals("", migrated.api_token, "no API credential was ever configured for this row")
+            assertEquals("", migrated.api_base_url)
             assertEquals(
                 "none", migrated.history_policy,
                 "an installed source keeps its exact behaviour until the user starts a backfill",

@@ -6,6 +6,7 @@ import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.data.repository.SettingRepository
 import com.dailysatori.service.remotenews.RemoteFeedPagingMode
 import com.dailysatori.service.remotenews.RemoteFeedSyncState
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -23,18 +24,41 @@ class RemoteFeedStateMigrationTest {
             DailySatoriDatabase.Schema.create(driver)
             val db = DailySatoriDatabase(driver)
             val sources = RemoteNewsSourceRepository(db)
-            sources.save(null, "旧订阅", "https://feed.test/rss", "token", enabled = true)
-            val sourceId = sources.getAll().single().id
-            // A version 46 database never had these tables; the migration must create them without data loss.
+            // A version 46 database never had these tables; the migration must create them without data
+            // loss. Its source table also had no policy/transport/slot columns, so rebuild the real shape
+            // and seed the legacy address+token pair with raw SQL instead of today's writer.
             RemoteFeedStateMigration.drop(driver)
+            driver.execute(
+                null,
+                "CREATE TABLE remote_news_source_v46 (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, base_url TEXT NOT NULL, " +
+                    "api_token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, " +
+                    "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+                0,
+            )
+            driver.execute(
+                null,
+                "INSERT INTO remote_news_source_v46 (id,name,base_url,api_token,enabled,created_at,updated_at) " +
+                    "VALUES (11, '旧订阅', 'https://feed.test/rss?token=legacy-query', 'legacy-token', 1, 1, 1)",
+                0,
+            )
+            driver.execute(null, "DROP TABLE remote_news_source", 0)
+            driver.execute(null, "ALTER TABLE remote_news_source_v46 RENAME TO remote_news_source", 0)
+            val sourceId = 11L
             val settings = SettingRepository(db)
             settings.upsert("schema_version", "46")
 
             DatabaseMigration(driver, settings).runMigrations()
 
             assertEquals(target, settings.get("schema_version"))
-            assertEquals("https://feed.test/rss", sources.getById(sourceId)?.base_url)
-            assertEquals("token", sources.getById(sourceId)?.api_token)
+            val migratedSource = assertNotNull(sources.getById(sourceId))
+            assertEquals(11L, migratedSource.id, "the upgrade keeps the original source id")
+            assertEquals("https://feed.test/rss?token=legacy-query", migratedSource.base_url)
+            assertEquals("https://feed.test/rss?token=legacy-query", migratedSource.activeNewsConfig().baseUrl)
+            assertEquals("legacy-token", migratedSource.rss_token)
+            assertEquals("legacy-token", migratedSource.activeNewsConfig().token)
+            assertEquals("", migratedSource.api_token, "no API credential was ever configured for this row")
+            assertEquals("", migratedSource.api_base_url)
             val states = RemoteFeedSyncStateRepository(db)
             assertNull(states.find(sourceId))
 

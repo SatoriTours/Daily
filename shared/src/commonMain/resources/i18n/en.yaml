@@ -1867,7 +1867,7 @@ content_sources:
   news_transport_to_api: "Switch to the API"
   news_transport_hint_rss: "Paste the full RSS / Atom address; put the token in the URL."
   news_transport_hint_api: "Enter the remote news base URL and token; one page is really read before saving."
-  news_api_window_hint: "The API transport reads only the last %s pages of %s items and cannot backfill history; use RSS for a full history."
+  news_api_window_hint: "The API transport reads only the last %s pages of %s items; older history depends on what the subscription itself offers."
   gh_rss_url_label: "GitHub Stars subscription address"
   gh_rss_url_hint: "HTTPS address; put the token in the URL or in the field below"
   gh_rss_token_label: "Subscription token (optional)"

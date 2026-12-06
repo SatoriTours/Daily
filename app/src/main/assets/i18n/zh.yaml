@@ -1867,7 +1867,7 @@ content_sources:
   news_transport_to_api: "改用 API"
   news_transport_hint_rss: "填写完整 RSS / Atom 地址；Token 参数直接写在地址里。"
   news_transport_hint_api: "填写远程新闻接口的 Base URL 与 Token；保存前会实际读取一页接口验证。"
-  news_api_window_hint: "API 模式每次只拉最近 %s 页 × %s 条，不提供历史回补；需要完整历史请改用 RSS。"
+  news_api_window_hint: "API 模式每次只拉最近 %s 页 × %s 条；是否能补更早的历史取决于订阅本身提供的条目。"
   gh_rss_url_label: "GitHub Stars 订阅地址"
   gh_rss_url_hint: "HTTPS 订阅地址；Token 等参数直接写在地址里或单独填写"
   gh_rss_token_label: "订阅 Token（可选）"
