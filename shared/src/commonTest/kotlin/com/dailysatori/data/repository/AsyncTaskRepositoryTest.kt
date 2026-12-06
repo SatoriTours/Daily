@@ -530,6 +530,32 @@ class AsyncTaskRepositoryTest {
         }
     }
 
+    @Test
+    fun predecessorParsingIsIdenticalForWaitingLookupAndFamilyReuse() = withDatabase { db ->
+        val repository = AsyncTaskRepository(db)
+        val chain = repository.enqueueUniqueFamilyChain(
+            request = AsyncTaskEnqueueRequest("remote_news_fetch", "{}", "remote_news_fetch:read"),
+            uniqueKeyPrefix = "remote_news_fetch:",
+            predecessor = AsyncTaskEnqueueRequest("remote_article_sync", "{}", "remote_article_sync:read"),
+        )
+        assertTrue(chain.created)
+        assertEquals(chain.predecessorId, repository.predecessorIdOf(chain.taskId))
+        assertTrue(repository.waitingForPredecessor(chain.taskId))
+
+        val reused = repository.enqueueUniqueFamilyChain(
+            request = AsyncTaskEnqueueRequest("remote_news_fetch", "{}", "remote_news_fetch:read"),
+            uniqueKeyPrefix = "remote_news_fetch:",
+        )
+        assertEquals(chain.taskId, reused.taskId)
+        assertEquals(chain.predecessorId, reused.predecessorId)
+        assertEquals(chain.predecessorId, repository.predecessorIdOf(reused.taskId))
+
+        // A legacy payload the current API never writes: parsing stays lenient and never invents a link.
+        db.dailySatoriQueries.updateAsyncTaskDependencyPayload("""{"_afterTaskId":"not-a-number"}""", chain.taskId)
+        assertNull(repository.predecessorIdOf(chain.taskId))
+        assertEquals(false, repository.waitingForPredecessor(chain.taskId))
+    }
+
     private fun withRepository(block: (AsyncTaskRepository) -> Unit) {
         withDatabase { db -> block(AsyncTaskRepository(db)) }
     }
@@ -568,6 +594,97 @@ class AsyncTaskRepositoryTest {
         }
         assertEquals(terminal.take(5), repository.pruneOldTasks(20).sorted())
         assertTrue(repository.getById(active) != null)
+    }
+
+    /**
+     * Behavioral conformance for the local proof recorded in the slice status (same evidence directory).
+     *
+     * P(s) = type = 'article_ai' AND payload_json = '{}' AND unique_key IS NULL AND batch_id IS NULL AND
+     * status IN ('queued', 'retrying'); order K(s) = (attempt_count >= max_attempts, started_at IS NULL, id).
+     * Inside one write transaction the compaction behind enqueueArticleAiWakeup() matches, for any finite
+     * table: the first P row by K is retained, every other P row is retired, rows outside P are untouched,
+     * and running it again changes no column of any row. LIMIT 2 only detects "at least two rows"; the
+     * UPDATE itself has no LIMIT.
+     *
+     * Priority keys: the exhausted row has the smallest id and the never-started row the second smallest, so
+     * dropping either priority key would retain a different row and this fixture notices. The final id key is
+     * NOT proven here: two equal-level started rows differ only in id, and SQLite leaves row order unspecified
+     * without an explicit key, so this test does not claim to catch removal of the id key. That tie-break is
+     * pinned by the source-contract test AsyncTaskSchemaSourceTest.pendingWakeSelectionEndsItsOrderByTheRowId,
+     * and the proof text records it as verified by reading the production SQL.
+     */
+    @Test
+    fun wakeCompactionCollapsesExactlyThePredicateRowsToTheirFirstRow() = withDatabase { db ->
+        val repository = AsyncTaskRepository(db)
+
+        val exhaustedStarted = repository.enqueue("article_ai", "{}")
+        repeat(5) { round ->
+            assertTrue(repository.claimForRun(exhaustedStarted, "exhaust-" + round, Long.MAX_VALUE))
+            repository.markRetry(exhaustedStarted, "network", "", 0, consumeAttempt = true)
+        }
+        assertEquals(5L, repository.getById(exhaustedStarted)?.attempt_count)
+        val neverStarted = repository.enqueue("article_ai", "{}")
+        val startedFirst = repository.enqueue("article_ai", "{}")
+        assertTrue(repository.claimForRun(startedFirst, "start-first", Long.MAX_VALUE))
+        repository.markRetry(startedFirst, "network", "", 0, consumeAttempt = false)
+        val startedSecond = repository.enqueue("article_ai", "{}")
+        assertTrue(repository.claimForRun(startedSecond, "start-second", Long.MAX_VALUE))
+        repository.markRetry(startedSecond, "network", "", 0, consumeAttempt = false)
+        assertTrue(
+            exhaustedStarted < neverStarted && neverStarted < startedFirst && startedFirst < startedSecond,
+            "the priority rows hold smaller ids than the retained row, so dropping a priority key changes it",
+        )
+
+        // Rows outside P: another type, another payload, a unique key, a batch owner, and two terminal statuses.
+        val otherType = repository.enqueue("remote_news_fetch", "{}")
+        val otherPayload = repository.enqueue("article_ai", """{"intent":9}""")
+        val otherUniqueKey = repository.enqueue("article_ai", "{}", uniqueKey = "independent-wake")
+        val otherBatch = repository.enqueueBatch(
+            "legacy",
+            listOf(AsyncTaskEnqueueRequest("article_ai", "{}")),
+        ).taskIds.single()
+        val otherRunning = repository.enqueue("article_ai", "{}")
+        assertTrue(repository.claimForRun(otherRunning, "run", Long.MAX_VALUE))
+        val otherSucceeded = repository.enqueue("article_ai", "{}")
+        assertTrue(repository.claimForRun(otherSucceeded, "run", Long.MAX_VALUE))
+        repository.finishSuccess(otherSucceeded, "{}")
+        val outside = listOf(otherType, otherPayload, otherUniqueKey, otherBatch, otherRunning, otherSucceeded)
+
+        val allIds = listOf(exhaustedStarted, neverStarted, startedFirst, startedSecond) + outside
+        val before = allIds.associateWith { requireNotNull(repository.getById(it)) }
+
+        assertEquals(startedFirst, repository.enqueueArticleAiWakeup(), "the first row by K is retained")
+
+        listOf(exhaustedStarted, neverStarted, startedSecond).forEach { id ->
+            val previous = before.getValue(id)
+            val after = requireNotNull(repository.getById(id))
+            val expected = previous.copy(
+                status = "cancelled",
+                run_after_ms = null,
+                lease_owner = null,
+                lease_until_ms = null,
+                last_error_code = REDUNDANT_ARTICLE_AI_WAKEUP,
+                last_error_message = after.last_error_message,
+                finished_at = after.finished_at,
+                updated_at = after.updated_at,
+            )
+            assertEquals(expected, after, "every other predicate row is retired on exactly these columns: " + id)
+            assertEquals("重复唤醒已合并，文章处理请求保留", after.last_error_message)
+            assertEquals(after.finished_at, after.updated_at, "finish and update share one timestamp: " + id)
+            assertTrue((after.updated_at ?: 0) >= (previous.updated_at ?: 0), "timestamps move forward: " + id)
+        }
+        assertEquals(before.getValue(startedFirst), repository.getById(startedFirst), "the retained row keeps every column")
+        outside.forEach { id ->
+            assertEquals(before.getValue(id), repository.getById(id), "rows outside P are untouched: " + id)
+        }
+
+        val tableBefore = allIds.associateWith { requireNotNull(repository.getById(it)) }
+        assertEquals(startedFirst, repository.enqueueArticleAiWakeup(), "a second compaction keeps the same row")
+        allIds.forEach { id ->
+            assertEquals(tableBefore.getValue(id), repository.getById(id), "a second compaction changes no column: " + id)
+        }
+        // Retention keeps every one of these rows, so this fixture database holds no other row.
+        assertEquals(emptyList(), repository.pruneOldTasks(keepLatest = allIds.size.toLong()))
     }
 
     private fun withDatabase(block: (DailySatoriDatabase) -> Unit) {

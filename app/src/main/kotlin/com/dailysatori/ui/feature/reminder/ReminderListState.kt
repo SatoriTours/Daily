@@ -177,12 +177,6 @@ private fun List<ReminderListItemUi>.groupForRecent(now: LocalDate): List<Remind
     ReminderListSectionUi("later", filter { it.daysUntil > 7 && (it.occurrenceDate.year != now.year || it.occurrenceDate.monthNumber != now.monthNumber) }).takeIf { it.items.isNotEmpty() },
 )
 
-private fun List<ReminderListItemUi>.groupByMonth(year: Int): List<ReminderListSectionUi> =
-    filter { it.occurrenceDate.year == year }
-        .groupBy { it.occurrenceDate.monthNumber }
-        .toSortedMap()
-        .map { (month, items) -> ReminderListSectionUi("month_$month", items) }
-
 private fun Reminder.toItem(date: LocalDate, now: LocalDate): ReminderListItemUi {
     val deadline = deadlineAt
     val dueDate = when {

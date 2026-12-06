@@ -1,10 +1,8 @@
 package com.dailysatori.ui.feature.settings.taskcenter
 
-import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.asynctask.asyncTaskStatusDisplayName
 import com.dailysatori.service.diagnostics.TASK_HTTP_KIND_BUSINESS_RESULT
 import com.dailysatori.service.diagnostics.TASK_HTTP_KIND_HTTP
-import com.dailysatori.shared.db.Async_task
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -178,13 +176,6 @@ internal data class TaskCenterHttpLogEntry(
 
     fun durationLabel(strings: TaskCenterStrings): String =
         if (paired) taskCenterStepDurationText(request, response, strings) else strings.unknown
-
-    fun formattedResponse(): String {
-        val body = responseBody
-        if (body.isBlank()) return response
-        val formatted = taskCenterFormatJson(body)
-        return if (formatted == body) response else response.substringBefore(" body=") + " body=\n" + formatted
-    }
 
     fun formattedResponseBody(): String = taskCenterFormatJson(responseBody)
 }
@@ -778,50 +769,6 @@ private fun taskCenterEventReason(event: String, strings: TaskCenterStrings): St
         event.substringAfter("code=", "").substringBefore(' ').ifBlank { strings.evReasonFallback }
     }
 
-internal fun taskCenterExecutionSummary(task: Async_task, strings: TaskCenterStrings): String = buildList {
-    taskCenterSubject(task.payload_json, strings).takeIf { it.isNotBlank() }?.let { add(it) }
-    add(
-        when (task.status) {
-            "queued" -> strings.summaryQueued
-            "retrying" -> String.format(strings.summaryRetrying, task.attempt_count)
-            "running" -> task.progress_message.ifBlank { strings.summaryRunning }
-            else -> asyncTaskStatusDisplayName(task.status)
-        },
-    )
-    if (task.type == AsyncTaskType.external_favorite_sync.name) {
-        add(String.format(strings.summaryFavoritePages, task.progress_current, task.progress_total))
-        taskCenterCheckpointLong(task.checkpoint_json, "itemsSeen")?.let {
-            add(String.format(strings.summaryFavoriteItems, it))
-        }
-    } else if (task.progress_total > 0) {
-        add(String.format(strings.summaryProgress, task.progress_current, task.progress_total))
-    }
-    if (task.type == AsyncTaskType.external_favorite_organize.name && task.status != "running" && task.progress_message.isNotBlank()) {
-        add(task.progress_message)
-    }
-    if (task.status == "retrying") {
-        task.run_after_ms?.let {
-            add(String.format(strings.summaryRetryAt, taskCenterTimestampText(it, strings)))
-        }
-    }
-    if (task.last_error_message.isNotBlank()) {
-        add(String.format(strings.summaryLastReason, task.last_error_message))
-    }
-}.joinToString("\n")
-
-internal fun taskCenterSubject(payload: String, strings: TaskCenterStrings): String = runCatching {
-    val values = Json.parseToJsonElement(payload).jsonObject
-    val labels = listOf(
-        "articleId" to strings.subjectArticle,
-        "sourceId" to strings.subjectSource,
-        "diaryId" to strings.subjectDiary,
-        "attachmentId" to strings.subjectAttachment,
-        "batchId" to strings.subjectBatch,
-    )
-    labels.firstNotNullOfOrNull { (key, template) ->
-        values[key]?.jsonPrimitive?.content?.let { String.format(template, it) }
-    } ?: values["url"]?.jsonPrimitive?.content?.substringBefore('?')?.substringBefore('#').orEmpty()
-}.getOrDefault("")
 
 internal fun taskCenterCheckpointLong(json: String, key: String): Long? =
     Regex(""""${Regex.escape(key)}"\s*:\s*(\d+)""")

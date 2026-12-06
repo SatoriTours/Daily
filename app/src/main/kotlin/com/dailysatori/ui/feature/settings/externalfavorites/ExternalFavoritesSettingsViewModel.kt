@@ -674,16 +674,6 @@ internal fun externalFavoriteApplySyncWorkState(
     )
 }
 
-private fun WorkInfo.toExternalFavoriteSyncWorkUi(): ExternalFavoriteSyncWorkUi =
-    ExternalFavoriteSyncWorkUi(
-        state = state,
-        pagesSeen = progress.getInt(ExternalFavoriteSyncWorker.PROGRESS_PAGES_SEEN, 0),
-        maxPages = progress.getInt(ExternalFavoriteSyncWorker.PROGRESS_MAX_PAGES, DEFAULT_X_BOOKMARK_SYNC_MAX_PAGES).coerceAtLeast(1),
-        itemsSeen = progress.getInt(ExternalFavoriteSyncWorker.PROGRESS_ITEMS_SEEN, 0),
-        phase = progress.getString(ExternalFavoriteSyncWorker.PROGRESS_PHASE).orEmpty(),
-        historyComplete = progress.getBoolean(ExternalFavoriteSyncWorker.PROGRESS_HISTORY_COMPLETE, false),
-    )
-
 fun externalFavoriteSyncWorkFromAsyncTask(task: Async_task): ExternalFavoriteSyncWorkUi? {
     val status = AsyncTaskStatus.entries.firstOrNull { it.name == task.status } ?: return null
     return ExternalFavoriteSyncWorkUi(

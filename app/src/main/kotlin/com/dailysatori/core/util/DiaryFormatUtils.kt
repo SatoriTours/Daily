@@ -117,13 +117,6 @@ internal fun diaryRelativeDayLabel(timeMillis: Long, nowMillis: Long = System.cu
     }
 }
 
-internal fun diaryMonthSummary(diaries: List<Diary>): String {
-    if (diaries.isEmpty()) return emptyDiaryMonthSentence()
-    val tags = diaries.flatMap { diaryTags(it.tags) }.distinct().take(3)
-    val tagText = tags.takeIf { it.isNotEmpty() }?.joinToString("、") ?: "一些普通但明亮的片刻"
-    return "这个月的你把 $tagText 留了下来。照片负责记住画面，文字负责留下当时的心。"
-}
-
 internal fun emptyDiaryMonthSentence(monthIndex: Int = Calendar.getInstance().get(Calendar.MONTH)): String {
     val sentences = listOf(
         "这个月还没有留下文字。没关系，生活不是每天都要存档，偶尔只负责发光也很好。",

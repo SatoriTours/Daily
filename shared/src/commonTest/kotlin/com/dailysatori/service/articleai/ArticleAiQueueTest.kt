@@ -30,9 +30,312 @@ kido talks to Apple's Virtualization framework directly instead of shipping a cu
 
 The project is open source, with API documentation and examples at https://github.com/example/kido.
 """.trimIndent()
-private fun chineseTitleFor(title: String) = "中文标题：" + title.take(6)
-
 class ArticleAiQueueTest {
+    private enum class ConfigEvent { Enqueue, Manual, History, Process }
+
+    private fun configSequences(length: Int): List<List<ConfigEvent>> =
+        if (length == 0) listOf(emptyList())
+        else configSequences(length - 1).flatMap { prefix -> ConfigEvent.entries.map { prefix + it } }
+
+    private suspend fun ArticleAiQueueFixture.applyConfigEvent(event: ConfigEvent, articleId: Long) {
+        when (event) {
+            ConfigEvent.Enqueue -> queue.onNewBody(articles.getById(articleId)!!)
+            ConfigEvent.Manual -> queue.manual(articleId)
+            ConfigEvent.History -> queue.startHistory()
+            ConfigEvent.Process -> tick()
+        }
+    }
+
+    /**
+     * f26be6fb at the queue level, with fixed expectations instead of observations. Without article AI
+     * configuration the queue must keep the saved original text and the stored upstream summary, retire the
+     * picked work as a configuration failure and never start a paid request or a background retry.
+     *
+     * Exhaustive over every event sequence of length 1..2 (4 + 16). Each prefix is asserted by contract:
+     * queueing prefixes must leave processable work and no pause, a process without queued work changes
+     * nothing, and a process with queued work must pause and retire exactly one job.
+     */
+    @Test fun everyBoundedConfigurationMissingSequenceKeepsTheOriginalAndPausesRetries() = withFixture {
+        remoteConfig = null
+        val bodyA = "This English body must survive a device without article AI credentials."
+        val bodyB = "Another English body is queued in the same missing-configuration sequence."
+        val upstreamSummary = "这是已经核验的来源摘要。"
+        fun retiredJobCount(ids: List<Long>): Int = ids.count { id ->
+            val job = jobSnapshot(id)
+            job != null && job.state == "failed" && job.code == "configuration" && job.requests == 0L
+        }
+
+        for (length in 1..2) {
+            for (sequence in configSequences(length)) {
+                resetQueueTables()
+                requests.clear()
+                val tag = sequence.joinToString("-")
+                val a = save("config-missing-a-" + tag, bodyA, summary = upstreamSummary, title = "English headline A")
+                val b = save("config-missing-b-" + tag, bodyB, title = "English headline B")
+                val ids = listOf(a, b)
+                val originals = ids.associateWith { articles.getById(it)!!.reusableOriginalBody() }
+                assertEquals(upstreamSummary, view(a).summary, "the fixture really stores an upstream summary: " + tag)
+
+                var paused = false
+                val processAt = sequence.indexOf(ConfigEvent.Process)
+                val prefix = if (processAt < 0) sequence else sequence.take(processAt)
+                for (event in prefix) applyConfigEvent(event, a)
+
+                // The branch is chosen by the action prefix, never by the observed queue state: only an empty
+                // prefix may reach Process without work, and every queueing prefix must leave processable work.
+                if (processAt < 0) {
+                    assertTrue(prefix.isNotEmpty(), "a sequence without a process event consists of queueing actions: " + tag)
+                    assertTrue(repo.blocked().isEmpty(), "without a processing attempt the lane stays open: " + tag)
+                    assertTrue(queuedJobCount() > 0, "every queueing prefix leaves processable work: " + tag)
+                    assertTrue(pendingWakeIds().isNotEmpty(), "every queueing prefix keeps a wake: " + tag)
+                    assertTrue(requests.isEmpty())
+                } else if (prefix.isEmpty()) {
+                    val before = ids.map { jobSnapshot(it) }
+                    tick()
+                    assertEquals(before, ids.map { jobSnapshot(it) }, "a process without queued work changes nothing: " + tag)
+                    assertTrue(repo.blocked().isEmpty(), "an empty process never pauses: " + tag)
+                    assertTrue(requests.isEmpty())
+                } else {
+                    assertTrue(queuedJobCount() > 0, "a queueing prefix leaves processable work before the process: " + tag)
+                    assertTrue(pendingWakeIds().isNotEmpty(), "a queueing prefix keeps a wake before the process: " + tag)
+                    tick()
+                    assertEquals("configuration", repo.blocked(), "a picked job without configuration pauses the lane: " + tag)
+                    assertTrue(requests.isEmpty(), "no paid request without configuration: " + tag)
+                    assertEquals(1, retiredJobCount(ids), "exactly the picked job is retired as configuration: " + tag)
+                    val retired = ids.map { jobSnapshot(it) }
+                    tick()
+                    assertTrue(requests.isEmpty(), "a paused lane never replays a paid call: " + tag)
+                    assertEquals(retired, ids.map { jobSnapshot(it) }, "a paused lane never changes retired work: " + tag)
+                    paused = true
+                }
+
+                // Events after the first process still have to respect the paused lane.
+                if (processAt >= 0) {
+                    for (event in sequence.drop(processAt + 1)) applyConfigEvent(event, a)
+                }
+
+                for (id in ids) {
+                    val job = jobSnapshot(id)
+                    if (job != null) {
+                        assertNotEquals("retrying", job.state, "no background retry without configuration: " + tag)
+                        assertEquals(0L, job.requests, "no request is started: " + tag)
+                        if (job.state == "failed") assertEquals("configuration", job.code, "stable failure reason: " + tag)
+                    }
+                    assertNull(view(id).translation, "the original stays untranslated: " + tag)
+                    assertEquals(originals.getValue(id), view(id).original, "the saved original body never changes: " + tag)
+                }
+                assertEquals(upstreamSummary, view(a).summary, "the upstream summary survives the pause: " + tag)
+                if (paused) {
+                    assertEquals("configuration", repo.blocked(), "late events never un-pause the lane: " + tag)
+                    assertTrue(requests.isEmpty(), "late events never start a paid request: " + tag)
+                    assertEquals(1, retiredJobCount(ids), "late events never retire more work: " + tag)
+                }
+            }
+        }
+
+        // The pause is reversible: first observe it with configuration still missing, then read the saved body once.
+        resetQueueTables()
+        requests.clear()
+        val recovered = save("config-missing-recovery", bodyA, summary = upstreamSummary, title = "English headline A")
+        val recoveredOriginal = articles.getById(recovered)!!.reusableOriginalBody()
+        queue.onNewBody(articles.getById(recovered)!!)
+        assertTrue(queuedJobCount() > 0, "recovery starts from processable work")
+        tick()
+        assertEquals("configuration", repo.blocked())
+        assertTrue(requests.isEmpty())
+        assertEquals(upstreamSummary, view(recovered).summary, "the upstream summary survives the pause before recovery")
+        assertEquals(recoveredOriginal, view(recovered).original)
+        remoteConfig = Ai_config(1, "openai", "https://example.com", "fixture", "test", 1, 0, 0)
+        queue.resume()
+        queue.manual(recovered)
+        var ticks = 0
+        while (queuedJobCount() > 0 && ticks < 8) {
+            tick()
+            ticks++
+        }
+        assertEquals(0L, queuedJobCount())
+        assertEquals(1, requests.size, "the saved body is read exactly once after configuration arrives")
+        assertNotNull(view(recovered).translation)
+        assertEquals(chineseTitleFor("English headline A"), view(recovered).translatedTitle)
+    }
+
+    /**
+     * 0a443e42, generated with fixed expectations. For every (title class, translation-capable body) pair the
+     * request must carry exactly this title (or none) and the queue must save this title's own translated line
+     * (or none). All expectations are literal inputs of the table below, never derived from the title policy
+     * helper nor from the requests that actually happened.
+     */
+    @Test fun everyTitleAndBodyPairKeepsItsOwnTranslatedTitle() = withFixture {
+        data class TitleCase(val title: String, val needsTitle: Boolean)
+        // expectedRequests is null where the body may be split into several model-sized requests.
+        data class BodyCase(
+            val key: String,
+            val body: String,
+            val kind: ArticleBodyKind,
+            val mode: ArticleAiMode,
+            val expectedRequests: Int?,
+        )
+        val englishLong = "This is a long English body sentence used to verify title translation parity. ".repeat(20)
+        val readablePreview =
+            "This preview carries several sentences of readable English prose so it counts as a preview worth translating. "
+                .repeat(3)
+        val titleCases = listOf(
+            TitleCase("Introducing kido, a sub-second macOS micro-VM runtime", true),
+            TitleCase("GPT-5", false),
+            TitleCase("中文标题示例", false),
+            TitleCase("", false),
+        )
+        val translationBodies = listOf(
+            BodyCase("long-english", englishLong, ArticleBodyKind.BODY, ArticleAiMode.BOTH, null),
+            BodyCase("short-english", "Short English body.", ArticleBodyKind.BODY, ArticleAiMode.TRANSLATION, 1),
+            BodyCase("readable-preview", readablePreview, ArticleBodyKind.PREVIEW, ArticleAiMode.TRANSLATION, 1),
+        )
+        for ((titleIndex, titleCase) in titleCases.withIndex()) {
+            for (bodyCase in translationBodies) {
+                resetQueueTables()
+                requests.clear()
+                val key = "title-matrix-" + titleIndex + "-" + bodyCase.key
+                val id = save(key, bodyCase.body, bodyKind = bodyCase.kind, title = titleCase.title)
+                assertEquals(bodyCase.mode, repo.plan(articles.getById(id)!!), "planned mode for: " + key)
+                queue.onNewBody(articles.getById(id)!!)
+                var ticks = 0
+                while (queuedJobCount() > 0 && ticks < 4) {
+                    tick()
+                    ticks++
+                }
+                assertEquals("succeeded", jobSnapshot(id)?.state, "terminal state for: " + key)
+                assertEquals(bodyCase.mode, view(id).jobMode, "queued intent for: " + key)
+                bodyCase.expectedRequests?.let { assertEquals(it, requests.size, "request count for: " + key) }
+                // The article section carries this title (or none); merged summary requests never add a title.
+                assertEquals(
+                    if (titleCase.needsTitle) titleCase.title else null,
+                    requests.first().second.title,
+                    "title carried in the request for: " + key,
+                )
+                assertEquals(
+                    if (titleCase.needsTitle) chineseTitleFor(titleCase.title) else null,
+                    view(id).translatedTitle,
+                    "translated title row for: " + key,
+                )
+                assertFalse(view(id).titleMissing, "no missing-title state after success: " + key)
+            }
+        }
+
+        // Summary-only work keeps its mode and success state as contract, but the title line is deliberately NOT
+        // asserted: a Chinese body with a foreign prose title plans SUMMARY only, so nothing carries or saves a
+        // title while titleMissing stays false. Recorded as an open question in the slice status (2026-12-04);
+        // locking "never translated" here would freeze behaviour that the remote contract does not confirm.
+        resetQueueTables()
+        requests.clear()
+        val chineseBody = "这是一段足够长的中文正文，用来验证标题翻译的规划一致性。".repeat(20)
+        val summaryOnly = save("title-matrix-summary-only", chineseBody, title = titleCases.first().title)
+        assertEquals(ArticleAiMode.SUMMARY, repo.plan(articles.getById(summaryOnly)!!))
+        queue.onNewBody(articles.getById(summaryOnly)!!)
+        var ticks = 0
+        while (queuedJobCount() > 0 && ticks < 4) {
+            tick()
+            ticks++
+        }
+        assertEquals("succeeded", jobSnapshot(summaryOnly)?.state)
+        assertEquals(ArticleAiMode.SUMMARY, view(summaryOnly).jobMode)
+        assertNotNull(view(summaryOnly).summary)
+        assertNull(view(summaryOnly).translation)
+
+        // Work that must not be queued automatically, asserted on its own.
+        resetQueueTables()
+        requests.clear()
+        val teaser = save(
+            "title-matrix-teaser",
+            "One-line English teaser.",
+            bodyKind = ArticleBodyKind.PREVIEW,
+            title = titleCases.first().title,
+        )
+        assertNull(repo.plan(articles.getById(teaser)!!), "a one-line teaser has no automatic plan")
+        queue.onNewBody(articles.getById(teaser)!!)
+        assertNull(jobSnapshot(teaser), "a one-line teaser is not queued automatically")
+        assertTrue(requests.isEmpty())
+        val shortChinese = save("title-matrix-short-chinese", "很短的中文。", title = "中文标题示例")
+        assertNull(repo.plan(articles.getById(shortChinese)!!), "a short Chinese body has no automatic plan")
+        queue.onNewBody(articles.getById(shortChinese)!!)
+        assertNull(jobSnapshot(shortChinese), "a short Chinese body is not queued automatically")
+        assertTrue(requests.isEmpty())
+
+        // Two foreign titles over one body: each keeps its own translated line and both requests really happen.
+        resetQueueTables()
+        requests.clear()
+        val sharedBody = englishLong + " A shared closing paragraph keeps one body snapshot."
+        val firstTitle = titleCases.first().title
+        val secondTitle = "Another English headline about local-first knowledge tools"
+        val left = save("title-matrix-shared-a", sharedBody, title = firstTitle)
+        val right = save("title-matrix-shared-b", sharedBody, title = secondTitle)
+        queue.onNewBody(articles.getById(left)!!)
+        queue.onNewBody(articles.getById(right)!!)
+        ticks = 0
+        while (queuedJobCount() > 0 && ticks < 8) {
+            tick()
+            ticks++
+        }
+        assertTrue(requests.any { it.second.title == firstTitle }, "the first title is requested")
+        assertTrue(requests.any { it.second.title == secondTitle }, "the second title is requested")
+        assertEquals(chineseTitleFor(firstTitle), view(left).translatedTitle)
+        assertEquals(chineseTitleFor(secondTitle), view(right).translatedTitle)
+        assertNotNull(view(left).translation)
+        assertNotNull(view(right).translation)
+    }
+
+    @Test fun publicPlanAgreesWithTheQueuedIntentAcrossBodySnapshots() = withFixture {
+        val chineseLong = "这是一个足够长的中文正文段落，用于验证规划路径在复用正文快照前后保持一致。".repeat(20)
+        val englishLong = "This is a long English body sentence used to verify planning parity across languages. ".repeat(20)
+        val readablePreview =
+            "This preview carries several sentences of readable English prose so it counts as a preview worth translating. "
+                .repeat(3)
+        data class Case(
+            val key: String,
+            val body: String,
+            val kind: ArticleBodyKind,
+            val summary: String?,
+            val expected: ArticleAiMode?,
+        )
+        val cases = listOf(
+            Case("chinese-long", chineseLong, ArticleBodyKind.BODY, null, ArticleAiMode.SUMMARY),
+            Case("english-long", englishLong, ArticleBodyKind.BODY, null, ArticleAiMode.BOTH),
+            Case("english-long-existing-summary", englishLong + " Second paragraph.", ArticleBodyKind.BODY,
+                "这是已经核验的来源摘要。", ArticleAiMode.TRANSLATION),
+            Case("chinese-long-existing-summary", chineseLong + "补充一句。", ArticleBodyKind.BODY,
+                "这是已经核验的来源摘要。", null),
+            Case("chinese-short", "很短的中文。", ArticleBodyKind.BODY, null, null),
+            Case("english-short", "Short English body.", ArticleBodyKind.BODY, null, ArticleAiMode.TRANSLATION),
+            Case("readable-preview", readablePreview, ArticleBodyKind.PREVIEW, null, ArticleAiMode.TRANSLATION),
+            Case("teaser-preview", "One-line English teaser.", ArticleBodyKind.PREVIEW, null, null),
+            Case("unverified-source", englishLong + " Unverified snapshot.", ArticleBodyKind.UNVERIFIED, null, null),
+        )
+        for (case in cases) {
+            val id = save(case.key, case.body, case.summary, case.kind)
+            val article = articles.getById(id)!!
+            assertEquals(case.expected, repo.plan(article), "public plan for " + case.key)
+            assertEquals(
+                case.expected != null,
+                id in repo.historyCandidates().map { it.id },
+                "history candidate membership for " + case.key,
+            )
+            queue.onNewBody(article)
+            assertEquals(case.expected, repo.view(articles.getById(id)!!).jobMode, "queued intent for " + case.key)
+        }
+
+        // An existing complete translation makes the same snapshot a no-op for both entry points.
+        val done = save("plan-parity-done", "A short English body whose translation already exists.")
+        queue.onNewBody(articles.getById(done)!!)
+        var ticks = 0
+        while (queuedJobCount() > 0 && ticks < 16) {
+            tick()
+            ticks++
+        }
+        assertEquals(0L, queuedJobCount(), "the matrix work drains before the existing-result case")
+        assertEquals("succeeded", repo.view(articles.getById(done)!!).jobState)
+        assertNull(repo.plan(articles.getById(done)!!))
+        assertFalse(done in repo.historyCandidates().map { it.id })
+    }
+
     @Test fun exhaustedWakePausesRequestsUntilExplicitResume() = withFixture {
         val id = save("exhausted", "This queued English article has not been sent to AI.")
         queue.onNewBody(articles.getById(id)!!)
@@ -705,61 +1008,5 @@ class ArticleAiQueueTest {
         } }
     }
 
-    private fun withFixture(block: suspend Fixture.() -> Unit) = runBlocking {
-        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
-            DailySatoriDatabase.Schema.create(driver)
-            Fixture(driver).block()
-        }
-    }
-
-    private class Fixture(val driver: JdbcSqliteDriver) {
-        val db = DailySatoriDatabase(driver)
-        val settings = SettingRepository(db)
-        val articles = ArticleRepository(db)
-        private val repo = ArticleAiRepository(db, settings)
-        val requests = mutableListOf<Pair<ArticleAiMode, ArticleAiInput>>()
-        var beforeResponse: suspend () -> Unit = {}
-        var translated = "中文翻译"
-        var clock = 100L
-        private val remote = object : ArticleAiRemote {
-            override fun config() = Ai_config(1, "openai", "https://example.com", "fixture", "test", 1, 0, 0)
-            override suspend fun request(config: Ai_config, mode: ArticleAiMode, input: ArticleAiInput): ArticleAiOutput {
-                requests += mode to input
-                beforeResponse()
-                return ArticleAiOutput("中文摘要".takeIf { mode.summary }, translated.takeIf { mode.translation },
-                    ArticleAiUsage(20, 10, null), input.title?.let(::chineseTitleFor))
-            }
-        }
-        val tasks = AsyncTaskRepository(db)
-        val queue = ArticleAiQueue(repo, articles, tasks, remote, {}, { clock })
-
-        fun save(
-            key: String,
-            body: String,
-            summary: String? = null,
-            bodyKind: ArticleBodyKind = ArticleBodyKind.BODY,
-            title: String = "English article title for the fixture",
-        ): Long {
-            val remote = RemoteArticle(1, title, "https://example.com/$key", summary,
-                content = body, bodyKind = bodyKind,
-                summaryLanguage = if (summary != null) "zh-CN" else null)
-            val id = articles.saveRemoteArticleForSync(remote)!!.article.id
-            repo.record(articles.getById(id)!!, remote)
-            return id
-        }
-
-        fun view(id: Long) = repo.view(articles.getById(id)!!)
-        fun hash(id: Long) = repo.input(articles.getById(id)!!).hash
-        fun retitle(id: Long, title: String) {
-            val current = articles.getById(id)!!
-            articles.update(id, title, current.ai_title, current.ai_content, current.ai_markdown_content, current.url,
-                current.is_favorite ?: 0L, current.comment, current.status.orEmpty(), current.cover_image,
-                current.cover_image_url, current.pub_date)
-        }
-        suspend fun tick(beforeClaim: () -> Unit = {}) = queue.execute(1, "{}", "{}", object : AsyncTaskProgressReporter {
-            override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
-                if (current == 0L) beforeClaim()
-            }
-        })
-    }
+    private fun withFixture(block: suspend ArticleAiQueueFixture.() -> Unit) = withArticleAiFixture(block)
 }

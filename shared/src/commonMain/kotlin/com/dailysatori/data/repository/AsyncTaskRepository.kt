@@ -74,10 +74,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     }
 
     fun waitingForPredecessor(taskId: Long): Boolean {
-        val payload = getById(taskId)?.payload_json ?: return false
-        val predecessor = runCatching {
-            Json.parseToJsonElement(payload).jsonObject["_afterTaskId"]?.jsonPrimitive?.longOrNull
-        }.getOrNull() ?: return false
+        val predecessor = getById(taskId)?.payload_json?.let(::predecessorIdFromPayload) ?: return false
         return getById(predecessor)?.status in activeStatuses
     }
 
@@ -270,9 +267,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         require(request.uniqueKey?.startsWith(uniqueKeyPrefix) == true)
         val existing = q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, uniqueKeyPrefix).executeAsOneOrNull()
         if (existing != null) {
-            val predecessorId = runCatching {
-                Json.parseToJsonElement(existing.payload_json).jsonObject["_afterTaskId"]?.jsonPrimitive?.longOrNull
-            }.getOrNull()
+            val predecessorId = predecessorIdFromPayload(existing.payload_json)
             // Reuse the task without changing its payload, retry deadline or dependency.
             AsyncTaskFamilyEnqueueResult(existing.id, created = false, predecessorId = predecessorId)
         } else {

@@ -24,6 +24,23 @@ class AsyncTaskSchemaSourceTest {
         assertTrue(schema.contains("finishAsyncTask:"))
     }
 
+    /**
+     * The shared-wake compaction proof relies on the final id tie-break. Only that key is asserted here: the
+     * behavioral fixture cannot prove it, because SQLite leaves row order unspecified without an explicit key.
+     */
+    @Test
+    fun pendingWakeSelectionEndsItsOrderByTheRowId() {
+        val schema = File("src/commonMain/sqldelight/com/dailysatori/shared/db/DailySatori.sq").readText()
+        val query = schema.substringAfter("selectPendingArticleAiWakeups:")
+            .substringBefore("cancelRedundantArticleAiWakeups:")
+        val orderBy = query.substringAfter("ORDER BY").substringBefore("LIMIT").trim()
+        val finalKey = orderBy.split(',').last().trim()
+        assertTrue(
+            finalKey == "id" || finalKey == "id ASC",
+            "the final ordering key is the row id instead of an implicit row order: " + finalKey,
+        )
+    }
+
     @Test
     fun claimQueryOnlyClaimsRunnableActiveTasks() {
         val schema = File("src/commonMain/sqldelight/com/dailysatori/shared/db/DailySatori.sq").readText()

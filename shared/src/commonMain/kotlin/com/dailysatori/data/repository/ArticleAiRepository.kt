@@ -120,11 +120,11 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
                 }
             }
             if (priority != MANUAL && previous.any { it.state == "failed" }) return@transaction null
-            val mode = requested ?: plan(article)
+            val mode = requested ?: plan(article, body)
                 ?: forcedMode(article, body).takeIf { priority == MANUAL }
                 ?: return@transaction null
             val retrying = requested != null && priority == MANUAL && previous.firstOrNull()?.state == "failed"
-            val needed = if (redo || retrying) mode else missing(article, mode) ?: return@transaction null
+            val needed = if (redo || retrying) mode else missing(article, mode, body) ?: return@transaction null
             // A live request already produces a fresh result for the fields it owns. Save at most
             // one follow-up for uncovered fields; clicks for the same running mode cost nothing.
             val uncovered = running?.mode?.let(ArticleAiMode::valueOf)?.let { needed.without(it) }
@@ -241,8 +241,8 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         return translatedTitle(title, hash) != null
     }
 
-    private fun missing(article: Article, mode: ArticleAiMode): ArticleAiMode? {
-        val hash = input(article).hash
+    private fun missing(article: Article, mode: ArticleAiMode, body: ArticleBody): ArticleAiMode? {
+        val hash = body.hash
         val summary = mode.summary && !hasSummary(article.id, hash)
         val translation = mode.translation && !translationComplete(article.title, hash)
         if (!summary && !translation) return null
