@@ -17,9 +17,12 @@ import com.dailysatori.service.remotenews.RemoteFeedHistoryPolicy
 import com.dailysatori.service.remotenews.RemoteFeedHistoryState
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStrategy
+import com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API
+import com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS
 import com.dailysatori.service.remotenews.RemoteNewsConfigValues
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.shared.db.Async_task
 import com.dailysatori.shared.db.Remote_news_source
 import kotlinx.coroutines.Dispatchers
@@ -64,10 +67,24 @@ data class RemoteNewsSettingsState(
     val historyStrategy: RemoteFeedHistoryStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
     /** Progress of the older-document walk, keyed by subscription. */
     val historyBySourceId: Map<Long, RemoteNewsHistoryUi> = emptyMap(),
+    /** Pull protocol of this subscription: RSS/Atom document or the documented JSON API. */
+    val transport: String = REMOTE_NEWS_TRANSPORT_RSS,
+    val savedTransport: String = REMOTE_NEWS_TRANSPORT_RSS,
+    /** Optional bearer token of the API mode; never shared with the RSS slot. */
+    val apiToken: String = "",
+    /** Stored RSS credential of the saved subscription; never displayed or forwarded elsewhere. */
+    val rssToken: String = "",
+    val savedModeAddress: String = "",
+    val savedModeToken: String = "",
 ) {
     val busy: Boolean get() = isSaving || isTesting || isDeleting
     val draft: RemoteNewsDraft get() = RemoteNewsDraft(name, baseUrl, enabled, historyStrategy)
-    val hasChanges: Boolean get() = isEditing && draft != savedDraft
+    val activeModeToken: String get() = if (apiTransport) apiToken else rssToken
+    val hasChanges: Boolean get() = isEditing && (
+        draft != savedDraft || transport != savedTransport || baseUrl != savedModeAddress ||
+            activeModeToken != savedModeToken
+        )
+    val apiTransport: Boolean get() = transport == REMOTE_NEWS_TRANSPORT_API
 }
 
 data class RemoteNewsSyncWorkUi(
@@ -107,11 +124,60 @@ class RemoteNewsSettingsViewModel(
 
     fun updateEnabled(value: Boolean) = _state.update { if (it.busy) it else it.copy(enabled = value, message = null, isError = false) }
 
-    fun openAdd() = _state.update {
+    fun openAdd(transport: String? = null) = _state.update {
+        val chosen = if (transport == REMOTE_NEWS_TRANSPORT_API) REMOTE_NEWS_TRANSPORT_API else REMOTE_NEWS_TRANSPORT_RSS
         it.copy(isEditing = true, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true,
             historyStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
+            transport = chosen, savedTransport = chosen, apiToken = "",
+            savedModeAddress = "", savedModeToken = "",
             message = null, isError = false, savedDraft = RemoteNewsDraft())
     }
+
+    /** A protocol change is a new pull path, so it always starts from a fresh test/save. */
+    /**
+     * Switches the form to the other protocol and loads that protocol's own stored draft. Switching
+     * itself only happens on a validated save; cancelling keeps the stored mode untouched.
+     */
+    fun updateTransport(value: String) = _state.update {
+        if (it.busy) return@update it
+        val mode = if (value == REMOTE_NEWS_TRANSPORT_API) {
+            com.dailysatori.service.contentsource.ContentTransportMode.API
+        } else {
+            com.dailysatori.service.contentsource.ContentTransportMode.RSS
+        }
+        if (it.editingId == null) {
+            // A brand-new subscription keeps the two protocol drafts apart: switching modes starts that
+            // mode empty, so a typed secret is never paired with another mode's address.
+            it.copy(
+                transport = value,
+                baseUrl = "",
+                apiToken = "",
+                rssToken = "",
+                savedModeAddress = "",
+                savedModeToken = "",
+                message = null,
+                isError = false,
+            )
+        } else {
+            val stored = sourceRepo.modeConfig(it.editingId, mode)
+            it.copy(
+                transport = value,
+                baseUrl = stored.address,
+                apiToken = if (mode == com.dailysatori.service.contentsource.ContentTransportMode.API) stored.token else "",
+                rssToken = if (mode == com.dailysatori.service.contentsource.ContentTransportMode.RSS) stored.token else "",
+                savedModeAddress = stored.address,
+                savedModeToken = stored.token,
+                message = null,
+                isError = false,
+            )
+        }
+    }
+
+    fun updateApiToken(value: String) =
+        _state.update { if (it.busy) it else it.copy(apiToken = value, message = null, isError = false) }
+
+    fun updateRssToken(value: String) =
+        _state.update { if (it.busy) it else it.copy(rssToken = value, message = null, isError = false) }
 
     /** Only a new subscription may choose its first-import range; editing never restarts a walk. */
     fun updateHistoryStrategy(value: RemoteFeedHistoryStrategy) =
@@ -122,18 +188,28 @@ class RemoteNewsSettingsViewModel(
             isEditing = true,
             editingId = source.id,
             name = source.name,
-            baseUrl = source.base_url,
-            legacyApiToken = source.api_token,
+            baseUrl = source.activeNewsConfig().baseUrl,
+            legacyApiToken = "",
             enabled = source.enabled == 1L,
+            transport = source.transport,
+            savedTransport = source.transport,
+            apiToken = if (source.transport == REMOTE_NEWS_TRANSPORT_API) source.activeNewsConfig().token else "",
+            rssToken = if (source.transport != REMOTE_NEWS_TRANSPORT_API) source.activeNewsConfig().token else "",
+            savedModeAddress = source.activeNewsConfig().baseUrl,
+            savedModeToken = source.activeNewsConfig().token,
             message = null,
             isError = false,
             // The stored range of an existing subscription stays untouched by an edit.
-            savedDraft = RemoteNewsDraft(source.name, source.base_url, source.enabled == 1L, it.historyStrategy),
+            savedDraft = RemoteNewsDraft(source.name, source.activeNewsConfig().baseUrl, source.enabled == 1L, it.historyStrategy),
         )
     }
 
     fun closeEditor() = _state.update {
-        if (it.busy) it else it.copy(isEditing = false, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true, message = null)
+        if (it.busy) it else it.copy(
+            isEditing = false, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true,
+            transport = REMOTE_NEWS_TRANSPORT_RSS, savedTransport = REMOTE_NEWS_TRANSPORT_RSS,
+            apiToken = "", rssToken = "", savedModeAddress = "", savedModeToken = "", message = null,
+        )
     }
 
     fun load() {
@@ -150,12 +226,25 @@ class RemoteNewsSettingsViewModel(
         // The RSS address is stored exactly as typed: a feed URL may carry its own query and token.
         val baseUrl = form.baseUrl.trim()
         if (baseUrl.isBlank()) {
-            _state.update { it.copy(message = "请填写 RSS 地址", isError = true) }
+            _state.update { it.copy(message = if (form.apiTransport) "请填写 API Base URL" else "请填写 RSS 地址", isError = true) }
             return
         }
         // A typed name wins; only a blank name may adopt the feed's own channel title.
         val typedName = form.name.trim()
-        val legacyApiToken = remoteNewsLegacyTokenFor(baseUrl, form.legacyApiToken, form.savedDraft.baseUrl)
+        val mode = if (form.apiTransport) {
+            com.dailysatori.service.contentsource.ContentTransportMode.API
+        } else {
+            com.dailysatori.service.contentsource.ContentTransportMode.RSS
+        }
+        // Each protocol keeps its own credential. A stored token is only reused inside its own origin;
+        // a first-time configuration of that mode may carry a freshly typed secret.
+        val savedMode = form.editingId?.let { sourceRepo.modeConfig(it, mode) }
+        val modeToken = com.dailysatori.service.remotenews.newsTokenForAddress(
+            savedAddress = savedMode?.address.orEmpty(),
+            savedToken = savedMode?.token.orEmpty(),
+            typedToken = form.activeModeToken,
+            targetAddress = baseUrl,
+        )
         val enabled = form.enabled
         if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
             _state.update { it.copy(message = "URL 必须以 http:// 或 https:// 开头", isError = true) }
@@ -164,11 +253,47 @@ class RemoteNewsSettingsViewModel(
         _state.update { it.copy(isSaving = true, message = null, isError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // The target protocol must really answer before the row is written or switched.
+                val config = remoteNewsService.configOrFailure(baseUrl, modeToken)
+                val configValues = when (config) {
+                    is RemoteNewsResult.Success -> config.value
+                    is RemoteNewsResult.Failure -> {
+                        _state.update { it.copy(isSaving = false, message = config.message, isError = true) }
+                        return@launch
+                    }
+                }
+                val validationMessage = when (mode) {
+                    com.dailysatori.service.contentsource.ContentTransportMode.API -> when (
+                        val probe = remoteNewsService.fetchArticles(configValues, 1, 1)
+                    ) {
+                        is RemoteNewsResult.Success -> null
+                        is RemoteNewsResult.Failure -> "API 校验失败：" + probe.message
+                    }
+                    com.dailysatori.service.contentsource.ContentTransportMode.RSS -> when (
+                        val probe = remoteNewsService.probeSourceFeed(configValues)
+                    ) {
+                        is RemoteNewsResult.Success -> null
+                        is RemoteNewsResult.Failure -> "RSS 校验失败：" + probe.message
+                    }
+                }
+                if (validationMessage != null) {
+                    _state.update { it.copy(isSaving = false, message = validationMessage, isError = true) }
+                    return@launch
+                }
                 val name = remoteNewsSavedName(typedName, baseUrl) {
-                    remoteNewsEntryTitle(baseUrl, legacyApiToken)
+                    if (mode == com.dailysatori.service.contentsource.ContentTransportMode.API) null
+                    else remoteNewsEntryTitle(baseUrl, modeToken)
                 }
                 // The range travels with a new subscription only; an edit keeps the stored policy.
-                sourceRepo.save(editingId, name, baseUrl, legacyApiToken, enabled, form.historyStrategy.dbValue)
+                sourceRepo.saveMode(
+                    id = editingId,
+                    name = name,
+                    mode = mode,
+                    address = baseUrl,
+                    token = modeToken,
+                    enabled = enabled,
+                    historyPolicy = form.historyStrategy.dbValue,
+                )
                 _state.update {
                     it.copyRemoteNewsSyncCounts().copy(
                         isEditing = false,
@@ -178,6 +303,12 @@ class RemoteNewsSettingsViewModel(
                         legacyApiToken = "",
                         enabled = true,
                         historyStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
+                        transport = REMOTE_NEWS_TRANSPORT_RSS,
+                        savedTransport = REMOTE_NEWS_TRANSPORT_RSS,
+                        apiToken = "",
+                        rssToken = "",
+                        savedModeAddress = "",
+                        savedModeToken = "",
                         message = "远程新闻设置已保存",
                         isError = false,
                     )
@@ -364,7 +495,19 @@ class RemoteNewsSettingsViewModel(
     fun testConnection() {
         if (state.value.busy) return
         val baseUrl = state.value.baseUrl.trim()
-        val legacyApiToken = remoteNewsLegacyTokenFor(baseUrl, state.value.legacyApiToken, state.value.savedDraft.baseUrl)
+        val form = state.value
+        val mode = if (form.apiTransport) {
+            com.dailysatori.service.contentsource.ContentTransportMode.API
+        } else {
+            com.dailysatori.service.contentsource.ContentTransportMode.RSS
+        }
+        val savedMode = form.editingId?.let { sourceRepo.modeConfig(it, mode) }
+        val legacyApiToken = com.dailysatori.service.remotenews.newsTokenForAddress(
+            savedAddress = savedMode?.address.orEmpty(),
+            savedToken = savedMode?.token.orEmpty(),
+            typedToken = form.activeModeToken,
+            targetAddress = baseUrl,
+        )
         if (baseUrl.isBlank()) {
             _state.update { it.copy(message = "请先配置远程新闻 RSS 地址", isError = true) }
             return
@@ -375,13 +518,19 @@ class RemoteNewsSettingsViewModel(
                 val config = remoteNewsService.configOrFailure(baseUrl, legacyApiToken)
                 val message = when (config) {
                     is RemoteNewsResult.Failure -> config.message to true
-                    // Read-only compatibility check: it detects RFC 5005 paging/archive support, verifies a
-                    // bounded number of declared follow-up documents and never stores, queues or syncs anything.
-                    is RemoteNewsResult.Success<RemoteNewsConfigValues> -> when (
-                        val result = remoteNewsService.probeSourceFeed(config.value)
-                    ) {
-                        is RemoteNewsResult.Success -> result.value.message to false
-                        is RemoteNewsResult.Failure -> result.message to true
+                    is RemoteNewsResult.Success<RemoteNewsConfigValues> -> if (state.value.apiTransport) {
+                        // API transport: read one bounded page of the documented JSON endpoint.
+                        when (val result = remoteNewsService.fetchArticles(config.value, 1, 1)) {
+                            is RemoteNewsResult.Success -> "API 连接成功，返回 " + result.value.articles.size + " 篇示例文章" to false
+                            is RemoteNewsResult.Failure -> result.message to true
+                        }
+                    } else {
+                        // Read-only compatibility check: it detects RFC 5005 paging/archive support, verifies a
+                        // bounded number of declared follow-up documents and never stores, queues or syncs anything.
+                        when (val result = remoteNewsService.probeSourceFeed(config.value)) {
+                            is RemoteNewsResult.Success -> result.value.message to false
+                            is RemoteNewsResult.Failure -> result.message to true
+                        }
                     }
                 }
                 _state.update { it.copy(message = message.first, isError = message.second) }

@@ -121,6 +121,8 @@ val appModule: Module = module {
             get<com.dailysatori.data.repository.AsyncTaskRepository>(),
             com.dailysatori.core.worker.AsyncTaskScheduler(androidContext())::enqueue,
             get<com.dailysatori.data.repository.RemoteFeedHistoryRepository>(),
+            get<com.dailysatori.service.contentsource.ContentSourceLinkService>(),
+            get<com.dailysatori.service.remotenews.RemoteNewsApiSyncService>(),
         )
     }
     single { UnifiedNewsArticleQueue(get(), get(), get(), get(), get(), get<AsyncTaskScheduler>()::enqueue) }

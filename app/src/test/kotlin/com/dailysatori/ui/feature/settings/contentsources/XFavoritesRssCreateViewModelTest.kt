@@ -160,20 +160,26 @@ class XFavoritesRssCreateViewModelTest {
             // No items silently imported during save
             assertEquals(0L, items.countBySource(created.id))
 
-            // 3. ContentSources list now shows the created X source under RSS group without leaking accountId or URL
+            // 3. ContentSources list shows the created X source as one logical row, without leaking its
+            // account id or private subscription address into the row text.
             val listVm = ContentSourcesSettingsViewModel(
                 favoriteSourceRepo = sources,
                 favoriteItemRepo = items,
                 remoteNewsSourceRepo = remoteSources,
+                remoteArticleRepo = com.dailysatori.data.repository.RemoteArticleSyncRepository(db),
+                linkRepo = com.dailysatori.data.repository.ContentSourceLinkRepository(db),
+                linkService = com.dailysatori.service.contentsource.ContentSourceLinkService(
+                    com.dailysatori.data.repository.ContentSourceLinkRepository(db),
+                ),
                 ioDispatcher = Dispatchers.Unconfined,
             )
             listVm.load()
-            val rssX = listVm.state.value.rssRows.single { it.kind == ContentSourceRowKind.X_FAVORITES }
-            assertEquals(created.id, rssX.sourceId)
-            assertTrue(rssX.subtitle.contains("私有 RSS"))
-            assertFalse(rssX.subtitle.contains("x-rss-local"))
-            assertFalse(rssX.subtitle.contains("new-secret-888"))
-            assertFalse(listVm.state.value.directRows.any { it.kind == ContentSourceRowKind.X_FAVORITES })
+            val rssX = listVm.state.value.sources.single { it.externalSourceId == created.id }
+            assertEquals(com.dailysatori.service.contentsource.ContentSourceKind.X_FAVORITES, rssX.kind)
+            assertEquals("RSS", rssX.protocolLabel())
+            assertFalse(rssX.accountLabel.contains("x-rss-local"))
+            assertFalse(rssX.title.contains("new-secret-888"))
+            assertEquals(1, listVm.state.value.sources.size)
         }
     }
 

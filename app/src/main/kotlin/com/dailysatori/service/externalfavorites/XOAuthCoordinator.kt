@@ -43,6 +43,24 @@ data class XOAuthPendingSession(
     val codeVerifier: String,
     val clientId: String = "",
     val sourceId: Long? = null,
+    /** The access intent chosen at the entry; the callback must apply exactly this. */
+    val intent: String = ExternalAuthIntent.create.name,
+    /** The requested transport for create/switch intents; null for a plain re-authorization. */
+    val transport: String? = null,
+    /** True only when the user explicitly confirmed that a local RSS row is the same account. */
+    val claimLocalAccount: Boolean = false,
+)
+
+/** A started authorization: the browser URL plus the request id this app must match on completion. */
+data class XOAuthStart(val url: String, val requestId: String)
+
+/** Completion of one authorization, so a page can react to its own callback instead of row counts. */
+data class XOAuthCallbackResult(
+    val sourceId: Long,
+    val requestId: String,
+    val intent: ExternalAuthIntent,
+    val transportChanged: Boolean,
+    val created: Boolean,
 )
 
 interface XOAuthSessionStore {
@@ -60,6 +78,9 @@ class SharedPreferencesXOAuthSessionStore(context: Context) : XOAuthSessionStore
             .putString(KEY_CODE_VERIFIER, session.codeVerifier)
             .putString(KEY_CLIENT_ID, session.clientId)
             .putLong(KEY_SOURCE_ID, session.sourceId ?: NO_SOURCE_ID)
+            .putString(KEY_INTENT, session.intent)
+            .putString(KEY_TRANSPORT, session.transport)
+            .putBoolean(KEY_CLAIM, session.claimLocalAccount)
             .apply()
     }
 
@@ -68,7 +89,12 @@ class SharedPreferencesXOAuthSessionStore(context: Context) : XOAuthSessionStore
         val verifier = prefs.getString(KEY_CODE_VERIFIER, null)?.takeIf { it.isNotBlank() } ?: return null
         val clientId = prefs.getString(KEY_CLIENT_ID, null).orEmpty()
         val sourceId = prefs.getLong(KEY_SOURCE_ID, NO_SOURCE_ID).takeIf { it != NO_SOURCE_ID }
-        return XOAuthPendingSession(state, verifier, clientId, sourceId)
+        val intent = prefs.getString(KEY_INTENT, null)
+            ?.let { runCatching { ExternalAuthIntent.valueOf(it) }.getOrNull() }
+            ?: ExternalAuthIntent.create
+        val transport = prefs.getString(KEY_TRANSPORT, null)?.takeIf { it.isNotBlank() }
+        val claim = prefs.getBoolean(KEY_CLAIM, false)
+        return XOAuthPendingSession(state, verifier, clientId, sourceId, intent.name, transport, claim)
     }
 
     override fun clear() {
@@ -80,6 +106,9 @@ class SharedPreferencesXOAuthSessionStore(context: Context) : XOAuthSessionStore
         const val KEY_CODE_VERIFIER = "code_verifier"
         const val KEY_CLIENT_ID = "client_id"
         const val KEY_SOURCE_ID = "source_id"
+        const val KEY_INTENT = "intent"
+        const val KEY_TRANSPORT = "transport"
+        const val KEY_CLAIM = "claim_local_account"
         const val NO_SOURCE_ID = -1L
     }
 }
@@ -92,26 +121,58 @@ class XOAuthCoordinator(
     private val sessionStore: XOAuthSessionStore? = null,
     private val config: XOAuthProviderConfig = XOAuthProviderConfig(clientId, redirectUri),
     private val clientIdProvider: () -> String = { clientId },
+    /** Single write boundary for verified authorizations; defaults to the repository-backed service. */
+    private val authService: ExternalAccountAuthService? = null,
 ) {
-    fun beginAuthorization(sourceId: Long? = null): String {
+    /**
+     * Starts an authorization for one explicit intent. The intent, the requested transport and the
+     * same-account confirmation travel with the pending state, so the callback writes exactly what the
+     * user asked for and nothing else.
+     */
+    fun startAuthorization(
+        sourceId: Long?,
+        intent: ExternalAuthIntent,
+        transport: com.dailysatori.service.contentsource.ContentTransportMode? = null,
+        claimLocalAccount: Boolean = false,
+    ): XOAuthStart {
         val resolvedClientId = currentClientId()
+        val sessionIntent = if (sourceId == null) ExternalAuthIntent.create else intent
         return runCatching {
             val request = appAuthAuthorizationRequest(resolvedClientId)
+            val state = request.state.orEmpty()
             sessionStore?.save(
                 XOAuthPendingSession(
-                    state = request.state.orEmpty(),
+                    state = state,
                     codeVerifier = request.codeVerifier.orEmpty(),
                     clientId = resolvedClientId,
                     sourceId = sourceId,
+                    intent = sessionIntent.name,
+                    transport = transport?.name,
+                    claimLocalAccount = claimLocalAccount,
                 ),
             )
-            request.toUri().toString()
+            XOAuthStart(request.toUri().toString(), state)
         }.getOrElse {
             val verifier = xOAuthCodeVerifier()
             val state = xOAuthState()
-            sessionStore?.save(XOAuthPendingSession(state = state, codeVerifier = verifier, clientId = resolvedClientId, sourceId = sourceId))
-            authorizationUrl(state = state, codeChallenge = xOAuthCodeChallenge(verifier), clientId = resolvedClientId)
+            sessionStore?.save(
+                XOAuthPendingSession(
+                    state = state,
+                    codeVerifier = verifier,
+                    clientId = resolvedClientId,
+                    sourceId = sourceId,
+                    intent = sessionIntent.name,
+                    transport = transport?.name,
+                    claimLocalAccount = claimLocalAccount,
+                ),
+            )
+            XOAuthStart(authorizationUrl(state = state, codeChallenge = xOAuthCodeChallenge(verifier), clientId = resolvedClientId), state)
         }
+    }
+
+    fun beginAuthorization(sourceId: Long? = null): String {
+        val intent = if (sourceId == null) ExternalAuthIntent.create else ExternalAuthIntent.reauthorize
+        return startAuthorization(sourceId, intent).url
     }
 
     fun authorizationUrl(state: String, codeChallenge: String, clientId: String = currentClientId()): String {
@@ -130,7 +191,9 @@ class XOAuthCoordinator(
         }
     }
 
-    suspend fun handleCallbackUrl(callbackUrl: String): Long {
+    suspend fun handleCallbackUrl(callbackUrl: String): Long = handleCallback(callbackUrl).sourceId
+
+    suspend fun handleCallback(callbackUrl: String): XOAuthCallbackResult {
         val pending = sessionStore?.load() ?: error("X OAuth session was not started")
         try {
             val callback = parseXOAuthCallback(callbackUrl, pending.state)
@@ -138,22 +201,35 @@ class XOAuthCoordinator(
             val token = exchangeCodeForToken(callback.code, pending.codeVerifier, clientId)
             val user = fetchCurrentUser(token.accessToken)
             val repo = sourceRepo ?: error("X OAuth source repository is not configured")
-            val editedSource = requireXEditedSource(pending.sourceId, pending.sourceId?.let(repo::getById), user.id)
-            val sourceId = repo.save(
-                id = editedSource?.id,
+            val intent = runCatching { ExternalAuthIntent.valueOf(pending.intent) }
+                .getOrDefault(if (pending.sourceId == null) ExternalAuthIntent.create else ExternalAuthIntent.reauthorize)
+            val transport = pending.transport?.let { name ->
+                runCatching { com.dailysatori.service.contentsource.ContentTransportMode.valueOf(name) }.getOrNull()
+            }
+            val service = authService ?: ExternalAccountAuthService(repo)
+            val outcome = service.apply(
+                intent = intent,
                 provider = ExternalFavoriteProvider.X.id,
-                displayName = "X @${user.username.ifBlank { user.id }}",
-                accountId = user.id,
-                accountName = user.username.ifBlank { user.name },
+                sourceId = pending.sourceId,
+                verifiedAccountId = user.id,
+                verifiedAccountName = user.username.ifBlank { user.name }.let { if (it.startsWith("@")) it else "@" + it },
                 authJson = xOAuthAuthJson(token, clientId),
-                enabled = editedSource?.enabled != 0L,
-                syncIntervalMinutes = editedSource?.sync_interval_minutes ?: 24L * 60L,
-                status = editedSource?.status?.takeIf { editedSource.enabled == 0L } ?: ExternalSourceStatus.idle.name,
-                configJson = editedSource?.config_json.orEmpty(),
-                capabilitiesJson = editedSource?.capabilities_json.orEmpty(),
+                transport = transport,
+                claimLocalAccount = pending.claimLocalAccount,
             )
-            sessionStore?.clear()
-            return sourceId
+            when (outcome) {
+                is ExternalAuthOutcome.Completed -> {
+                    sessionStore?.clear()
+                    return XOAuthCallbackResult(
+                        sourceId = outcome.sourceId,
+                        requestId = pending.state,
+                        intent = intent,
+                        transportChanged = outcome.transportChanged,
+                        created = outcome.created,
+                    )
+                }
+                is ExternalAuthOutcome.Rejected -> throw IllegalArgumentException(outcome.message)
+            }
         } catch (error: Throwable) {
             if (xOAuthCallbackHasMatchingProviderError(callbackUrl, pending.state) ||
                 xOAuthCallbackHasMatchingCode(callbackUrl, pending.state)

@@ -51,6 +51,9 @@ enum class XFavoritesRssErrorCode {
     preview_mismatch,
     subscription_changed,
     stale_preview,
+    not_rss,
+    credential_missing,
+    account_mismatch,
 }
 
 sealed interface XFavoritesRssReadResult {
@@ -181,6 +184,27 @@ fun xFavoriteTransport(configJson: String): String? = runCatching {
     Json.parseToJsonElement(configJson).jsonObject[X_FAVORITES_TRANSPORT_SCHEMA_KEY]
         ?.jsonPrimitive?.contentOrNull
 }.getOrNull()
+
+/** True when the source still holds a usable official X access token, whatever other keys exist. */
+fun hasXOAuthAccessToken(authJson: String): Boolean {
+    val root = runCatching { Json.parseToJsonElement(authJson).jsonObject }.getOrNull() ?: return false
+    return listOf("access_token", "bearer_token", "token").any { key ->
+        root[key]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true
+    }
+}
+
+/** Marks the source as API-backed again; the private subscription stays stored but inactive. */
+internal fun xFavoritesApiConfigJson(existingConfigJson: String, generation: Long): String {
+    val values = runCatching { Json.parseToJsonElement(existingConfigJson).jsonObject }
+        .getOrNull()
+        ?.toMutableMap()
+        ?: mutableMapOf()
+    values[X_FAVORITES_TRANSPORT_SCHEMA_KEY] = JsonPrimitive("api")
+    values[X_FAVORITES_TRANSPORT_GENERATION_KEY] = JsonPrimitive(generation)
+    values.remove("x_rss_scope")
+    X_RSS_OLD_CURSOR_KEYS.forEach(values::remove)
+    return JsonObject(values).toString()
+}
 
 fun External_favorite_source.usesXRssTransport(): Boolean =
     provider == ExternalFavoriteProvider.X.id && xFavoriteTransport(config_json) == X_FAVORITES_RSS_TRANSPORT

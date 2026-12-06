@@ -57,6 +57,8 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
     onOpenArticleAiTasks: (() -> Unit)? = null,
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
+    onOpenExternalSource: ((Long?, String?) -> Unit)? = null,
+    onOpenNewsSource: ((Long?, String?) -> Unit)? = null,
     xRssSwitchedNotice: String? = null,
     onConsumeXRssSwitchedNotice: () -> Unit = {},
 ) {
@@ -115,8 +117,9 @@ fun SettingsScreen(
                 onBack = childBack,
                 onOpenArticleAiTasks = onOpenArticleAiTasks,
                 onOpenXFavoritesRss = onOpenXFavoritesRss,
-                xRssSwitchedNotice = xRssSwitchedNotice,
-                onConsumeXRssSwitchedNotice = onConsumeXRssSwitchedNotice,
+                onOpenExternalSource = onOpenExternalSource,
+                onOpenNewsSource = onOpenNewsSource,
+                onOpenHotNews = { navigate(SettingsDestination(SettingsPage.HOT_NEWS)) },
             )
             SettingsPage.HOT_NEWS -> HotNewsSettingsScreen(onBack = childBack)
             SettingsPage.REMOTE_NEWS -> RemoteNewsSettingsScreen(

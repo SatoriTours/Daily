@@ -43,6 +43,8 @@ class FavoriteSyncService(
     private val httpLogger: FavoriteSyncHttpLogger = NoopFavoriteSyncHttpLogger,
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val sourceLocks: FavoriteSourceLocks = FavoriteSourceLocks(),
+    /** A logical source linked to one news subscription must not pull from both sides. */
+    private val linkService: com.dailysatori.service.contentsource.ContentSourceLinkService? = null,
 ) {
 
     fun hasPendingOrganization(sourceId: Long): Boolean = itemRepo.pendingAiBySource(sourceId, 1).isNotEmpty()
@@ -81,11 +83,16 @@ class FavoriteSyncService(
             sourceRepo.markPaused(sourceId)
             return
         }
+        // The other persisted subscription of this logical source owns the pull right now.
+        if (linkService?.suppressesExternalSync(sourceId) == true) return
         val xRss = source.usesXRssTransport()
+        val rssWindow = xRss || source.usesGitHubRssTransport()
         if (automatic && source.sync_interval_minutes <= 0L) return
         val connector = registry.get(source.provider)
             ?: error("No external favorite connector registered for provider ${source.provider}")
-        if (connector.requiresRssMigration && !xRss) {
+        // Only a source that never recorded a transport choice is still treated as legacy.
+        val legacyOfficialX = connector.requiresRssMigration && !xRss && xFavoriteTransport(source.config_json) == null
+        if (legacyOfficialX) {
             // Legacy official X sources must migrate to private RSS before any auth/probe/import work.
             val message = "该 X 收藏来源待配置私有 RSS，已停止官方收藏同步"
             sourceRepo.markSyncFailed(
@@ -101,7 +108,7 @@ class FavoriteSyncService(
         ) return
         // RSS has no numeric since-id and no old paging cursor; the feed document is the whole window.
         val basePolicy = syncPolicy(mode, connector.capabilities, source.config_json).let { policy ->
-            if (xRss) policy.copy(useSinceExternalId = false) else policy
+            if (rssWindow) policy.copy(useSinceExternalId = false) else policy
         }
         val policy = if (historyBatch && mode == FavoriteSyncMode.history) {
             basePolicy.copy(maxPages = minOf(2, basePolicy.maxPages), maxItems = minOf(200, basePolicy.maxItems))
@@ -138,7 +145,7 @@ class FavoriteSyncService(
                         taskId,
                         onProgress,
                         stopAtKnownItem = isAutomaticX,
-                        preserveExistingBody = xRss,
+                        preserveExistingBody = rssWindow,
                     )
                 }
                 if (!automatic && !xRss && connector.provider == ExternalFavoriteProvider.X.id) {
@@ -400,7 +407,15 @@ class FavoriteSyncService(
             pagesSeen += 1
 
             var changedOnPage = 0
-            val pageItems = page.items.take(remaining).map { draft ->
+            val pageItems = page.items.take(remaining).map { rawDraft ->
+                // One stored article must stay one item even when the transport changed and the new
+                // transport identifies it differently (API id vs canonical URL).
+                val shared = itemRepo.findByCanonicalUrl(sourceId, rawDraft.canonicalUrl)
+                val draft = if (shared != null && shared.external_id != rawDraft.externalId) {
+                    rawDraft.copy(externalId = shared.external_id)
+                } else {
+                    rawDraft
+                }
                 if (connector !is XBookmarksConnector || draft.favoritedAt != null) return@map draft
                 val allocator = when (placement) {
                     RemoteFavoriteOrderPlacement.latest -> latestOrder

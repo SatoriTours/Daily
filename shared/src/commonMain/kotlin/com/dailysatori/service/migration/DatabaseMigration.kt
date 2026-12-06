@@ -187,6 +187,9 @@ class DatabaseMigration(
         if (currentVersion < 54) migrateV53ToV54()
         if (currentVersion < 55) migrateV54ToV55()
         if (currentVersion < 56) migrateV55ToV56()
+        if (currentVersion < 57) migrateV56ToV57()
+        if (currentVersion < 58) migrateV57ToV58()
+        if (currentVersion < 59) migrateV58ToV59()
         DatabaseSchemaInventory.validate(driver)
 
         // Metadata commits only after the complete target is verified.
@@ -1283,6 +1286,84 @@ class DatabaseMigration(
      * is not discarded. Job id, state, priority and intent stay untouched; failed and finished rows keep
      * the empty identity. Per-row updates run inside the migration transaction and are idempotent.
      */
+    /**
+     * V56 -> V57: one logical content source may be served by an external favorite source and a remote
+     * news subscription at once. The link table records which side is the current transport, and the
+     * news subscription gains an explicit transport so API and RSS sources are distinguishable.
+     * No existing source, item, cursor or setting is rewritten.
+     */
+    /**
+     * V57 -> V58: a news subscription keeps one address and credential per protocol. The active
+     * transport's stored values stay exactly where they were; the other slot starts empty rather than
+     * inheriting a token that was never meant for it. base_url/api_token keep mirroring the active
+     * mode so existing readers and sync keep working.
+     */
+    /**
+     * V58 -> V59: the first V58 line moved only the RSS address and left the legacy bearer token in the
+     * API column. When the API slot was never configured and the saved protocol is RSS, that token is
+     * unambiguously the RSS credential: move it back. Anything else (a configured API address, an API
+     * subscription, an already filled RSS token) is data and is left untouched.
+     */
+    internal fun migrateV58ToV59() {
+        try {
+            runSql(
+                "UPDATE remote_news_source SET rss_token = api_token, api_token = '' " +
+                    "WHERE transport != 'api' AND rss_token = '' AND api_token != '' AND api_base_url = ''",
+            )
+        } catch (error: Exception) {
+            log.e(error) { "Migration V58 -> V59: legacy RSS credential ownership" }
+            throw error
+        }
+    }
+
+    internal fun migrateV57ToV58() {
+        try {
+            addColumnIfMissing("remote_news_source", "rss_url", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing("remote_news_source", "rss_token", "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing("remote_news_source", "api_base_url", "TEXT NOT NULL DEFAULT ''")
+            // The legacy address+token pair belongs to the protocol that was active before this
+            // version: an API subscription keeps both in the API slot, an RSS subscription moves both
+            // into the RSS slot and leaves the not-yet-configured API slot empty. Nothing is copied
+            // into the other mode, and a configured slot is never overwritten or cleared.
+            runSql(
+                "UPDATE remote_news_source SET api_base_url = base_url " +
+                    "WHERE transport = 'api' AND api_base_url = ''",
+            )
+            runSql(
+                "UPDATE remote_news_source SET " +
+                    "rss_url = CASE WHEN rss_url = '' THEN base_url ELSE rss_url END, " +
+                    "rss_token = CASE WHEN rss_token = '' AND api_base_url = '' THEN api_token ELSE rss_token END, " +
+                    "api_token = CASE WHEN api_base_url = '' THEN '' ELSE api_token END " +
+                    "WHERE transport != 'api'",
+            )
+        } catch (error: Exception) {
+            log.e(error) { "Migration V57 -> V58: news transport slots" }
+            throw error
+        }
+    }
+
+    internal fun migrateV56ToV57() {
+        try {
+            runSql(
+                """
+                CREATE TABLE IF NOT EXISTS content_source_link (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    external_source_id INTEGER NOT NULL UNIQUE REFERENCES external_favorite_source(id) ON DELETE CASCADE,
+                    remote_source_id INTEGER NOT NULL UNIQUE REFERENCES remote_news_source(id) ON DELETE CASCADE,
+                    active_side TEXT NOT NULL DEFAULT 'remote',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            // Every installed news source was read as an RSS/Atom feed, so 'rss' is the true default.
+            addColumnIfMissing("remote_news_source", "transport", "TEXT NOT NULL DEFAULT 'rss'")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V56 -> V57: content source link" }
+            throw error
+        }
+    }
+
     internal fun migrateV55ToV56() {
         try {
             if (tableExists("article_ai_job")) {

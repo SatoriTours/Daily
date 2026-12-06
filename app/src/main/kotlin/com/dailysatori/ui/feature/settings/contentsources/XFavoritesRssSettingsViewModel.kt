@@ -43,6 +43,12 @@ data class XFavoritesRssSettingsState(
     val sourceId: Long? = null,
     val displayName: String = "X 收藏",
     val isAlreadyRss: Boolean = false,
+    /** Whether a stored official X credential exists; without one the API mode needs authorization. */
+    val hasApiCredential: Boolean = false,
+    /** A local RSS placeholder can only be claimed after the user confirms it is the same account. */
+    val isLocalRssAccount: Boolean = false,
+    /** Request id of the authorization this page started, so only its own callback is acted on. */
+    val pendingAuthRequestId: String? = null,
     val sourceMissing: Boolean = false,
     val urlInput: String = "",
     val isTesting: Boolean = false,
@@ -76,6 +82,8 @@ class XFavoritesRssSettingsViewModel(
     private val sourceRepo: ExternalFavoriteSourceRepository,
     private val rssService: XFavoritesRssSourceService,
     private val onSchedulePeriodicSync: (External_favorite_source) -> Unit = {},
+    /** Real OAuth entry so an RSS-only source can authorize the official API instead of dead-ending. */
+    private val xOAuthCoordinator: com.dailysatori.service.externalfavorites.XOAuthCoordinator? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : ViewModel() {
@@ -120,6 +128,8 @@ class XFavoritesRssSettingsViewModel(
                 it.copy(
                     displayName = source.display_name.ifBlank { "X 收藏" },
                     isAlreadyRss = source.usesXRssTransport(),
+                    hasApiCredential = com.dailysatori.service.externalfavorites.hasXOAuthAccessToken(source.auth_json),
+                    isLocalRssAccount = source.account_id.startsWith("x-rss-local-"),
                     sourceMissing = false,
                 )
             }
@@ -330,6 +340,104 @@ class XFavoritesRssSettingsViewModel(
                     it.copy(
                         isSwitching = false,
                         previewSummary = null,
+                        errorMessage = actionableErrorMessage(result.code, result.message),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Switches an RSS-backed X source back to the official Bookmarks API. The stored OAuth credential is
+     * required; a failure keeps the RSS transport and reports the reason without changing anything.
+     */
+    /**
+     * Starts the authorization this page actually needs. A bound account only re-authorizes (its RSS
+     * transport stays); a local RSS placeholder is claimed and switched only when the user confirmed
+     * that it is the same favorites account.
+     */
+    fun startApiAuthorization(claimLocalAccount: Boolean = false): com.dailysatori.service.externalfavorites.XOAuthStart? {
+        val coordinator = xOAuthCoordinator ?: run {
+            _state.update { it.copy(errorMessage = "当前环境无法发起 X 授权") }
+            return null
+        }
+        val current = _state.value
+        val target = sourceId ?: run {
+            _state.update { it.copy(errorMessage = "来源不存在") }
+            return null
+        }
+        val intent = if (current.hasApiCredential) {
+            com.dailysatori.service.externalfavorites.ExternalAuthIntent.reauthorize
+        } else {
+            com.dailysatori.service.externalfavorites.ExternalAuthIntent.switchTransport
+        }
+        return runCatching {
+            coordinator.startAuthorization(
+                sourceId = target,
+                intent = intent,
+                transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
+                claimLocalAccount = claimLocalAccount,
+            )
+        }.onSuccess { start ->
+            _state.update { it.copy(pendingAuthRequestId = start.requestId, errorMessage = null) }
+        }.onFailure {
+            _state.update { state -> state.copy(errorMessage = "请先配置 X OAuth Client ID") }
+        }.getOrNull()
+    }
+
+    /** Applies the completion of the authorization this page started; anything else is ignored. */
+    fun onAuthCompleted(requestId: String): Boolean {
+        if (_state.value.pendingAuthRequestId != requestId) return false
+        _state.update { it.copy(pendingAuthRequestId = null) }
+        loadSource()
+        return true
+    }
+
+    fun switchToApi() {
+        val current = _state.value
+        val targetId = sourceId ?: return
+        if (!current.isAlreadyRss || current.isSwitching || current.isTesting || current.pendingCompletion != null) return
+        _state.update { it.copy(isSwitching = true, errorMessage = null) }
+        viewModelScope.launch {
+            val (result, refreshed) = try {
+                withContext(ioDispatcher) {
+                    val switchResult = rssService.switchToApi(targetId, confirmed = true)
+                    val updated = if (switchResult is XFavoritesRssSwitchResult.Success) {
+                        registerPeriodicSyncAfterSave(targetId)
+                    } else {
+                        null
+                    }
+                    switchResult to updated
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.network,
+                    "切换失败，未改变当前接入",
+                ) to null
+            }
+            when (result) {
+                is XFavoritesRssSwitchResult.Success -> {
+                    val event = XFavoritesRssCompletion(
+                        sourceId = targetId,
+                        message = "已切换为 X 官方 API",
+                        eventId = ++completionCounter,
+                    )
+                    _state.update {
+                        it.copy(
+                            displayName = refreshed?.display_name?.ifBlank { it.displayName } ?: it.displayName,
+                            isAlreadyRss = refreshed?.usesXRssTransport() ?: false,
+                            isSwitching = false,
+                            previewSummary = null,
+                            errorMessage = null,
+                            pendingCompletion = event,
+                        )
+                    }
+                }
+                is XFavoritesRssSwitchResult.Failure -> _state.update {
+                    it.copy(
+                        isSwitching = false,
                         errorMessage = actionableErrorMessage(result.code, result.message),
                     )
                 }

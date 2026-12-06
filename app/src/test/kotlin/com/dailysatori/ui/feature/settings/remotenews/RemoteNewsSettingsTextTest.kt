@@ -51,7 +51,7 @@ class RemoteNewsSettingsTextTest {
         val noResults = list.indexOf("SettingsSearchEmptyState(modifier)", search)
         assertTrue(search >= 0 && noResults > search && list.indexOf("return@AppScaffold", noResults) in noResults until ai)
         assertTrue(list.indexOf("onAction = viewModel::openAdd") in 0 until ai)
-        assertTrue(list.indexOf("if (state.sources.isNotEmpty())") in (ai + 1) until list.indexOf("items(visibleSources"))
+        assertTrue(list.indexOf("if (scopedSources.isNotEmpty())") in (ai + 1) until list.indexOf("items(visibleSources"))
     }
 
     @Test
@@ -175,17 +175,18 @@ class RemoteNewsSettingsTextTest {
         val screen = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsScreen.kt").readText()
         val viewModel = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsViewModel.kt").readText()
 
-        assertTrue(screen.contains("label = { Text(\"完整 URL\") }"))
+        assertTrue(screen.contains("\"完整 URL\""))
         assertTrue(screen.contains("填写完整 RSS 地址"))
         assertTrue(screen.contains("label = { Text(\"名称（可选）\") }"))
         assertTrue(screen.contains("onValueChange = viewModel::updateName"))
         assertTrue(screen.contains("value = state.name"))
         assertTrue(viewModel.contains("fun updateName(value: String)"))
-        assertFalse(screen.contains("Token（可选）"))
-        assertFalse(screen.contains("PasswordVisualTransformation"))
-        assertFalse(screen.contains("VisualTransformation"))
+        // The API mode owns an optional masked bearer token; the RSS mode never shows one.
+        assertTrue(screen.contains("Bearer Token（可选，仅 API 使用）"))
+        assertTrue(screen.contains("PasswordVisualTransformation"))
+        assertTrue(screen.contains("if (state.apiTransport)"))
         assertFalse(screen.contains("state.legacyApiToken"))
-        assertFalse(viewModel.contains("fun updateToken"))
+        assertTrue(viewModel.contains("fun updateApiToken"))
     }
 
     @Test
@@ -200,7 +201,7 @@ class RemoteNewsSettingsTextTest {
     fun savingWithoutANameReadsOnlyTheEntryDocumentTitle() {
         val viewModel = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsViewModel.kt").readText()
         assertTrue(viewModel.contains("remoteNewsSavedName(typedName, baseUrl)"))
-        assertTrue(viewModel.contains("remoteNewsEntryTitle(baseUrl, legacyApiToken)"))
+        assertTrue(viewModel.contains("remoteNewsEntryTitle(baseUrl, modeToken)"))
         assertTrue(viewModel.contains("probeSourceFeed"))
     }
 
@@ -271,6 +272,8 @@ class RemoteNewsSettingsTextTest {
             name = "我的订阅",
             baseUrl = "https://example.com/feed.xml",
             savedDraft = RemoteNewsDraft("我的订阅", "https://example.com/feed.xml", true),
+            savedModeAddress = "https://example.com/feed.xml",
+            savedModeToken = "",
         )
         assertEquals("我的订阅", remoteNewsSourceName(editing.name.trim(), editing.baseUrl))
         assertEquals("example.com", remoteNewsSourceName(editing.copy(name = "   ").name.trim(), editing.baseUrl))
@@ -282,8 +285,9 @@ class RemoteNewsSettingsTextTest {
     fun editingKeepsTheLegacyTokenAndNamesABlankDraftFromTheChannelTitle() {
         val viewModel = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsViewModel.kt").readText()
 
-        assertTrue(viewModel.contains("legacyApiToken = source.api_token"))
-        assertTrue(viewModel.contains("sourceRepo.save(editingId, name, baseUrl, legacyApiToken, enabled, form.historyStrategy.dbValue)"))
+        assertTrue(viewModel.contains("source.activeNewsConfig()"))
+        assertTrue(viewModel.contains("sourceRepo.modeConfig("))
+        assertTrue(viewModel.contains("sourceRepo.saveMode("))
         assertTrue(viewModel.contains("remoteNewsSavedName(typedName, baseUrl)"))
         assertEquals("example.com", remoteNewsSourceName("", "https://example.com/feed?token=secret"))
         assertEquals("示例来源", remoteNewsSourceName("示例来源", "https://example.com/feed"))
@@ -325,16 +329,11 @@ class RemoteNewsSettingsTextTest {
     fun saveAndTestBothScopeTheLegacyTokenToTheSavedUrl() {
         val viewModel = File("src/main/kotlin/com/dailysatori/ui/feature/settings/remotenews/RemoteNewsSettingsViewModel.kt").readText()
 
-        assertTrue(
-            viewModel.contains(
-                "val legacyApiToken = remoteNewsLegacyTokenFor(baseUrl, form.legacyApiToken, form.savedDraft.baseUrl)",
-            ),
-        )
-        assertTrue(
-            viewModel.contains(
-                "remoteNewsLegacyTokenFor(baseUrl, state.value.legacyApiToken, state.value.savedDraft.baseUrl)",
-            ),
-        )
+        // Each protocol saves its own credential, and a stored one is only reused inside its origin.
+        assertTrue(viewModel.contains("newsTokenForAddress("))
+        assertTrue(viewModel.contains("sourceRepo.modeConfig(it, mode)"))
+        assertTrue(viewModel.contains("sourceRepo.saveMode("))
+        assertTrue(viewModel.contains("form.activeModeToken"))
     }
 
     private fun remoteNewsSource(id: Long): Remote_news_source =
@@ -345,6 +344,10 @@ class RemoteNewsSettingsTextTest {
             api_token = "token",
             enabled = 1,
             history_policy = "all_history",
+            transport = "rss",
+            rss_url = "",
+            rss_token = "",
+            api_base_url = "",
             created_at = 0,
             updated_at = 0,
         )

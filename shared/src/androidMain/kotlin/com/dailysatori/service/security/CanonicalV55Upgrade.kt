@@ -22,7 +22,7 @@ internal object CanonicalV55Upgrade {
         ORDER BY type COLLATE BINARY,name COLLATE BINARY"""
 
     fun matches(d: SqlDriver): Boolean {
-        if (DatabaseConfig.currentSchemaVersion != 56L) return false
+        if (DatabaseConfig.currentSchemaVersion != 59L) return false
         if (sqlStrings(d, "PRAGMA main.user_version") != listOf("1") ||
             sqlStrings(d, "PRAGMA main.journal_mode").singleOrNull() !in setOf("delete","truncate","persist","wal") ||
             sqlStrings(d, "PRAGMA main.synchronous").singleOrNull() !in setOf("1","2","3") ||
@@ -53,9 +53,13 @@ internal object CanonicalV55Upgrade {
             check(sqlStrings(d, "PRAGMA main.synchronous").singleOrNull() in setOf("2","3"))
             // Hold SQLite's transaction from the second eligibility check through verify and commit.
             check(matches(d) && sqlStrings(d, "SELECT value FROM main.setting WHERE key='schema_version'") == listOf("55"))
-            DatabaseMigration(d, SettingRepository(DailySatoriDatabase(d))).migrateV55ToV56()
+            val migration = DatabaseMigration(d, SettingRepository(DailySatoriDatabase(d)))
+            migration.migrateV55ToV56()
+            migration.migrateV56ToV57()
+            migration.migrateV57ToV58()
+            migration.migrateV58ToV59()
             // UPDATE, never REPLACE: do not delete/reinsert the metadata row.
-            d.execute(null, "UPDATE main.setting SET value='56' WHERE key='schema_version' AND value='55'", 0)
+            d.execute(null, "UPDATE main.setting SET value='59' WHERE key='schema_version' AND value='55'", 0)
             verify(d)
         }
     }

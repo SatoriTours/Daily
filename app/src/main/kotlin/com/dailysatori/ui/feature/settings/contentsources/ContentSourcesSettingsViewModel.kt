@@ -2,16 +2,21 @@ package com.dailysatori.ui.feature.settings.contentsources
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dailysatori.data.repository.ContentSourceLinkRepository
+import com.dailysatori.data.repository.ContentSourceLinkResult
+import com.dailysatori.data.repository.ContentSourceLinkSide
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
+import com.dailysatori.data.repository.RemoteArticleSyncRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
+import com.dailysatori.service.contentsource.ContentSourceKind
+import com.dailysatori.service.contentsource.ContentSourceLinkService
+import com.dailysatori.service.contentsource.ContentSourceRegistry
+import com.dailysatori.service.contentsource.LogicalContentSource
+import com.dailysatori.service.contentsource.transportLabel
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
-import com.dailysatori.service.externalfavorites.ExternalSourceHealth
-import com.dailysatori.service.externalfavorites.sourceHealth
-import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.service.hotnews.HotNewsPlatform
 import com.dailysatori.service.hotnews.HotNewsService
-import com.dailysatori.shared.db.External_favorite_source
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,177 +26,190 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class ContentSourceRowKind {
-    X_FAVORITES,
-    REMOTE_RSS,
-    REMOTE_RSS_EMPTY,
-    GITHUB_STARS,
-    GITHUB_STARS_EMPTY,
-}
-
-data class ContentSourceRowUi(
-    val key: String,
-    val kind: ContentSourceRowKind,
-    val sourceId: Long? = null,
-    val title: String,
-    val subtitle: String,
-    val statusText: String,
-    val needsAttention: Boolean = false,
-)
-
 data class ContentSourcesSettingsState(
-    val rssRows: List<ContentSourceRowUi> = emptyList(),
-    val directRows: List<ContentSourceRowUi> = emptyList(),
+    val sources: List<LogicalContentSource> = emptyList(),
     val hotNewsEnabledCount: Int = 0,
     val hotNewsTotalCount: Int = HotNewsPlatform.entries.size,
     val hasExternalFavorites: Boolean = false,
-    val snackbarMessage: String? = null,
+    val notice: ContentSourceNotice? = null,
+    /** Cheap row hints: whether an unlinked counterpart of this kind exists at all. */
+    val canLinkAccountRow: Boolean = false,
+    val canLinkNewsRow: Boolean = false,
+)
+
+/** A user-facing message as a translation key, so the list stays language-agnostic. */
+data class ContentSourceNotice(val key: String, val arg: String? = null)
+
+/** One candidate the "关联到已有来源" dialog can offer for the selected logical source. */
+data class LinkCandidateUi(
+    val remoteSourceId: Long,
+    val externalSourceId: Long,
+    val label: String,
+    val detail: String,
 )
 
 class ContentSourcesSettingsViewModel(
     private val favoriteSourceRepo: ExternalFavoriteSourceRepository,
     private val favoriteItemRepo: ExternalFavoriteItemRepository,
     private val remoteNewsSourceRepo: RemoteNewsSourceRepository,
+    private val remoteArticleRepo: RemoteArticleSyncRepository,
+    private val linkRepo: ContentSourceLinkRepository,
+    private val linkService: ContentSourceLinkService,
     private val hotNewsService: HotNewsService? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
+    private val registry = ContentSourceRegistry(
+        favoriteSources = favoriteSourceRepo,
+        favoriteItems = favoriteItemRepo,
+        remoteSources = remoteNewsSourceRepo,
+        remoteItems = remoteArticleRepo,
+        links = linkRepo,
+    )
     private val _state = MutableStateFlow(ContentSourcesSettingsState())
     val state: StateFlow<ContentSourcesSettingsState> = _state.asStateFlow()
 
     fun load() {
         viewModelScope.launch {
             val loaded = withContext(ioDispatcher) { buildState() }
-            _state.update { current -> loaded.copy(snackbarMessage = current.snackbarMessage) }
+            _state.update { current -> loaded.copy(notice = current.notice) }
         }
     }
 
-    fun showNotice(message: String?) {
-        val clean = message?.trim()?.takeIf { it.isNotBlank() } ?: return
-        _state.update { it.copy(snackbarMessage = clean) }
+    fun showNotice(key: String, arg: String? = null) {
+        if (key.isBlank()) return
+        _state.update { it.copy(notice = ContentSourceNotice(key, arg?.takeIf(String::isNotBlank))) }
     }
 
     fun consumeNotice() {
-        _state.update { it.copy(snackbarMessage = null) }
+        _state.update { it.copy(notice = null) }
+    }
+
+    /** News subscriptions that are not linked yet, offered for the selected account. */
+    fun linkCandidates(row: LogicalContentSource): List<LinkCandidateUi> = runCatching {
+        val linkedRemote = linkRepo.all().map { it.remote_source_id }.toSet()
+        val linkedExternal = linkRepo.all().map { it.external_source_id }.toSet()
+        val externalId = row.externalSourceId
+        if (externalId != null) {
+            if (externalId in linkedExternal) return emptyList()
+            remoteNewsSourceRepo.getAll()
+                .filter { it.id !in linkedRemote }
+                .map { source ->
+                    LinkCandidateUi(
+                        remoteSourceId = source.id,
+                        externalSourceId = externalId,
+                        label = source.name.ifBlank { "新闻订阅 #" + source.id },
+                        detail = "新闻订阅 · " + remoteArticleRepo.countBySource(source.id) + " 篇",
+                    )
+                }
+        } else {
+            val remoteId = row.remoteSourceId ?: return emptyList()
+            if (remoteId in linkedRemote) return emptyList()
+            favoriteSourceRepo.getAll()
+                .filter { it.id !in linkedExternal }
+                .map { source ->
+                    LinkCandidateUi(
+                        remoteSourceId = remoteId,
+                        externalSourceId = source.id,
+                        label = source.account_name.ifBlank { source.account_id } + " · " +
+                            if (source.provider == ExternalFavoriteProvider.X.id) "X 收藏" else "GitHub Stars",
+                        detail = "已保存 " + favoriteItemRepo.countBySource(source.id) + " 条 · " +
+                            (if (source.provider == ExternalFavoriteProvider.X.id) "X" else "GitHub"),
+                    )
+                }
+        }
+    }.getOrDefault(emptyList())
+
+    /**
+     * Links the two persisted subscriptions of one logical source. The side that already has content
+     * stays the current transport, so linking never starts a second pull of the same articles.
+     */
+    /** Item counts of both sides, so the user can see which one currently has content. */
+    fun linkSideCounts(candidate: LinkCandidateUi): Pair<Long, Long> = runCatching {
+        remoteArticleRepo.countBySource(candidate.remoteSourceId) to favoriteItemRepo.countBySource(candidate.externalSourceId)
+    }.getOrDefault(0L to 0L)
+
+    /**
+     * Links two subscriptions once the user explicitly chose which side keeps pulling. Linking is
+     * never inferred from shared URLs, names or authors, and the other side is only paused from
+     * pulling: its items, cursors and credentials stay.
+     */
+    fun link(candidate: LinkCandidateUi, side: ContentSourceLinkSide) {
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                linkService.link(candidate.externalSourceId, candidate.remoteSourceId, side)
+            }
+            val notice = when (result) {
+                is ContentSourceLinkResult.Linked -> ContentSourceNotice(
+                    if (side == ContentSourceLinkSide.REMOTE) "content_sources.notice.linked_remote"
+                    else "content_sources.notice.linked_external",
+                )
+                is ContentSourceLinkResult.Rejected -> ContentSourceNotice("content_sources.notice.link_rejected", result.reason)
+                ContentSourceLinkResult.NotFound -> ContentSourceNotice("content_sources.notice.link_failed")
+            }
+            load()
+            _state.update { it.copy(notice = notice) }
+        }
+    }
+
+    fun setActiveSide(row: LogicalContentSource, side: ContentSourceLinkSide) {
+        val linkId = row.linkId ?: return
+        viewModelScope.launch {
+            withContext(ioDispatcher) { linkService.setActiveSide(linkId, side) }
+            load()
+            showNotice(
+                if (side == ContentSourceLinkSide.REMOTE) "content_sources.notice.active_remote"
+                else "content_sources.notice.active_external",
+            )
+        }
+    }
+
+    fun unlink(row: LogicalContentSource) {
+        val linkId = row.linkId ?: return
+        viewModelScope.launch {
+            withContext(ioDispatcher) { linkRepo.unlink(linkId) }
+            load()
+            showNotice("content_sources.notice.unlinked")
+        }
     }
 
     private fun buildState(): ContentSourcesSettingsState {
-        val favoriteSources = favoriteSourceRepo.getAll()
-        val remoteSources = remoteNewsSourceRepo.getAll()
-
-        val xSources = favoriteSources.filter { it.provider == ExternalFavoriteProvider.X.id }
-        val githubSources = favoriteSources.filter { it.provider == ExternalFavoriteProvider.GITHUB.id }
-
-        val rssRows = buildList {
-            xSources.forEach { source ->
-                add(if (source.usesXRssTransport()) {
-                    buildSwitchedXRow(source, favoriteItemRepo.countBySource(source.id))
-                } else buildLegacyXRow(source))
-            }
-            if (remoteSources.isEmpty()) {
-                add(
-                    ContentSourceRowUi(
-                        key = "remote-rss-empty",
-                        kind = ContentSourceRowKind.REMOTE_RSS_EMPTY,
-                        title = "远程新闻订阅",
-                        subtitle = "RSS / Atom · 新闻与博客",
-                        statusText = "未配置",
-                    ),
-                )
-            } else {
-                remoteSources.forEach { source ->
-                    // Never expose base_url or api_token in list rows (private feeds may embed secrets).
-                    add(
-                        ContentSourceRowUi(
-                            key = "remote-rss-${source.id}",
-                            kind = ContentSourceRowKind.REMOTE_RSS,
-                            sourceId = source.id,
-                            title = source.name.ifBlank { "RSS 订阅" },
-                            subtitle = "RSS 订阅 · 新闻",
-                            statusText = if (source.enabled == 1L) "已启用" else "未启用",
-                        ),
-                    )
-                }
-            }
-        }
-
-        val directRows = buildList {
-            if (githubSources.isEmpty()) {
-                add(
-                    ContentSourceRowUi(
-                        key = "github-stars-empty",
-                        kind = ContentSourceRowKind.GITHUB_STARS_EMPTY,
-                        title = "GitHub Stars",
-                        subtitle = "GitHub API · 账号直连",
-                        statusText = "未连接",
-                    ),
-                )
-            } else {
-                githubSources.forEach { source ->
-                    add(buildGitHubRow(source, favoriteItemRepo.countBySource(source.id)))
-                }
-            }
-        }
-
+        val sources = registry.load()
+        val links = linkRepo.all()
+        val linkedExternal = links.map { it.external_source_id }.toSet()
+        val linkedRemote = links.map { it.remote_source_id }.toSet()
+        val unlinkedExternal = favoriteSourceRepo.getAll().count { it.id !in linkedExternal }
+        val unlinkedRemote = remoteNewsSourceRepo.getAll().count { it.id !in linkedRemote }
         val prefs = hotNewsService?.preferences?.value
         val enabledHotNews = prefs?.let { p -> HotNewsPlatform.entries.count { p.source(it).enabled } } ?: 0
-
         return ContentSourcesSettingsState(
-            rssRows = rssRows,
-            directRows = directRows,
+            sources = sources,
             hotNewsEnabledCount = enabledHotNews,
             hotNewsTotalCount = HotNewsPlatform.entries.size,
-            hasExternalFavorites = favoriteSources.isNotEmpty(),
+            hasExternalFavorites = sources.any { it.externalSourceId != null },
+            canLinkAccountRow = unlinkedRemote > 0,
+            canLinkNewsRow = unlinkedExternal > 0,
         )
     }
+}
 
-    private fun buildSwitchedXRow(source: External_favorite_source, count: Long): ContentSourceRowUi {
-        val health = sourceHealth(source.status, source.last_success_at, source.last_error_code)
-        val statusText = when {
-            source.enabled == 0L || health == ExternalSourceHealth.paused -> "已暂停"
-            health == ExternalSourceHealth.failing || health == ExternalSourceHealth.needs_auth -> "需检查"
-            else -> "已启用"
-        }
-        val subtitle = if (count > 0L) "私有 RSS · 已保留 $count 条" else "私有 RSS"
-        return ContentSourceRowUi(
-            key = "x-rss-${source.id}",
-            kind = ContentSourceRowKind.X_FAVORITES,
-            sourceId = source.id,
-            title = source.display_name.ifBlank { "X 收藏" },
-            subtitle = subtitle,
-            statusText = statusText,
-            needsAttention = health == ExternalSourceHealth.failing || health == ExternalSourceHealth.needs_auth,
-        )
-    }
+/** Protocol label of a row, shown as secondary metadata instead of a grouped section title. */
+internal fun LogicalContentSource.protocolLabel(): String =
+    transports.joinToString(" / ") { transportLabel(it) }
 
-    private fun buildLegacyXRow(source: External_favorite_source): ContentSourceRowUi =
-        ContentSourceRowUi(
-            key = "x-legacy-${source.id}",
-            kind = ContentSourceRowKind.X_FAVORITES,
-            sourceId = source.id,
-            title = source.display_name.ifBlank { "X 收藏" },
-            subtitle = "已有收藏保留 · 待配置 RSS",
-            statusText = "切换 RSS",
-            needsAttention = true,
-        )
+/** Rows without a recorded mode must say so instead of claiming a protocol they never used. */
+internal fun LogicalContentSource.activeTransportLabel(): String =
+    activeTransport?.let(::transportLabel) ?: "待选择接入"
 
-    private fun buildGitHubRow(source: External_favorite_source, count: Long): ContentSourceRowUi {
-        val health = sourceHealth(source.status, source.last_success_at, source.last_error_code)
-        val statusText = when {
-            source.enabled == 0L || health == ExternalSourceHealth.paused -> "已暂停"
-            health == ExternalSourceHealth.needs_auth -> "需重连"
-            health == ExternalSourceHealth.failing -> "异常"
-            health == ExternalSourceHealth.limited -> "限流中"
-            else -> "已连接"
-        }
-        val subtitle = if (count > 0L) "GitHub API · 已同步 $count 条" else "GitHub API · 账号直连"
-        return ContentSourceRowUi(
-            key = "github-${source.id}",
-            kind = ContentSourceRowKind.GITHUB_STARS,
-            sourceId = source.id,
-            title = source.display_name.ifBlank { "GitHub Stars" },
-            subtitle = subtitle,
-            statusText = statusText,
-            needsAttention = health == ExternalSourceHealth.needs_auth || health == ExternalSourceHealth.failing,
-        )
-    }
+/** The row opens the subscription that currently pulls; the other one stays listed in its detail. */
+internal fun LogicalContentSource.opensExternalDetail(): Boolean = when {
+    externalSourceId == null -> false
+    remoteSourceId != null && linkActiveSide == ContentSourceLinkSide.REMOTE.value -> false
+    else -> true
+}
+
+internal fun LogicalContentSource.kindLabel(): String = when (kind) {
+    ContentSourceKind.X_FAVORITES -> "X 收藏"
+    ContentSourceKind.X_TIMELINE -> "时间线"
+    ContentSourceKind.GITHUB_STARS -> "GitHub Stars"
+    ContentSourceKind.NEWS_FEED -> "新闻"
 }

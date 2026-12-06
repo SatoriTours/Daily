@@ -39,12 +39,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
+import com.dailysatori.service.externalfavorites.usesGitHubRssTransport
 import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
 import com.dailysatori.ui.component.settings.matchesSettingsQuery
@@ -85,16 +88,42 @@ fun ExternalFavoritesSettingsScreen(
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     xRssSwitchedNotice: String? = null,
     onConsumeXRssSwitchedNotice: () -> Unit = {},
+    /** One source opened from the content source list: operate it in place, not through the list. */
+    focusSourceId: Long? = null,
+    /** Which transport the add form starts in: "x", "github" or "github-rss". */
+    initialAddPlatform: String? = null,
 ) {
     val viewModel: ExternalFavoritesSettingsViewModel = koinViewModel()
     val state = viewModel.state.collectAsStateWithLifecycle().value
     val lifecycleOwner = LocalLifecycleOwner.current
-    var showAddPage by rememberSaveable { mutableStateOf(initialOpenGitHub) }
-    val openAddPage = { viewModel.finishEditing(); showAddPage = true }
+    var showAddPage by rememberSaveable { mutableStateOf(initialOpenGitHub || initialAddPlatform != null) }
+    val openAddPage = {
+        viewModel.beginAdd(if (initialOpenGitHub) "github" else null)
+        showAddPage = true
+    }
     val closeFormPage = { viewModel.finishEditing(); showAddPage = false }
 
+    LaunchedEffect(initialAddPlatform) {
+        if (initialAddPlatform != null && state.editingSourceId == null && state.addPlatform == null) {
+            viewModel.beginAdd(initialAddPlatform)
+        }
+    }
+
+    val addIsRoot = state.editingSourceId == null && focusSourceId == null
+    // The form closes on its own authorization completion, never on a row-count guess: a same-account
+    // re-authorization inserts no row, and a cancelled or failed browser flow closes nothing.
+    LaunchedEffect(Unit) {
+        com.dailysatori.core.auth.ExternalAuthEvents.completions.collect { event ->
+            val message = when {
+                event.created -> "已通过 X 授权创建收藏来源"
+                event.transportChanged -> "已切换为 X 官方 API"
+                else -> "已更新 X 授权，接入方式未改变"
+            }
+            if (viewModel.onXAuthCompleted(event.requestId, message)) onBack()
+        }
+    }
     BackHandler(enabled = showAddPage) {
-        if (initialOpenGitHub && state.editingSourceId == null) onBack() else closeFormPage()
+        if ((initialOpenGitHub || initialAddPlatform != null) && addIsRoot) onBack() else closeFormPage()
     }
 
     LaunchedEffect(xRssSwitchedNotice) {
@@ -120,11 +149,15 @@ fun ExternalFavoritesSettingsScreen(
         ExternalFavoriteAddServicePage(
             state = state,
             viewModel = viewModel,
-            onBack = { if (initialOpenGitHub && state.editingSourceId == null) onBack() else closeFormPage() },
-            onConnectGitHub = {
-                viewModel.connectGitHub {
-                    if (initialOpenGitHub && state.editingSourceId == null) onBack() else showAddPage = false
+            onBack = { if ((initialOpenGitHub || initialAddPlatform != null) && addIsRoot) onBack() else closeFormPage() },
+            onConnectGitHub = { intent, claim ->
+                viewModel.connectGitHub(intent = intent, claimLocalAccount = claim) {
+                    if ((initialOpenGitHub || initialAddPlatform != null) && addIsRoot) onBack() else showAddPage = false
                 }
+            },
+            onGitHubRssConnected = {
+                viewModel.finishEditing()
+                if (focusSourceId != null || (initialAddPlatform != null && addIsRoot)) onBack() else showAddPage = false
             },
         )
     } else {
@@ -133,6 +166,7 @@ fun ExternalFavoritesSettingsScreen(
             viewModel = viewModel,
             onBack = onBack,
             openAddPage = openAddPage,
+            focusSourceId = focusSourceId,
             canOpenXSettings = externalFavoriteCanOpenXSettingsAction(onOpenXFavoritesRss != null),
             openEditPage = { sourceId ->
                 val target = state.sources.firstOrNull { it.id == sourceId }?.source
@@ -155,18 +189,35 @@ private fun ExternalFavoriteSourceListPage(
     openAddPage: () -> Unit,
     canOpenXSettings: Boolean,
     openEditPage: (Long) -> Unit,
+    focusSourceId: Long? = null,
 ) {
+    val focused = focusSourceId != null
     var query by rememberSaveable { mutableStateOf("") }
-    val visibleSources = state.sources.filter { matchesSettingsQuery(query, it.source.display_name, it.source.provider) }
+    val scopedSources = if (focusSourceId == null) state.sources else state.sources.filter { it.id == focusSourceId }
+    val visibleSources = scopedSources.filter { matchesSettingsQuery(query, it.source.display_name, it.source.provider) }
     AppScaffold(
-        useGroupNavigation = true,
-        title = "外部收藏同步",
+        useGroupNavigation = !focused,
+        title = if (focused) {
+            scopedSources.firstOrNull()?.source?.display_name?.ifBlank { "收藏来源" } ?: "收藏来源"
+        } else {
+            "外部收藏同步"
+        },
         onBack = onBack,
         searchQuery = query, onSearchQueryChange = { query = it },
-        pageActions = listOf(PageAction(externalFavoriteAddServiceActionLabel(hasSources = state.sources.isNotEmpty()),
+        pageActions = if (focused) emptyList() else listOf(PageAction(externalFavoriteAddServiceActionLabel(hasSources = state.sources.isNotEmpty()),
             Icons.Default.Add, onClick = openAddPage)),
     ) { modifier ->
-        if (query.isNotBlank() && visibleSources.isEmpty()) SettingsSearchEmptyState(modifier)
+        if (focused && visibleSources.isEmpty()) {
+            LazyColumn(
+                modifier = modifier.fillMaxSize().performanceContent(),
+                contentPadding = PaddingValues(Spacing.m),
+            ) {
+                state.message?.takeIf { it.isNotBlank() }?.let { message ->
+                    item { ExternalFavoriteMessage(message) }
+                }
+                item { ExternalFavoriteEmptyConnectionCard(message = "该来源已不存在，可能已被删除", onAction = onBack) }
+            }
+        } else if (query.isNotBlank() && visibleSources.isEmpty()) SettingsSearchEmptyState(modifier)
         else if (state.sources.isEmpty()) {
             LazyColumn(
                 modifier = modifier.fillMaxSize().performanceContent(),
@@ -193,6 +244,7 @@ private fun ExternalFavoriteSourceListPage(
                 canOpenXSettings = canOpenXSettings,
                 openEditPage = openEditPage,
                 modifier = modifier,
+                focused = focused,
             )
         }
     }
@@ -203,9 +255,20 @@ private fun ExternalFavoriteAddServicePage(
     state: ExternalFavoritesSettingsState,
     viewModel: ExternalFavoritesSettingsViewModel,
     onBack: () -> Unit,
-    onConnectGitHub: () -> Unit,
+    onConnectGitHub: (com.dailysatori.service.externalfavorites.ExternalAuthIntent, Boolean) -> Unit,
+    onGitHubRssConnected: () -> Unit,
 ) {
     val editingSource = state.editingSourceId?.let { id -> state.sources.firstOrNull { it.id == id }?.source }
+    val platform = state.addPlatform
+        ?: when (editingSource?.provider) {
+            ExternalFavoriteProvider.X.id -> "x"
+            ExternalFavoriteProvider.GITHUB.id -> "github"
+            else -> "github"
+        }
+    val showX = platform == "x"
+    val githubRssMode = platform == "github-rss" ||
+        (editingSource?.provider == ExternalFavoriteProvider.GITHUB.id && editingSource.usesGitHubRssTransport())
+    val context = LocalContext.current
     AppScaffold(
         title = externalFavoriteFormPageTitle(editingSource != null),
         onBack = onBack,
@@ -220,23 +283,235 @@ private fun ExternalFavoriteAddServicePage(
             verticalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
             ExternalFavoriteAddHelperCard(editing = editingSource != null)
-            Text("GitHub Stars", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                value = state.gitHubToken,
-                onValueChange = viewModel::updateGitHubToken,
-                label = { Text("GitHub Personal Access Token") },
-                supportingText = { Text("验证成功后才会替换原 Token；已有收藏不会删除") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(onClick = onConnectGitHub, enabled = !state.connectingGitHub, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Bookmark, contentDescription = null)
-                Text(if (state.connectingGitHub) "正在验证…" else if (editingSource != null) "验证并保存" else "连接 GitHub 并同步 Stars")
+            if (showX) {
+                Text("X 收藏 · API", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = state.xOAuthClientId,
+                    onValueChange = viewModel::updateXOAuthClientId,
+                    label = { Text(externalFavoriteXClientIdLabel()) },
+                    supportingText = { Text("授权成功后才会创建来源；已有收藏不会删除") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = {
+                        if (viewModel.saveXOAuthClientIdForConnect()) {
+                            val start = viewModel.startXAuthorization(
+                                intent = com.dailysatori.service.externalfavorites.ExternalAuthIntent.create,
+                                claimLocalAccount = false,
+                            )
+                            start?.let {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it.url))) }
+                                    .onFailure { viewModel.showMessage("无法打开授权页面，请确认设备已安装浏览器") }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Bookmark, contentDescription = null)
+                    Text(if (editingSource != null) "重新授权并保存" else "使用 X API 授权并同步")
+                }
+            }
+            if (githubRssMode) {
+                Text("GitHub Stars · RSS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                GitHubRssForm(state = state, viewModel = viewModel, onDone = onGitHubRssConnected)
+            } else if (!showX) {
+                Text("GitHub Stars · API", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = state.gitHubToken,
+                    onValueChange = viewModel::updateGitHubToken,
+                    label = { Text("GitHub Personal Access Token") },
+                    supportingText = { Text("验证成功后才会替换原 Token；已有收藏不会删除") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val editingLocalRss = editingSource?.account_id?.startsWith("github-rss-local-") == true
+                if (editingLocalRss) {
+                    ClaimSameAccountRow(
+                        checked = state.claimLocalAccount,
+                        onCheckedChange = viewModel::updateClaimLocalAccount,
+                        providerLabel = "GitHub",
+                    )
+                }
+                Button(
+                    onClick = {
+                        onConnectGitHub(
+                            if (editingSource == null) {
+                                com.dailysatori.service.externalfavorites.ExternalAuthIntent.create
+                            } else {
+                                com.dailysatori.service.externalfavorites.ExternalAuthIntent.reauthorize
+                            },
+                            editingLocalRss && state.claimLocalAccount,
+                        )
+                    },
+                    enabled = !state.connectingGitHub,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Bookmark, contentDescription = null)
+                    Text(
+                        if (state.connectingGitHub) "正在验证…"
+                        else if (editingSource != null) "验证并保存授权"
+                        else "连接 GitHub 并同步 Stars",
+                    )
+                }
             }
             state.message?.takeIf { it.isNotBlank() }?.let { ExternalFavoriteMessage(it) }
             TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                 Text("取消")
+            }
+        }
+    }
+}
+
+/**
+ * Shared RSS form for adding or switching a GitHub stars subscription. A preview is required before
+ * any change, and the confirmed switch keeps every saved star and article.
+ */
+/** Explicit "this local subscription is the same account" confirmation; never pre-checked. */
+@Composable
+private fun ClaimSameAccountRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    providerLabel: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text(
+            "我确认这是同一个 " + providerLabel + " 收藏账号（订阅本身不能证明账号归属）",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun GitHubRssForm(
+    state: ExternalFavoritesSettingsState,
+    viewModel: ExternalFavoritesSettingsViewModel,
+    onDone: () -> Unit,
+) {
+    val i18n: com.dailysatori.service.i18n.I18nService = org.koin.compose.koinInject()
+    OutlinedTextField(
+        value = state.gitHubRssUrl,
+        onValueChange = viewModel::updateGitHubRssUrl,
+        label = { Text(i18n.t("content_sources.gh_rss_url_label")) },
+        supportingText = { Text(i18n.t("content_sources.gh_rss_url_hint")) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = state.gitHubRssToken,
+        onValueChange = viewModel::updateGitHubRssToken,
+        label = { Text(i18n.t("content_sources.gh_rss_token_label")) },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = viewModel::previewGitHubRss,
+            enabled = !state.switchingTransport,
+            modifier = Modifier.weight(1f),
+        ) { Text(if (state.switchingTransport) i18n.t("content_sources.gh_rss_reading") else i18n.t("content_sources.gh_rss_preview")) }
+        Button(
+            onClick = { viewModel.confirmGitHubRss(onDone) },
+            enabled = state.gitHubRssPreview != null && !state.switchingTransport,
+            modifier = Modifier.weight(1f),
+        ) { Text(if (state.editingSourceId != null) i18n.t("content_sources.gh_rss_confirm_switch") else i18n.t("content_sources.gh_rss_confirm_create")) }
+    }
+    state.gitHubRssPreview?.let { preview ->
+        ExternalFavoriteInlineNotice(
+            text = i18n.t("content_sources.gh_rss_preview_passed", preview.newItems, preview.existingItems),
+            warning = false,
+        )
+    }
+}
+
+/** One-source transport panel: the current pull protocol and the switch that can replace it. */
+@Composable
+private fun ExternalFavoriteTransportSection(
+    state: ExternalFavoritesSettingsState,
+    viewModel: ExternalFavoritesSettingsViewModel,
+) {
+    val source = state.sources.firstOrNull()?.source ?: return
+    val i18n: com.dailysatori.service.i18n.I18nService = org.koin.compose.koinInject()
+    val isGitHub = source.provider == ExternalFavoriteProvider.GITHUB.id
+    val isXRss = source.usesXRssTransport()
+    val isGitHubRss = isGitHub && source.usesGitHubRssTransport()
+    val isLocalRssAccount = source.account_id.startsWith("github-rss-local-")
+    var showRssForm by remember { mutableStateOf(false) }
+    var confirmApi by remember { mutableStateOf(false) }
+    val transportText = when {
+        isGitHubRss || isXRss -> "当前接入：RSS 订阅"
+        else -> "当前接入：" + if (isGitHub) "GitHub API" else "X API"
+    }
+    if (confirmApi) {
+        AlertDialog(
+            onDismissRequest = { confirmApi = false },
+            shape = RoundedCornerShape(Radius.xl),
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            title = {
+                Text(
+                    if (isLocalRssAccount) "确认这是同一个 GitHub 账号？" else i18n.t("content_sources.gh_rss_confirm_api_title"),
+                    style = MaterialTheme.typography.titleMedium.editorial(),
+                )
+            },
+            text = {
+                Text(
+                    if (isLocalRssAccount) {
+                        "这个本地 RSS 来源没有平台账号。订阅里的仓库不能证明订阅者是谁；只有你确认后，才会用本次 Token 验证到的账号认领这一行（保留全部 Star 与历史）并切换为 GitHub API，新协议的分页进度会重新开始。该账号若已属于另一个来源，本次不会修改任何内容。"
+                    } else {
+                        i18n.t("content_sources.gh_rss_confirm_api_body")
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmApi = false
+                    viewModel.switchGitHubToApi(source.id, claimLocalAccount = isLocalRssAccount)
+                }) {
+                    Text(if (isLocalRssAccount) "认领并切换" else i18n.t("content_sources.transport_switch"))
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmApi = false }) { Text("取消") } },
+        )
+    }
+    Surface(
+        shape = RoundedCornerShape(Radius.card),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(Spacing.m),
+            verticalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+            Text(i18n.t("content_sources.transport_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(transportText, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                i18n.t("content_sources.transport_hint"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!isGitHub) {
+                Text(
+                    "在下方卡片的「编辑连接」中切换为私有 RSS 或官方 API。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (showRssForm) {
+                GitHubRssForm(state = state, viewModel = viewModel, onDone = { showRssForm = false })
+            } else {
+                OutlinedButton(
+                    onClick = { if (isGitHubRss) confirmApi = true else showRssForm = true; if (!isGitHubRss) viewModel.updateGitHubRssUrl("") },
+                    enabled = !state.switchingTransport,
+                ) {
+                    Text(if (isGitHubRss) i18n.t("content_sources.gh_rss_switch_to_api") else i18n.t("content_sources.gh_rss_switch_to_rss"))
+                }
             }
         }
     }
@@ -375,6 +650,7 @@ private fun ExternalFavoriteSourceList(
     canOpenXSettings: Boolean,
     openEditPage: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    focused: Boolean = false,
 ) {
     var pendingDeleteSourceId by remember { mutableStateOf<Long?>(null) }
     val pendingDeleteSource = externalFavoritePendingDeleteSource(pendingDeleteSourceId, state.sources)
@@ -390,13 +666,14 @@ private fun ExternalFavoriteSourceList(
         contentPadding = PaddingValues(Spacing.m),
         verticalArrangement = Arrangement.spacedBy(Spacing.m),
     ) {
-        item { ExternalFavoriteManagementSummary(state) }
+        if (!focused) item { ExternalFavoriteManagementSummary(state) }
         state.message?.let { message ->
             item { ExternalFavoriteMessage(message) }
         }
-        item {
+        if (!focused) item {
             ExternalFavoriteSourceSectionHeader(openAddPage = openAddPage, hasSources = state.sources.isNotEmpty())
         }
+        if (focused) item { ExternalFavoriteTransportSection(state = state, viewModel = viewModel) }
         items(state.sources, key = { it.id }) { source ->
             ExternalFavoriteSourceCard(
                 item = source,
@@ -409,6 +686,7 @@ private fun ExternalFavoriteSourceList(
                 onEdit = { openEditPage(source.id) },
                 canOpenXSettings = canOpenXSettings,
                 onDelete = { pendingDeleteSourceId = source.id },
+                showFullSync = !focused,
             )
         }
     }
@@ -472,6 +750,7 @@ private fun ExternalFavoriteSourceCard(
     onEdit: () -> Unit,
     canOpenXSettings: Boolean = true,
     onDelete: () -> Unit,
+    showFullSync: Boolean = true,
 ) {
     val source = item.source
     val isXSource = source.provider == ExternalFavoriteProvider.X.id
@@ -627,7 +906,7 @@ private fun ExternalFavoriteSourceCard(
                                 onClick = { menuExpanded = false; onEdit() },
                             )
                         }
-                        if (!isXSource) {
+                        if (!isXSource && showFullSync) {
                             DropdownMenuItem(
                                 text = { Text(externalFavoriteFullSyncMenuLabel()) },
                                 leadingIcon = {

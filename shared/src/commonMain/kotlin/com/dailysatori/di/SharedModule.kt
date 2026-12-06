@@ -50,6 +50,8 @@ import com.dailysatori.service.externalfavorites.FavoriteConnectorRegistry
 import com.dailysatori.service.externalfavorites.FavoriteSourceLocks
 import com.dailysatori.service.externalfavorites.FavoriteSyncService
 import com.dailysatori.service.externalfavorites.GitHubStarsConnector
+import com.dailysatori.service.externalfavorites.GitHubStarsRssReader
+import com.dailysatori.service.externalfavorites.GitHubStarsRssSwitchService
 import com.dailysatori.service.externalfavorites.NoopFavoriteSyncHttpLogger
 import com.dailysatori.service.externalfavorites.XBookmarksConnector
 import com.dailysatori.service.externalfavorites.XFavoritesRssReader
@@ -164,9 +166,32 @@ val sharedModule: Module = module {
     single { CrayfishNewsService(get()) }
     single { FavoriteSourceLocks() }
     single { XFavoritesRssReader(RemoteNewsService(createHttpClient(followRedirects = false))) }
+    single { GitHubStarsRssReader(RemoteNewsService(createHttpClient(followRedirects = false))) }
     single { XBookmarksConnector(get(), sourceRepository = get(), rssReader = get(), sourceLocks = get()) }
-    single { XFavoritesRssSourceService(get(), get(), get(), sourceLocks = get()) }
-    single { GitHubStarsConnector(get()) }
+    single {
+        XFavoritesRssSourceService(
+            get(), get(), get(),
+            sourceLocks = get(),
+            verifyApiCredential = { source: com.dailysatori.shared.db.External_favorite_source ->
+                get<XBookmarksConnector>().verifiedAccountId(source)
+            },
+        )
+    }
+    single { GitHubStarsConnector(get(), rssReader = get()) }
+    single {
+        GitHubStarsRssSwitchService(
+            get(), get(), get(),
+            sourceLocks = get(),
+            verifyApiCredential = { token -> get<GitHubStarsConnector>().resolveAccount(token).id },
+        )
+    }
+    single { com.dailysatori.data.repository.ContentSourceLinkRepository(get()) }
+    single { com.dailysatori.service.contentsource.ContentSourceLinkService(get()) }
+    single {
+        com.dailysatori.service.contentsource.ContentSourceRegistry(
+            get(), get(), get(), get(), get(),
+        )
+    }
     single { FavoriteConnectorRegistry(listOf(get<XBookmarksConnector>(), get<GitHubStarsConnector>())) }
     single { ExternalFavoriteImporter(get(), get()) }
     single<ExternalFavoriteSupplementResolver> {
@@ -178,6 +203,7 @@ val sharedModule: Module = module {
             get(), get(), get(), get(), get(),
             httpLogger = getOrNull() ?: NoopFavoriteSyncHttpLogger,
             sourceLocks = get(),
+            linkService = get(),
         )
     }
     single { RemoteArticleFavoriteService(get(), get()) }
@@ -189,6 +215,16 @@ val sharedModule: Module = module {
         )
     }
     single { RemoteFeedSourceSyncService(get(), get(), get(), get()) }
+    single {
+        com.dailysatori.service.remotenews.RemoteNewsApiSyncService(
+            com.dailysatori.service.remotenews.RemoteArticleSyncService(
+                com.dailysatori.data.repository.ArticleRepository(get()),
+                get(),
+                get(),
+            ),
+            get(),
+        )
+    }
     single { MemoryExtractService(get(), get(), get()) }
     single<MemoryExtractor> { get<MemoryExtractService>() }
     single { HotNewsClient(get()) }

@@ -71,6 +71,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,15 +93,32 @@ fun RemoteNewsSettingsScreen(
     onBack: () -> Unit,
     onOpenArticleAiTasks: (() -> Unit)? = null,
     initialOpenAdd: Boolean = false,
+    /** One subscription opened from the content source list: operate it in place. */
+    focusSourceId: Long? = null,
+    /** "rss" or "api": preselects the protocol of a new subscription. */
+    initialTransport: String? = null,
 ) {
     val viewModel: RemoteNewsSettingsViewModel = koinViewModel()
     val state = viewModel.state.collectAsStateWithLifecycle().value
-    var handledInitialAdd by rememberSaveable(initialOpenAdd) { mutableStateOf(false) }
+    val shouldOpenAdd = initialOpenAdd || initialTransport != null
+    // Entering a new subscription from the content source page must never fall back to the full
+    // subscription list (or its library-wide AI controls) when the form closes.
+    val standaloneForm = initialTransport != null
+    var handledInitialAdd by rememberSaveable(shouldOpenAdd, initialTransport) { mutableStateOf(false) }
+    var formWasOpened by rememberSaveable(standaloneForm) { mutableStateOf(false) }
 
-    LaunchedEffect(initialOpenAdd) {
-        if (initialOpenAdd && !handledInitialAdd) {
+    LaunchedEffect(shouldOpenAdd, initialTransport) {
+        if (shouldOpenAdd && !handledInitialAdd) {
             handledInitialAdd = true
-            if (!state.isEditing) viewModel.openAdd()
+            if (!state.isEditing) viewModel.openAdd(initialTransport)
+        }
+    }
+
+    LaunchedEffect(state.isEditing) {
+        if (standaloneForm && state.isEditing) {
+            formWasOpened = true
+        } else if (standaloneForm && formWasOpened && !state.isEditing) {
+            onBack()
         }
     }
 
@@ -112,6 +130,7 @@ fun RemoteNewsSettingsScreen(
             viewModel = viewModel,
             onBack = onBack,
             onOpenArticleAiTasks = onOpenArticleAiTasks,
+            focusSourceId = focusSourceId,
         )
     }
 }
@@ -122,10 +141,13 @@ private fun RemoteNewsSourceListPage(
     viewModel: RemoteNewsSettingsViewModel,
     onBack: () -> Unit,
     onOpenArticleAiTasks: (() -> Unit)?,
+    focusSourceId: Long? = null,
 ) {
+    val focused = focusSourceId != null
     var query by rememberSaveable { mutableStateOf("") }
     val i18n = koinInject<I18nService>()
-    val visibleSources = state.sources.filter { matchesSettingsQuery(query, it.name, it.base_url) }
+    val scopedSources = if (focusSourceId == null) state.sources else state.sources.filter { it.id == focusSourceId }
+    val visibleSources = scopedSources.filter { matchesSettingsQuery(query, it.name, it.base_url) }
     val snackbarHost = remember { SnackbarHostState() }
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -134,12 +156,12 @@ private fun RemoteNewsSourceListPage(
         }
     }
     AppScaffold(
-        useGroupNavigation = true,
-        title = "远程新闻设置",
+        useGroupNavigation = !focused,
+        title = if (focused) scopedSources.firstOrNull()?.name?.ifBlank { "新闻来源" } ?: "新闻来源" else "远程新闻设置",
         onBack = onBack,
         snackbarHost = { SnackbarHost(snackbarHost) },
         searchQuery = query, onSearchQueryChange = { query = it },
-        pageActions = listOf(PageAction("新增远程新闻", Icons.Default.Add, onClick = viewModel::openAdd)),
+        pageActions = if (focused) emptyList() else listOf(PageAction("新增远程新闻", Icons.Default.Add, onClick = { viewModel.openAdd() })),
     ) { modifier ->
         if (query.isNotBlank() && visibleSources.isEmpty()) {
             SettingsSearchEmptyState(modifier)
@@ -150,8 +172,19 @@ private fun RemoteNewsSourceListPage(
             contentPadding = PaddingValues(Spacing.m),
             verticalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
-            item { RemoteNewsSyncSummary(state) }
-            if (state.sources.isEmpty()) {
+            if (!focused) item { RemoteNewsSyncSummary(state) }
+            if (focused && scopedSources.isEmpty()) {
+                item {
+                    EmptyState(
+                        icon = Icons.Default.Refresh,
+                        title = "该来源已不存在",
+                        subtitle = "可能已被删除，返回内容来源列表查看其他来源",
+                        actionLabel = "返回",
+                        onAction = onBack,
+                    )
+                }
+            }
+            if (!focused && state.sources.isEmpty()) {
                 item {
                     EmptyState(
                         icon = Icons.Default.Add,
@@ -162,9 +195,9 @@ private fun RemoteNewsSourceListPage(
                     )
                 }
             }
-            item { ArticleAiHistoryControls(onOpenTasks = onOpenArticleAiTasks) }
-            if (state.sources.isNotEmpty()) {
-                item { RemoteNewsSourceListHeader(state.sources.size) }
+            if (!focused) item { ArticleAiHistoryControls(onOpenTasks = onOpenArticleAiTasks) }
+            if (scopedSources.isNotEmpty()) {
+                if (!focused) item { RemoteNewsSourceListHeader(state.sources.size) }
                 items(visibleSources, key = { it.id }) { source ->
                     RemoteNewsSourceRow(
                         source = source,
@@ -632,7 +665,7 @@ private fun RemoteNewsSourceEditorPage(
                 .padding(horizontal = Spacing.m),
             verticalArrangement = Arrangement.spacedBy(Spacing.s),
         ) {
-            RemoteNewsSourceHint()
+            RemoteNewsSourceHint(apiTransport = state.apiTransport)
             OutlinedTextField(
                 value = state.name,
                 onValueChange = viewModel::updateName,
@@ -645,7 +678,7 @@ private fun RemoteNewsSourceEditorPage(
             OutlinedTextField(
                 value = state.baseUrl,
                 onValueChange = viewModel::updateBaseUrl,
-                label = { Text("完整 URL") },
+                label = { Text(if (state.apiTransport) "API Base URL" else "完整 URL") },
                 enabled = !state.busy,
                 placeholder = { Text("https://example.com/feed.xml?token=…") },
                 singleLine = true,
@@ -666,6 +699,18 @@ private fun RemoteNewsSourceEditorPage(
                 },
                 modifier = Modifier.fillMaxWidth().focusRequester(urlFocusRequester),
             )
+            if (state.apiTransport) {
+                OutlinedTextField(
+                    value = state.apiToken,
+                    onValueChange = viewModel::updateApiToken,
+                    label = { Text("Bearer Token（可选，仅 API 使用）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    enabled = !state.busy,
+                    supportingText = { Text("仅随本来源的 API 请求发送；RSS 模式不会使用该 Token") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.xs),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -674,7 +719,21 @@ private fun RemoteNewsSourceEditorPage(
                 Text("启用", style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = state.enabled, onCheckedChange = viewModel::updateEnabled, enabled = !state.busy)
             }
-            RemoteNewsHistoryRangePicker(state = state, viewModel = viewModel)
+            RemoteNewsTransportPicker(state = state, viewModel = viewModel)
+            if (state.apiTransport) {
+                val formI18n: I18nService = koinInject()
+                Text(
+                    formI18n.t(
+                        "content_sources.news_api_window_hint",
+                        com.dailysatori.service.remotenews.RemoteNewsApiSyncService.DEFAULT_MAX_PAGES,
+                        com.dailysatori.service.remotenews.RemoteNewsApiSyncService.DEFAULT_PER_PAGE,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                RemoteNewsHistoryRangePicker(state = state, viewModel = viewModel)
+            }
             state.message?.let { message ->
                 RemoteNewsTestResult(message = message, isError = state.isError)
             }
@@ -684,7 +743,7 @@ private fun RemoteNewsSourceEditorPage(
 }
 
 @Composable
-private fun RemoteNewsSourceHint() {
+private fun RemoteNewsSourceHint(apiTransport: Boolean = false) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = Spacing.xs),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -697,7 +756,11 @@ private fun RemoteNewsSourceHint() {
             modifier = Modifier.size(16.dp),
         )
         Text(
-            "填写完整 RSS 地址，Token 参数直接写在 URL 里。测试只读取，不会保存。",
+            if (apiTransport) {
+                "填写远程新闻接口的 Base URL；Token 写在下方或随地址提供。测试只读取，不会保存。"
+            } else {
+                "填写完整 RSS 地址，Token 参数直接写在 URL 里。测试只读取，不会保存。"
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -705,6 +768,37 @@ private fun RemoteNewsSourceHint() {
 }
 
 /** First-import range of a new subscription; an edit never restarts the history walk. */
+/** RSS and API are two real transports of the same subscription; exactly one is current. */
+@Composable
+private fun RemoteNewsTransportPicker(
+    state: RemoteNewsSettingsState,
+    viewModel: RemoteNewsSettingsViewModel,
+) {
+    val i18n: I18nService = koinInject()
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        Text(i18n.t("content_sources.news_transport_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            if (state.apiTransport) {
+                OutlinedButton(onClick = { viewModel.updateTransport(com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS) }, enabled = !state.busy) {
+                    Text(i18n.t("content_sources.news_transport_to_rss"))
+                }
+                Button(onClick = {}, enabled = false) { Text(i18n.t("content_sources.news_transport_current_api")) }
+            } else {
+                Button(onClick = {}, enabled = false) { Text(i18n.t("content_sources.news_transport_current_rss")) }
+                OutlinedButton(onClick = { viewModel.updateTransport(com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API) }, enabled = !state.busy) {
+                    Text(i18n.t("content_sources.news_transport_to_api"))
+                }
+            }
+        }
+        Text(
+            if (state.apiTransport) i18n.t("content_sources.news_transport_hint_api")
+            else i18n.t("content_sources.news_transport_hint_rss"),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @Composable
 private fun RemoteNewsHistoryRangePicker(state: RemoteNewsSettingsState, viewModel: RemoteNewsSettingsViewModel) {
     if (state.editingId != null) {

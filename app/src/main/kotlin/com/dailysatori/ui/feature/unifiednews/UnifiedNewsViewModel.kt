@@ -24,6 +24,7 @@ import com.dailysatori.service.remotenews.RemoteArticleSyncService
 import com.dailysatori.service.remotenews.RemoteDigest
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.unifiednews.dailyUnifiedNewsWindowFor
 import com.dailysatori.shared.db.Article
@@ -690,7 +691,8 @@ class UnifiedNewsViewModel(
         val sourceId = remoteSourceId ?: throw RemoteArticleContentUnavailable(REMOTE_ARTICLE_LOCAL_MISSING)
         val source = remoteNewsSourceRepo.getById(sourceId)
             ?: throw RemoteArticleContentUnavailable(REMOTE_ARTICLE_SOURCE_UNAVAILABLE)
-        val config = remoteNewsService.configOrFailure(source.base_url, source.api_token)
+        val active = source.activeNewsConfig()
+        val config = remoteNewsService.configOrFailure(active.baseUrl, active.token)
             as? RemoteNewsResult.Success<com.dailysatori.service.remotenews.RemoteNewsConfigValues>
             ?: throw RemoteArticleContentUnavailable(REMOTE_ARTICLE_SOURCE_UNAVAILABLE)
         return when (val result = remoteNewsService.fetchSourceArticles(config.value, limit = REMOTE_ARTICLE_RECOVERY_LIMIT)) {

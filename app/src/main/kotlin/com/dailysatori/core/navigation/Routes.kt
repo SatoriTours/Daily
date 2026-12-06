@@ -15,10 +15,16 @@ import kotlinx.serialization.Serializable
 @Serializable data class AssistantRoute(val sessionId: String? = null)
 @Serializable data object DataPrivacyRoute
 @Serializable data object ProfileFavoritesRoute
-@Serializable data object ProfileExternalFavoritesRoute
+@Serializable data class ProfileExternalFavoritesRoute(
+    val focusSourceId: Long? = null,
+    val addPlatform: String? = null,
+)
 @Serializable data object HotNewsSettingsRoute
 @Serializable data class XFavoritesRssSettingsRoute(val sourceId: Long? = null)
-@Serializable data object RemoteNewsSettingsRoute
+@Serializable data class RemoteNewsSettingsRoute(
+    val focusSourceId: Long? = null,
+    val addTransport: String? = null,
+)
 @Serializable data class TaskCenterRoute(val recentFailures: Boolean = false, val initialType: String? = null)
 @Serializable data class ArticleDetailRoute(val articleId: Long)
 @Serializable data class NewsBriefingRoute(val summaryId: Long)

@@ -363,6 +363,9 @@ val viewModelModule: Module = module {
             favoriteSourceRepo = get(),
             favoriteItemRepo = get(),
             remoteNewsSourceRepo = get(),
+            remoteArticleRepo = get(),
+            linkRepo = get(),
+            linkService = get(),
             hotNewsService = get(),
         )
     }
@@ -372,6 +375,7 @@ val viewModelModule: Module = module {
             sourceRepo = get(),
             rssService = get(),
             onSchedulePeriodicSync = get<com.dailysatori.core.worker.ExternalFavoriteSyncScheduler>()::enqueuePeriodic,
+            xOAuthCoordinator = get(),
         )
     }
     viewModel {
@@ -383,6 +387,7 @@ val viewModelModule: Module = module {
             xOAuthCoordinator = get(),
             settingRepo = get<SettingRepository>(),
             gitHubConnector = get(),
+            gitHubRssSwitchService = get(),
         )
     }
     viewModel {

@@ -1631,3 +1631,89 @@ remote_news_settings.empty_title	No remote news sources
 remote_news_settings.empty_subtitle	Tap the top-right button to add a remote news source
 remote_news_settings.add_action	Add remote news
 diary.media_import_failed	Failed to import media. Please try again.
+content_sources.title	Content sources
+content_sources.add	Add source
+content_sources.group_accounts	Accounts
+content_sources.group_news	News and feeds
+content_sources.manage	Source management
+content_sources.hot_news	Platform RSS
+content_sources.enabled_count	%s of %s enabled
+content_sources.all_articles	All saved articles and AI processing
+content_sources.all_articles_detail	Library-wide article tasks; nothing loads while opening a single source
+content_sources.linked_suffix	linked
+content_sources.other_side_count	%s on the other side
+content_sources.count	%s items
+content_sources.current_prefix	current %s
+content_sources.menu_open	Open and operate
+content_sources.menu_link	Link to the same source
+content_sources.menu_switch	Switch the pulling side
+content_sources.menu_unlink	Unlink
+content_sources.unlink_title	Unlink?
+content_sources.unlink_body	Both sides resume their own sync; saved items and history are kept.
+content_sources.unlink_confirm	Unlink
+content_sources.cancel	Cancel
+content_sources.link_title	Link to the same source
+content_sources.link_body_account	Pick an existing news subscription to merge with "%s". Only one side keeps pulling; content and history are never deleted.
+content_sources.link_body_news	Pick an existing account to merge with "%s". Only one side keeps pulling; content and history are never deleted.
+content_sources.link_empty	No source to link yet. Add one in the matching group first.
+content_sources.link_side_title	Pulling side after linking
+content_sources.link_side_body	Both sides keep their content and history, but only one keeps pulling. Choose the source that syncs:
+content_sources.link_by_account	Sync from the account
+content_sources.link_by_news	Sync from the news source
+content_sources.recommended	Recommended
+content_sources.add_x	X favorites
+content_sources.add_github	GitHub Stars
+content_sources.add_news	News
+content_sources.mode_x_api	Use the X API
+content_sources.mode_x_api_detail	Official favorites authorization; needs a usable X OAuth credential
+content_sources.mode_rss	Use RSS
+content_sources.mode_rss_detail	Private subscription for the current window only
+content_sources.mode_gh_api	Use the GitHub API
+content_sources.mode_gh_api_detail	Lists stars directly with a personal access token
+content_sources.mode_gh_rss_detail	Private star subscription; every entry must be a repository
+content_sources.mode_news_rss_detail	Media, blog or custom RSS / Atom subscription
+content_sources.mode_news_api	Use the API
+content_sources.mode_news_api_detail	Remote news JSON endpoint (base URL + token)
+content_sources.add_hint	Each account on a platform is its own row; the protocol is only how that source is pulled and can be switched while keeping content and history.
+content_sources.transport_title	Transport
+content_sources.transport_hint	One logical source keeps one current transport; switching deletes nothing, including the other credential.
+content_sources.status.linked_from	synced by %s
+content_sources.status.link_disabled	news source disabled
+content_sources.status.link_target_missing	linked source deleted
+content_sources.status.pick_transport	transport not chosen
+content_sources.status.paused	paused
+content_sources.status.needs_auth	reconnect needed
+content_sources.status.failing	error
+content_sources.status.limited	rate limited
+content_sources.status.never_synced	never synced
+content_sources.status.connected	connected
+content_sources.status.enabled	enabled
+content_sources.status.disabled	disabled
+content_sources.notice.linked_remote	Linked; the news source pulls now and the account no longer duplicates it
+content_sources.notice.linked_external	Linked; the account pulls now and the news source no longer duplicates it
+content_sources.notice.link_rejected	%s
+content_sources.notice.link_failed	Linking failed, please try again
+content_sources.notice.active_remote	The news source pulls now; the account is paused
+content_sources.notice.active_external	The account pulls now; the news source is paused
+content_sources.notice.unlinked	Unlinked; both sides resume their own sync
+content_sources.news_transport_title	Transport
+content_sources.news_transport_current_rss	Current: RSS
+content_sources.news_transport_current_api	Current: API
+content_sources.news_transport_to_rss	Switch to RSS
+content_sources.news_transport_to_api	Switch to the API
+content_sources.news_transport_hint_rss	Paste the full RSS / Atom address; put the token in the URL.
+content_sources.news_transport_hint_api	Enter the remote news base URL and token; one page is really read before saving.
+content_sources.news_api_window_hint	The API transport reads only the last %s pages of %s items; older history depends on what the subscription itself offers.
+content_sources.gh_rss_url_label	GitHub Stars subscription address
+content_sources.gh_rss_url_hint	HTTPS address; put the token in the URL or in the field below
+content_sources.gh_rss_token_label	Subscription token (optional)
+content_sources.gh_rss_preview	Preview subscription
+content_sources.gh_rss_reading	Reading…
+content_sources.gh_rss_confirm_switch	Confirm switch
+content_sources.gh_rss_confirm_create	Create
+content_sources.gh_rss_preview_passed	Preview passed: %s new, %s existing. Nothing changes until you confirm.
+content_sources.gh_rss_switch_to_rss	Switch to an RSS subscription
+content_sources.gh_rss_switch_to_api	Switch back to the GitHub API
+content_sources.gh_rss_confirm_api_title	Switch back to the GitHub API?
+content_sources.gh_rss_confirm_api_body	Sync will use the stored GitHub token; saved stars and articles stay, and the subscription address is kept.
+content_sources.transport_switch	Switch

@@ -9,7 +9,10 @@ import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.diagnostics.DiagnosticCode
 import com.dailysatori.service.diagnostics.DiagnosticLog
 import com.dailysatori.service.diagnostics.DiagnosticSource
+import com.dailysatori.service.contentsource.ContentSourceLinkService
 import com.dailysatori.service.remotenews.RemoteArticleSyncProgress
+import com.dailysatori.service.remotenews.RemoteNewsApiSyncService
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.service.remotenews.RemoteFeedHistoryPolicy
 import com.dailysatori.service.remotenews.RemoteFeedSourceSyncService
 import com.dailysatori.service.remotenews.RemoteNewsResult
@@ -37,6 +40,10 @@ class RemoteArticleSyncTaskHandler(
     private val scheduleTask: ((Long) -> Unit)? = null,
     /** Stored history walk; a command that could not own the source still wakes a pending walk. */
     private val historyRepo: RemoteFeedHistoryRepository? = null,
+    /** A news subscription linked to an external account must not pull on both sides. */
+    private val linkService: ContentSourceLinkService? = null,
+    /** JSON API transport of a news source; null keeps the RSS-only behavior of older hosts. */
+    private val apiSyncService: RemoteNewsApiSyncService? = null,
 ) : AsyncTaskHandler {
     override val type: String = TYPE
 
@@ -50,10 +57,19 @@ class RemoteArticleSyncTaskHandler(
             .getOrElse {
                 return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "远程文章同步任务参数无效")
             }
-        val sources = payload.sourceId?.let { sourceId ->
+        val sources = (payload.sourceId?.let { sourceId ->
             sourceRepo.getById(sourceId)?.takeIf { it.enabled == 1L }?.let(::listOf).orEmpty()
-        } ?: sourceRepo.getEnabled()
-        if (sources.isEmpty()) return AsyncTaskExecutionResult.Success()
+        } ?: sourceRepo.getEnabled()).filter { source ->
+            // The linked external account is the current transport of this logical source.
+            linkService?.suppressesRemoteSync(source.id) != true
+        }
+        // A bounded API window has no history walk; a history task must not pretend to import it.
+        val runSources = if (payload.mode == MODE_HISTORY) {
+            sources.filterNot { RemoteNewsApiSyncService.isApiTransport(it.transport) }
+        } else {
+            sources
+        }
+        if (runSources.isEmpty()) return AsyncTaskExecutionResult.Success()
 
         val sourceDate = dailyUnifiedNewsWindowFor().summaryDate
         val now = clock.now().toEpochMilliseconds()
@@ -70,8 +86,8 @@ class RemoteArticleSyncTaskHandler(
         var historyPendingSources = 0
         var historyTransientSources = 0
 
-        reporter.report(0, sources.size.toLong(), "准备同步远程文章", checkpointJson = """{"mode":"${payload.mode}"}""")
-        sources.forEachIndexed { index, source ->
+        reporter.report(0, runSources.size.toLong(), "准备同步远程文章", checkpointJson = """{"mode":"${payload.mode}"}""")
+        runSources.forEachIndexed { index, source ->
             // One owner per source: a concurrent task for the same source is merged into this run, not
             // fetched twice, while other sources keep running in parallel.
             when (val shared = coordinator.share(
@@ -201,14 +217,68 @@ class RemoteArticleSyncTaskHandler(
         reporter: AsyncTaskProgressReporter,
         sourceIndex: Int,
         sourceCount: Int,
-    ): SourceFetch = when (val config = remoteNewsService.configOrFailure(source.base_url, source.api_token)) {
+    ): SourceFetch {
+        if (RemoteNewsApiSyncService.isApiTransport(source.transport)) return fetchApiSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
+        return fetchFeedSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
+    }
+
+    /** One bounded JSON API run; it stores through the same article pipeline as the feed transport. */
+    private suspend fun fetchApiSource(
+        source: com.dailysatori.shared.db.Remote_news_source,
+        sourceDate: String,
+        now: Long,
+        reporter: AsyncTaskProgressReporter,
+        sourceIndex: Int,
+        sourceCount: Int,
+    ): SourceFetch {
+        val api = apiSyncService
+            ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": API 传输不可用"), transient = false)
+        syncStage("api_fetch_start")
+        val result = api.sync(
+            sourceId = source.id,
+            baseUrl = source.activeNewsConfig().baseUrl,
+            apiToken = source.activeNewsConfig().token,
+            sourceDate = sourceDate,
+            now = now,
+            onArticleProgress = { progress: RemoteArticleSyncProgress ->
+                reporter.report(
+                    current = sourceIndex.toLong(),
+                    total = sourceCount.toLong(),
+                    message = "已处理 ${progress.processed}/${progress.total} 篇，新增 ${progress.inserted} 篇，跳过 ${progress.skipped} 篇",
+                    checkpointJson = """{"inserted":${progress.inserted},"updated":${progress.updated},"skipped":${progress.skipped}}""",
+                )
+            },
+        )
+        syncStage("api_sync_done")
+        return SourceFetch(
+            successful = if (result.entryRead) 1 else 0,
+            inserted = result.inserted,
+            updated = result.updated,
+            skipped = result.skipped,
+            failures = result.failures.map { source.name + ": " + it } +
+                (result.message?.let { listOf(source.name + ": " + it) }.orEmpty()),
+            transient = result.transient,
+        )
+    }
+
+    private suspend fun fetchFeedSource(
+        source: com.dailysatori.shared.db.Remote_news_source,
+        sourceDate: String,
+        now: Long,
+        reporter: AsyncTaskProgressReporter,
+        sourceIndex: Int,
+        sourceCount: Int,
+    ): SourceFetch = when (val config = remoteNewsService.configOrFailure(
+        source.activeNewsConfig().baseUrl,
+        source.activeNewsConfig().token,
+    )) {
         is RemoteNewsResult.Success -> {
             syncStage("fetch_start")
             // The entry page is read first on every run; the bounded RFC 5005 catch-up follows afterwards,
             // and it resumes from the stored position instead of restarting the subscription history.
             val sync = remoteFeedSyncService.sync(
                 remoteSourceId = source.id,
-                entryUrl = source.base_url,
+                entryUrl = source.activeNewsConfig().baseUrl,
                 config = config.value,
                 sourceDate = sourceDate,
                 now = now,

@@ -9,6 +9,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.parameters
@@ -128,6 +129,37 @@ class XBookmarksConnector(
      * Reads only the documented current window. A non-null cursor belongs to the old transport and is
      * deliberately ignored; no paging is guessed and no official X request is made.
      */
+    /**
+     * Verifies the stored OAuth credential against the official API and returns the authorized user id.
+     * Callers compare it with the source account before adopting the API transport, so a stale or
+     * foreign token can never be presented as a working switch.
+     */
+    suspend fun verifiedAccountId(source: External_favorite_source): String {
+        if (source.usesXRssTransport()) throw XFavoriteAuthException(428)
+        val auth = parseXAuth(source.auth_json) ?: throw XFavoriteAuthException(401)
+        if (auth.accessToken.isBlank()) throw XFavoriteAuthException(401)
+        val httpClient = client ?: error("XBookmarksConnector requires an HttpClient to verify credentials")
+        val response = httpClient.get("$apiBaseUrl/2/users/me") {
+            bearerAuth(auth.accessToken)
+            header(HttpHeaders.Accept, "application/json")
+        }
+        val body = response.bodyAsText()
+        if (response.status.value == 401 || response.status.value == 403) {
+            throw XFavoriteAuthException(response.status.value)
+        }
+        if (response.status.value !in 200..299) {
+            throw XFavoriteProviderException(response.status.value, "X 授权校验失败（HTTP " + response.status.value + "）")
+        }
+        val id = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(body)
+                .let { it as kotlinx.serialization.json.JsonObject }["data"]
+                .let { it as kotlinx.serialization.json.JsonObject }["id"]
+                .let { it as kotlinx.serialization.json.JsonPrimitive }.content
+        }.getOrNull()
+        if (id.isNullOrBlank()) throw XFavoriteProviderException(500, "X 授权校验响应缺少账号标识")
+        return id
+    }
+
     private suspend fun fetchRssPage(source: External_favorite_source): FavoriteFetchPage {
         val subscription = xFavoritesRssSubscription(source.auth_json)
             ?: throw FavoriteAuthException(401, "X 收藏 RSS 订阅地址缺失，请重新配置")

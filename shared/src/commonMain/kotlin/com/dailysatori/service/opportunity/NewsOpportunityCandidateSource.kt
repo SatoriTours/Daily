@@ -6,6 +6,7 @@ import com.dailysatori.service.remotenews.RemoteArticleSyncService
 import com.dailysatori.service.remotenews.RemoteNewsConfigValues
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.shared.db.Article
 import com.dailysatori.shared.db.Remote_news_source
 import kotlinx.datetime.Clock
@@ -27,7 +28,8 @@ class NewsOpportunityCandidateSource(
         val date = now.toLocalDateTime(TimeZone.currentSystemDefault()).date.toString()
         var failed = false
         for (source in enabledSources()) {
-            val result = remoteNews.fetchSourceArticles(RemoteNewsConfigValues(source.base_url, source.api_token), limit = LIMIT)
+            val active = source.activeNewsConfig()
+            val result = remoteNews.fetchSourceArticles(RemoteNewsConfigValues(active.baseUrl, active.token), limit = LIMIT)
             when (result) {
                 is RemoteNewsResult.Success -> {
                     val saved = sync.storePassively(source.id, date, result.value.articles.take(LIMIT), now.toEpochMilliseconds())

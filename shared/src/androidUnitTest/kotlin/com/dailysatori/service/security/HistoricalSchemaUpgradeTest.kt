@@ -494,6 +494,25 @@ class HistoricalSchemaUpgradeTest {
                 "ALTER TABLE remote_article_sync_item ADD COLUMN ai_feed_admission TEXT NOT NULL DEFAULT 'historical'", 0)
         }
         if (version >= 55) DatabaseSchemaInventory.createOpportunityObjects(driver)
+        if (version >= 57) {
+            driver.execute(
+                null,
+                "CREATE TABLE IF NOT EXISTS content_source_link (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "external_source_id INTEGER NOT NULL UNIQUE REFERENCES external_favorite_source(id) ON DELETE CASCADE, " +
+                    "remote_source_id INTEGER NOT NULL UNIQUE REFERENCES remote_news_source(id) ON DELETE CASCADE, " +
+                    "active_side TEXT NOT NULL DEFAULT 'remote', " +
+                    "created_at INTEGER NOT NULL, " +
+                    "updated_at INTEGER NOT NULL)",
+                0,
+            )
+            driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN transport TEXT NOT NULL DEFAULT 'rss'", 0)
+        }
+        if (version >= 58) {
+            driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN rss_url TEXT NOT NULL DEFAULT ''", 0)
+            driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN rss_token TEXT NOT NULL DEFAULT ''", 0)
+            driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN api_base_url TEXT NOT NULL DEFAULT ''", 0)
+        }
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }

@@ -34,21 +34,25 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     fun keepVerifiedOriginal(articleId: Long): Boolean =
         q.getArticleAiSource(articleId).executeAsOneOrNull()?.body_kind == ArticleBodyKind.BODY.name
 
-    fun input(article: Article): ArticleBody {
-        val source = q.getArticleAiSource(article.id).executeAsOneOrNull()
-        val kind = source?.body_kind?.let(ArticleBodyKind::valueOf) ?: legacyKind(article)
-        return analyzeArticleBody(article.reusableOriginalBody(), kind, analyzeIncomplete = true)
+    fun input(article: Article): ArticleBody =
+        input(article.id, article.reusableOriginalBody(), article.original_markdown_content)
+
+    /** The same analysis for a caller that holds only the stored snapshot of one article row. */
+    private fun input(id: Long, original: String?, storedOriginal: String?): ArticleBody {
+        val source = q.getArticleAiSource(id).executeAsOneOrNull()
+        val kind = source?.body_kind?.let(ArticleBodyKind::valueOf) ?: legacyKind(original, storedOriginal)
+        return analyzeArticleBody(original, kind, analyzeIncomplete = true)
     }
 
     fun originalVersion(article: Article): String = article.reusableOriginalBody().orEmpty()
 
-    private fun legacyKind(article: Article): ArticleBodyKind {
-        val original = article.original_markdown_content.orEmpty()
-        if (article.reusableOriginalBody().isNullOrBlank())
-            return if (original.startsWith("## 摘要")) ArticleBodyKind.SOURCE_SUMMARY else ArticleBodyKind.MISSING
+    private fun legacyKind(original: String?, storedOriginal: String?): ArticleBodyKind {
+        val stored = storedOriginal.orEmpty()
+        if (original.isNullOrBlank())
+            return if (stored.startsWith("## 摘要")) ArticleBodyKind.SOURCE_SUMMARY else ArticleBodyKind.MISSING
         // Older RSS stored description-only snippets as original. Only a separately identified body
         // and description in that snapshot establishes trusted provenance for historical processing.
-        return if (original.startsWith("## 摘要") && "\n## 原文\n" in original)
+        return if (stored.startsWith("## 摘要") && "\n## 原文\n" in stored)
             ArticleBodyKind.BODY else ArticleBodyKind.UNVERIFIED
     }
 
@@ -67,7 +71,7 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         val upstream = upstream(article.id, body.hash)
         val titleJobs = jobsForTitle(body.hash, articleTitleKey(article.title))
         val job = titleJobs.firstOrNull { it.state in active } ?: titleJobs.firstOrNull()
-        val translatedTitle = translatedTitle(article, body.hash)
+        val translatedTitle = translatedTitle(article.title, body.hash)
         val titleMissing = translation?.partial == 0L && translatedTitle == null &&
             articleTitleNeedsTranslation(article.title)
         return ArticleAiView(body.kind, body.language, body.units, summary?.markdown ?: upstream,
@@ -79,10 +83,15 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     fun observe(id: Long, article: () -> Article?): Flow<ArticleAiView?> =
         q.articleAiObserve(id).asFlow().mapToOneOrNull(Dispatchers.IO).map { article()?.let(::view) }
 
-    fun plan(article: Article): ArticleAiMode? {
-        val body = input(article)
-        val summary = hasSummary(article.id, body.hash)
-        val translation = translationComplete(article, body.hash)
+    fun plan(article: Article): ArticleAiMode? = plan(article, input(article))
+
+    /** Same decision as [plan], on a body snapshot the caller already analysed for this article. */
+    private fun plan(article: Article, body: ArticleBody): ArticleAiMode? =
+        plan(article.id, article.title, body)
+
+    private fun plan(articleId: Long, title: String?, body: ArticleBody): ArticleAiMode? {
+        val summary = hasSummary(articleId, body.hash)
+        val translation = translationComplete(title, body.hash)
         return when (body.automatic(summary)) {
             ArticleAiMode.BOTH -> if (translation) ArticleAiMode.SUMMARY else ArticleAiMode.BOTH
             ArticleAiMode.TRANSLATION -> ArticleAiMode.TRANSLATION.takeUnless { translation }
@@ -142,13 +151,37 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         return body.readingMode(hasSummary(article.id, body.hash))
     }
 
-    fun historyCandidates(): List<Article> = q.articleAiHistory().executeAsList().asSequence()
-        .mapNotNull { article ->
-            val body = input(article)
-            val titleKey = articleTitleKey(article.title)
-            if (plan(article) == null || jobsForTitle(body.hash, titleKey).isNotEmpty()) null
-            else (body.hash to titleKey) to article
-        }.distinctBy { it.first }.map { it.second }.toList()
+    /**
+     * History candidates, newest article first, deduplicated by body fingerprint and title identity.
+     * The library is walked in bounded id-descending keyset pages, so no step holds more than one page of
+     * bodies and only the id of a candidate survives the walk. Reading the whole table at once crashed
+     * the settings history status with an OutOfMemoryError while scanning bodies (2026-12-05).
+     */
+    fun historyCandidates(): List<ArticleAiHistoryCandidate> {
+        val seen = HashSet<String>()
+        val candidates = ArrayList<ArticleAiHistoryCandidate>()
+        var cursor = Long.MAX_VALUE
+        while (true) {
+            val page = q.articleAiHistoryPage(cursor, HISTORY_PAGE.toLong()).executeAsList()
+            if (page.isEmpty()) return candidates
+            for (row in page) {
+                val title = row.title
+                val body = input(row.id, row.original_markdown_content?.let(::storedOriginalBody),
+                    row.original_markdown_content)
+                val titleKey = articleTitleKey(title)
+                if (plan(row.id, title, body) == null || jobsForTitle(body.hash, titleKey).isNotEmpty()) continue
+                // The newest article of one fingerprint/title identity wins, and only a retained candidate
+                // claims the identity, exactly like the previous distinctBy over the whole filtered list.
+                if (seen.add(body.hash + HISTORY_IDENTITY_SEPARATOR + titleKey))
+                    candidates += ArticleAiHistoryCandidate(row.id)
+            }
+            cursor = page.last().id
+        }
+    }
+
+    /** The stored remote snapshot without its generated summary, matching [reusableOriginalBody]. */
+    private fun storedOriginalBody(stored: String): String? =
+        articleOriginalMarkdown(stored, null, isRemoteSnapshot = true)
 
     fun historyEnabled() = settings.get(HISTORY) == "1"
     fun historyWaiting() = q.articleAiHistoryWaiting().executeAsOne().toInt()
@@ -185,8 +218,8 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         q.markArticleAiSharedCache(cacheCount(job.body_hash, -1), job.body_hash, job.article_id)
     }
 
-    private fun translatedTitle(article: Article, hash: String): String? =
-        articleTitleKey(article.title).takeIf { it.isNotEmpty() }
+    private fun translatedTitle(title: String?, hash: String): String? =
+        articleTitleKey(title).takeIf { it.isNotEmpty() }
             ?.let { result(hash, TITLE_PREFIX + it)?.markdown }
 
     private fun cacheCount(hash: String, articleId: Long): Long =
@@ -202,16 +235,16 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         q.articleAiJobsForTitle(hash, titleKey, VERSION, TARGET).executeAsList()
 
     /** A saved translation also needs the translated title of *this* source title when it is foreign. */
-    private fun translationComplete(article: Article, hash: String): Boolean {
+    private fun translationComplete(title: String?, hash: String): Boolean {
         if (result(hash, TRANSLATION)?.partial != 0L) return false
-        if (articleTitleKey(article.title).isEmpty()) return true
-        return translatedTitle(article, hash) != null
+        if (articleTitleKey(title).isEmpty()) return true
+        return translatedTitle(title, hash) != null
     }
 
     private fun missing(article: Article, mode: ArticleAiMode): ArticleAiMode? {
         val hash = input(article).hash
         val summary = mode.summary && !hasSummary(article.id, hash)
-        val translation = mode.translation && !translationComplete(article, hash)
+        val translation = mode.translation && !translationComplete(article.title, hash)
         if (!summary && !translation) return null
         return ArticleAiMode.entries.firstOrNull { it.summary == summary && it.translation == translation }
     }
@@ -227,6 +260,10 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         const val HISTORY_PRIORITY = 1L
         const val NEW = 2L
         const val MANUAL = 3L
+        /** Rows per history walk page: bounds the body text one status or start request holds at once. */
+        internal const val HISTORY_PAGE = 32
+        /** Fingerprints are fixed-length hex, so a colon cannot make two identities collide. */
+        private const val HISTORY_IDENTITY_SEPARATOR = ':'
         private const val SUMMARY = "summary"
         private const val TRANSLATION = "translation"
         /** Title rows live in the shared result table, isolated by body version and exact source title. */
@@ -238,6 +275,9 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         private val active = setOf("queued", "running")
     }
 }
+
+/** One history candidate: the article id only, never its body, so a status refresh keeps no bodies. */
+data class ArticleAiHistoryCandidate(val id: Long)
 
 data class ArticleAiView(
     val kind: ArticleBodyKind,

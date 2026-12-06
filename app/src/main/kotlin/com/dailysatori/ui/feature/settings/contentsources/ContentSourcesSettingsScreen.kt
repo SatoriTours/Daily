@@ -21,17 +21,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.RssFeed
-import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,29 +48,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.koin.compose.koinInject
 import com.dailysatori.core.diagnostics.performanceContent
+import com.dailysatori.data.repository.ContentSourceLinkSide
+import com.dailysatori.service.contentsource.ContentSourceKind
+import com.dailysatori.service.contentsource.LogicalContentSource
+import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.ui.component.appbar.PageAction
 import com.dailysatori.ui.component.settings.SettingsActionRow
 import com.dailysatori.ui.component.settings.SettingsCard
 import com.dailysatori.ui.component.settings.SettingsScaffold
-import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsScreen
-import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
-import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsScreen
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 
 private enum class ContentSourceDestination {
     LIST,
     ADD_SOURCE,
-    REMOTE_RSS,
-    GITHUB_FAVORITES,
-    HOT_NEWS,
+}
+
+/** Where a row sends the user: the subscription that currently pulls the content. */
+private sealed interface SourceTarget {
+    data class XSource(val sourceId: Long?) : SourceTarget
+    data class External(val sourceId: Long?, val addPlatform: String? = null) : SourceTarget
+    data class News(val sourceId: Long?, val addTransport: String? = null) : SourceTarget
 }
 
 @Composable
@@ -73,49 +85,38 @@ fun ContentSourcesSettingsScreen(
     onBack: () -> Unit,
     onOpenArticleAiTasks: (() -> Unit)? = null,
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
-    xRssSwitchedNotice: String? = null,
-    onConsumeXRssSwitchedNotice: () -> Unit = {},
+    onOpenExternalSource: ((Long?, String?) -> Unit)? = null,
+    onOpenNewsSource: ((Long?, String?) -> Unit)? = null,
+    onOpenHotNews: (() -> Unit)? = null,
     viewModel: ContentSourcesSettingsViewModel = koinViewModel(),
 ) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
     val lifecycleOwner = LocalLifecycleOwner.current
     var destination by rememberSaveable { mutableStateOf(ContentSourceDestination.LIST) }
-    var openRemoteAdd by rememberSaveable { mutableStateOf(false) }
-    var openGitHubAdd by rememberSaveable { mutableStateOf(false) }
 
     val returnToList: () -> Unit = {
         destination = ContentSourceDestination.LIST
-        openRemoteAdd = false
-        openGitHubAdd = false
         viewModel.load()
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.load()
-    }
-
-    LaunchedEffect(xRssSwitchedNotice) {
-        val notice = xRssSwitchedNotice ?: return@LaunchedEffect
-        destination = ContentSourceDestination.LIST
-        openRemoteAdd = false
-        openGitHubAdd = false
-        viewModel.load()
-        viewModel.showNotice(notice)
-        onConsumeXRssSwitchedNotice()
-    }
+    LaunchedEffect(Unit) { viewModel.load() }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.load()
-            }
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.load()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = destination != ContentSourceDestination.LIST) {
-        returnToList()
+    BackHandler(enabled = destination != ContentSourceDestination.LIST) { returnToList() }
+
+    val openTarget: (SourceTarget) -> Unit = { target ->
+        when (target) {
+            is SourceTarget.XSource -> onOpenXFavoritesRss?.invoke(target.sourceId)
+            is SourceTarget.External -> onOpenExternalSource?.invoke(target.sourceId, target.addPlatform)
+            is SourceTarget.News -> onOpenNewsSource?.invoke(target.sourceId, target.addTransport)
+        }
     }
 
     when (destination) {
@@ -124,63 +125,34 @@ fun ContentSourcesSettingsScreen(
             onBack = onBack,
             onConsumeNotice = viewModel::consumeNotice,
             onAddSource = { destination = ContentSourceDestination.ADD_SOURCE },
-            onRowClick = { row ->
-                when (row.kind) {
-                    ContentSourceRowKind.X_FAVORITES -> row.sourceId?.let { id ->
-                        onOpenXFavoritesRss?.invoke(id)
-                    }
-                    ContentSourceRowKind.REMOTE_RSS,
-                    ContentSourceRowKind.REMOTE_RSS_EMPTY,
-                    -> {
-                        openRemoteAdd = false
-                        destination = ContentSourceDestination.REMOTE_RSS
-                    }
-                    ContentSourceRowKind.GITHUB_STARS -> {
-                        openGitHubAdd = false
-                        destination = ContentSourceDestination.GITHUB_FAVORITES
-                    }
-                    ContentSourceRowKind.GITHUB_STARS_EMPTY -> {
-                        openGitHubAdd = true
-                        destination = ContentSourceDestination.GITHUB_FAVORITES
-                    }
+            onOpen = { row ->
+                if (row.opensExternalDetail()) {
+                    SourceTarget.External(row.externalSourceId)
+                } else if (row.remoteSourceId != null) {
+                    SourceTarget.News(row.remoteSourceId)
+                } else {
+                    SourceTarget.XSource(row.externalSourceId)
                 }
             },
-            canOpenXSettings = onOpenXFavoritesRss != null,
-            onOpenHotNews = { destination = ContentSourceDestination.HOT_NEWS },
-            onOpenFavoritesManager = {
-                openGitHubAdd = false
-                destination = ContentSourceDestination.GITHUB_FAVORITES
-            },
+            openTarget = openTarget,
+            linkCandidates = viewModel::linkCandidates,
+            onLink = viewModel::link,
+            linkSideCounts = viewModel::linkSideCounts,
+            onSetActiveSide = viewModel::setActiveSide,
+            onUnlink = viewModel::unlink,
+            onOpenHotNews = onOpenHotNews ?: {},
+            onOpenArticleAiTasks = onOpenArticleAiTasks,
         )
 
         ContentSourceDestination.ADD_SOURCE -> AddContentSourceScreen(
             onBack = returnToList,
-            onAddNewsRss = {
-                openRemoteAdd = true
-                destination = ContentSourceDestination.REMOTE_RSS
-            },
-            onAddXFavoritesRss = onOpenXFavoritesRss?.let { openX -> { openX(null) } },
-            onConnectGitHub = {
-                openGitHubAdd = true
-                destination = ContentSourceDestination.GITHUB_FAVORITES
-            },
+            onXApi = { returnToList(); openTarget(SourceTarget.External(null, "x")) },
+            onXRss = { returnToList(); openTarget(SourceTarget.XSource(null)) },
+            onGitHubApi = { returnToList(); openTarget(SourceTarget.External(null, "github")) },
+            onGitHubRss = { returnToList(); openTarget(SourceTarget.External(null, "github-rss")) },
+            onNewsRss = { returnToList(); openTarget(SourceTarget.News(null, "rss")) },
+            onNewsApi = { returnToList(); openTarget(SourceTarget.News(null, "api")) },
         )
-
-        ContentSourceDestination.REMOTE_RSS -> RemoteNewsSettingsScreen(
-            onBack = returnToList,
-            onOpenArticleAiTasks = onOpenArticleAiTasks,
-            initialOpenAdd = openRemoteAdd,
-        )
-
-        ContentSourceDestination.GITHUB_FAVORITES -> ExternalFavoritesSettingsScreen(
-            onBack = returnToList,
-            initialOpenGitHub = openGitHubAdd,
-            onOpenXFavoritesRss = onOpenXFavoritesRss,
-            xRssSwitchedNotice = xRssSwitchedNotice,
-            onConsumeXRssSwitchedNotice = onConsumeXRssSwitchedNotice,
-        )
-
-        ContentSourceDestination.HOT_NEWS -> HotNewsSettingsScreen(onBack = returnToList)
     }
 }
 
@@ -190,29 +162,34 @@ private fun ContentSourcesListPage(
     onBack: () -> Unit,
     onConsumeNotice: () -> Unit,
     onAddSource: () -> Unit,
-    onRowClick: (ContentSourceRowUi) -> Unit,
-    canOpenXSettings: Boolean = true,
+    onOpen: (LogicalContentSource) -> SourceTarget,
+    openTarget: (SourceTarget) -> Unit,
+    linkCandidates: (LogicalContentSource) -> List<LinkCandidateUi>,
+    onLink: (LinkCandidateUi, ContentSourceLinkSide) -> Unit,
+    linkSideCounts: (LinkCandidateUi) -> Pair<Long, Long>,
+    onSetActiveSide: (LogicalContentSource, ContentSourceLinkSide) -> Unit,
+    onUnlink: (LogicalContentSource) -> Unit,
     onOpenHotNews: () -> Unit,
-    onOpenFavoritesManager: () -> Unit,
+    onOpenArticleAiTasks: (() -> Unit)?,
 ) {
+    val i18n: I18nService = koinInject()
     val snackbarHost = remember { SnackbarHostState() }
-    LaunchedEffect(state.snackbarMessage) {
-        val message = state.snackbarMessage ?: return@LaunchedEffect
+    var linkingRow by remember { mutableStateOf<LogicalContentSource?>(null) }
+    var pendingLink by remember { mutableStateOf<Pair<LogicalContentSource, LinkCandidateUi>?>(null) }
+    var unlinkRow by remember { mutableStateOf<LogicalContentSource?>(null) }
+
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        val message = notice.arg?.let { i18n.t(notice.key, it) } ?: i18n.t(notice.key)
         snackbarHost.showSnackbar(message)
         onConsumeNotice()
     }
 
     SettingsScaffold(
-        title = "内容来源",
+        title = i18n.t("content_sources.title"),
         onBack = onBack,
         snackbarHost = { SnackbarHost(snackbarHost) },
-        pageActions = listOf(
-            PageAction(
-                label = "新增来源",
-                icon = Icons.Default.Add,
-                onClick = onAddSource,
-            ),
-        ),
+        pageActions = listOf(PageAction(label = i18n.t("content_sources.add"), icon = Icons.Default.Add, onClick = onAddSource)),
     ) { modifier ->
         Column(
             modifier = modifier
@@ -223,146 +200,199 @@ private fun ContentSourcesListPage(
                 .performanceContent(),
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
-            ContentSourceGroupSection(
+            ContentSourceGroup(
                 icon = Icons.Outlined.RssFeed,
-                title = "RSS 订阅",
-                rows = state.rssRows,
-                canOpenXSettings = canOpenXSettings,
-                onRowClick = onRowClick,
+                title = i18n.t("content_sources.group_accounts"),
+                rows = state.sources.filter { it.externalSourceId != null || it.kind != ContentSourceKind.NEWS_FEED },
+                onOpen = { openTarget(onOpen(it)) },
+                linkCandidates = linkCandidates,
+                canLink = { state.canLinkAccountRow },
+                onStartLink = { linkingRow = it },
+                onSetActiveSide = onSetActiveSide,
+                onStartUnlink = { unlinkRow = it },
             )
 
-            ContentSourceGroupSection(
-                icon = Icons.Outlined.Link,
-                title = "账号直连",
-                rows = state.directRows,
-                canOpenXSettings = canOpenXSettings,
-                onRowClick = onRowClick,
+            ContentSourceGroup(
+                icon = Icons.Outlined.RssFeed,
+                title = i18n.t("content_sources.group_news"),
+                rows = state.sources.filter { it.externalSourceId == null && it.kind == ContentSourceKind.NEWS_FEED },
+                onOpen = { openTarget(onOpen(it)) },
+                linkCandidates = linkCandidates,
+                canLink = { state.canLinkNewsRow },
+                onStartLink = { linkingRow = it },
+                onSetActiveSide = onSetActiveSide,
+                onStartUnlink = { unlinkRow = it },
             )
 
             ContentSourceManageSection(
                 hotNewsEnabledCount = state.hotNewsEnabledCount,
                 hotNewsTotalCount = state.hotNewsTotalCount,
-                hasExternalFavorites = state.hasExternalFavorites,
                 onOpenHotNews = onOpenHotNews,
-                onOpenFavoritesManager = onOpenFavoritesManager,
+                onOpenArticleAiTasks = onOpenArticleAiTasks,
             )
 
             Spacer(Modifier.height(Spacing.s))
         }
     }
-}
 
-@Composable
-fun AddContentSourceScreen(
-    onBack: () -> Unit,
-    onAddNewsRss: () -> Unit,
-    onAddXFavoritesRss: (() -> Unit)?,
-    onConnectGitHub: () -> Unit,
-) {
-    SettingsScaffold(
-        title = "新增来源",
-        onBack = onBack,
-    ) { modifier ->
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.m, vertical = Spacing.m)
-                .performanceContent(),
-            verticalArrangement = Arrangement.spacedBy(Spacing.l),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                Row(
-                    modifier = Modifier.padding(horizontal = Spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.RssFeed,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(IconSize.xs),
-                    )
-                    Text(
-                        text = "RSS 订阅",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+    linkingRow?.let { row ->
+        LinkSourceDialog(
+            row = row,
+            candidates = linkCandidates(row),
+            onDismiss = { linkingRow = null },
+            onPick = { candidate -> pendingLink = row to candidate },
+        )
+    }
+    pendingLink?.let { (row, candidate) ->
+        val (remoteCount, externalCount) = linkSideCounts(candidate)
+        val defaultRemote = remoteCount > 0 && remoteCount >= externalCount
+        LinkSideDialog(
+            row = row,
+            candidate = candidate,
+            remoteCount = remoteCount,
+            externalCount = externalCount,
+            defaultRemote = defaultRemote,
+            onDismiss = { pendingLink = null },
+            onPick = { side ->
+                pendingLink = null
+                linkingRow = null
+                onLink(candidate, side)
+            },
+        )
+    }
+    unlinkRow?.let { row ->
+        AlertDialog(
+            onDismissRequest = { unlinkRow = null },
+            shape = RoundedCornerShape(Radius.xl),
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            title = { Text(i18n.t("content_sources.unlink_title"), style = MaterialTheme.typography.titleMedium) },
+            text = { Text(i18n.t("content_sources.unlink_body")) },
+            confirmButton = {
+                TextButton(onClick = { unlinkRow = null; onUnlink(row) }) {
+                    Text(i18n.t("content_sources.unlink_confirm"), color = MaterialTheme.colorScheme.error)
                 }
-                SettingsCard {
-                    SettingsActionRow(
-                        title = "新闻 RSS",
-                        description = "媒体、博客或自定义 RSS / Atom 订阅",
-                        onClick = onAddNewsRss,
-                        showDivider = onAddXFavoritesRss != null,
-                    )
-                    if (onAddXFavoritesRss != null) {
-                        SettingsActionRow(
-                            title = "X 收藏 RSS",
-                            description = "私有 RSS 订阅 X 收藏 · 仅当前窗口",
-                            onClick = onAddXFavoritesRss,
-                            showDivider = false,
-                        )
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                Row(
-                    modifier = Modifier.padding(horizontal = Spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Link,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(IconSize.xs),
-                    )
-                    Text(
-                        text = "账号直连",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                SettingsCard {
-                    SettingsActionRow(
-                        title = "GitHub Stars",
-                        description = "使用 GitHub API 账号直连同步 Star 列表",
-                        onClick = onConnectGitHub,
-                        showDivider = false,
-                    )
-                }
-            }
-        }
+            },
+            dismissButton = { TextButton(onClick = { unlinkRow = null }) { Text(i18n.t("content_sources.cancel")) } },
+        )
     }
 }
 
 @Composable
-private fun ContentSourceGroupSection(
+private fun LinkSourceDialog(
+    row: LogicalContentSource,
+    candidates: List<LinkCandidateUi>,
+    onDismiss: () -> Unit,
+    onPick: (LinkCandidateUi) -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(Radius.xl),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(i18n.t("content_sources.link_title"), style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                Text(
+                    if (row.externalSourceId != null) {
+                        i18n.t("content_sources.link_body_account", row.title)
+                    } else {
+                        i18n.t("content_sources.link_body_news", row.title)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (candidates.isEmpty()) {
+                    Text(i18n.t("content_sources.link_empty"), style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    candidates.take(8).forEach { candidate ->
+                        SettingsActionRow(
+                            title = candidate.label,
+                            description = candidate.detail,
+                            onClick = { onPick(candidate) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/**
+ * Second step of linking: both persisted sides with their real item counts, and the user picks the
+ * one that keeps pulling. The other side is only paused from pulling.
+ */
+@Composable
+private fun LinkSideDialog(
+    row: LogicalContentSource,
+    candidate: LinkCandidateUi,
+    remoteCount: Long,
+    externalCount: Long,
+    defaultRemote: Boolean,
+    onDismiss: () -> Unit,
+    onPick: (ContentSourceLinkSide) -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(Radius.xl),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(i18n.t("content_sources.link_side_title"), style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                Text(
+                    i18n.t("content_sources.link_side_body"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingsActionRow(
+                    title = i18n.t("content_sources.link_by_account"),
+                    description = (row.title.ifBlank { "收藏账号" }) + " · " + externalCount + " 条",
+                    onClick = { onPick(ContentSourceLinkSide.EXTERNAL) },
+                    trailing = if (!defaultRemote) {
+                        { Text(i18n.t("content_sources.recommended"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
+                    } else null,
+                )
+                SettingsActionRow(
+                    title = i18n.t("content_sources.link_by_news"),
+                    description = candidate.label + " · " + remoteCount + " 条",
+                    onClick = { onPick(ContentSourceLinkSide.REMOTE) },
+                    showDivider = false,
+                    trailing = if (defaultRemote) {
+                        { Text(i18n.t("content_sources.recommended"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
+                    } else null,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(i18n.t("content_sources.cancel")) } },
+    )
+}
+
+@Composable
+private fun ContentSourceGroup(
     icon: ImageVector,
     title: String,
-    rows: List<ContentSourceRowUi>,
-    canOpenXSettings: Boolean,
-    onRowClick: (ContentSourceRowUi) -> Unit,
+    rows: List<LogicalContentSource>,
+    onOpen: (LogicalContentSource) -> Unit,
+    linkCandidates: (LogicalContentSource) -> List<LinkCandidateUi>,
+    canLink: () -> Boolean,
+    onStartLink: (LogicalContentSource) -> Unit,
+    onSetActiveSide: (LogicalContentSource, ContentSourceLinkSide) -> Unit,
+    onStartUnlink: (LogicalContentSource) -> Unit,
 ) {
+    if (rows.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
         Row(
             modifier = Modifier.padding(horizontal = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(IconSize.xs),
-            )
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(IconSize.xs))
             Text(
-                text = title,
+                title,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -370,11 +400,14 @@ private fun ContentSourceGroupSection(
         }
         SettingsCard {
             rows.forEachIndexed { index, row ->
-                ContentSourceCompactRow(
+                ContentSourceRow(
                     row = row,
-                    enabled = row.kind != ContentSourceRowKind.X_FAVORITES || canOpenXSettings,
                     showDivider = index < rows.lastIndex,
-                    onClick = { onRowClick(row) },
+                    onOpen = { onOpen(row) },
+                    canLink = canLink(),
+                    onStartLink = { onStartLink(row) },
+                    onSetActiveSide = { side -> onSetActiveSide(row, side) },
+                    onStartUnlink = { onStartUnlink(row) },
                 )
             }
         }
@@ -382,31 +415,30 @@ private fun ContentSourceGroupSection(
 }
 
 @Composable
-private fun ContentSourceCompactRow(
-    row: ContentSourceRowUi,
-    enabled: Boolean = true,
+private fun ContentSourceRow(
+    row: LogicalContentSource,
     showDivider: Boolean,
-    onClick: () -> Unit,
+    onOpen: () -> Unit,
+    canLink: Boolean,
+    onStartLink: () -> Unit,
+    onSetActiveSide: (ContentSourceLinkSide) -> Unit,
+    onStartUnlink: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        color = MaterialTheme.colorScheme.surface,
-    ) {
+    val i18n: I18nService = koinInject()
+    var menuExpanded by remember { mutableStateOf(false) }
+    val linked = row.linkId != null
+    Surface(onClick = onOpen, color = MaterialTheme.colorScheme.surface) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = Height.listItem + Spacing.s)
-                    .padding(horizontal = Spacing.m, vertical = Spacing.s),
+                    .padding(start = Spacing.m, top = Spacing.s, bottom = Spacing.s, end = Spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.s + Spacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
             ) {
-                ContentSourceRowBadge(kind = row.kind)
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
-                ) {
+                ContentSourceBadge(row.kind)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
                     Text(
                         text = row.title,
                         style = MaterialTheme.typography.titleSmall,
@@ -416,43 +448,74 @@ private fun ContentSourceCompactRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = row.subtitle,
+                        text = buildString {
+                            if (row.accountLabel.isNotBlank()) append(row.accountLabel).append(" · ")
+                            append(
+                                if (linked) i18n.t("content_sources.current_prefix", row.activeTransportLabel())
+                                else row.protocolLabel(),
+                            )
+                            if (row.itemCount > 0) append(" · ").append(i18n.t("content_sources.count", row.itemCount))
+                            row.otherSideItemCount?.takeIf { it > 0 }?.let {
+                                append(" · ").append(i18n.t("content_sources.other_side_count", it))
+                            }
+                            if (linked) append(" · ").append(i18n.t("content_sources.linked_suffix"))
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
-                ) {
-                    Text(
-                        text = row.statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (row.needsAttention) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (row.needsAttention) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = if (row.needsAttention) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(IconSize.s),
-                    )
+                Text(
+                    text = row.statusArg?.let { i18n.t(row.statusKey, it) } ?: i18n.t(row.statusKey),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (row.needsAttention) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (row.needsAttention) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text(i18n.t("content_sources.menu_open")) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                            onClick = { menuExpanded = false; onOpen() },
+                        )
+                        if (!linked && canLink) {
+                            DropdownMenuItem(
+                                text = { Text(i18n.t("content_sources.menu_link")) },
+                                leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
+                                onClick = { menuExpanded = false; onStartLink() },
+                            )
+                        }
+                        if (linked) {
+                            DropdownMenuItem(
+                                text = { Text(i18n.t("content_sources.menu_switch")) },
+                                leadingIcon = { Icon(Icons.Outlined.Hub, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSetActiveSide(
+                                        if (row.linkActiveSide == ContentSourceLinkSide.REMOTE.value) {
+                                            ContentSourceLinkSide.EXTERNAL
+                                        } else {
+                                            ContentSourceLinkSide.REMOTE
+                                        },
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(i18n.t("content_sources.menu_unlink"), color = MaterialTheme.colorScheme.error) },
+                                onClick = { menuExpanded = false; onStartUnlink() },
+                            )
+                        }
+                    }
                 }
             }
             if (showDivider) {
                 HorizontalDivider(
-                    modifier = Modifier.padding(start = Spacing.m + IconSize.xl + Spacing.s + Spacing.xs, end = Spacing.m),
+                    modifier = Modifier.padding(start = Spacing.m + IconSize.xl + Spacing.s, end = Spacing.m),
                     thickness = BorderWidth.xs,
                     color = MaterialTheme.colorScheme.outline,
                 )
@@ -462,32 +525,26 @@ private fun ContentSourceCompactRow(
 }
 
 @Composable
-private fun ContentSourceRowBadge(kind: ContentSourceRowKind) {
-    val isX = kind == ContentSourceRowKind.X_FAVORITES
+private fun ContentSourceBadge(kind: ContentSourceKind) {
     Surface(
         modifier = Modifier.size(IconSize.xl),
         shape = RoundedCornerShape(Radius.s),
-        color = if (isX) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer,
-        border = if (isX) BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outlineVariant) else null,
+        color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Box(contentAlignment = Alignment.Center) {
             when (kind) {
-                ContentSourceRowKind.X_FAVORITES -> XBrandMark(
+                ContentSourceKind.X_FAVORITES, ContentSourceKind.X_TIMELINE -> XBrandMark(
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(IconSize.s),
                 )
-                ContentSourceRowKind.REMOTE_RSS,
-                ContentSourceRowKind.REMOTE_RSS_EMPTY,
-                -> Icon(
-                    imageVector = Icons.Outlined.RssFeed,
+                ContentSourceKind.GITHUB_STARS -> Icon(
+                    Icons.Default.Code,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(IconSize.s),
                 )
-                ContentSourceRowKind.GITHUB_STARS,
-                ContentSourceRowKind.GITHUB_STARS_EMPTY,
-                -> Icon(
-                    imageVector = Icons.Default.Code,
+                ContentSourceKind.NEWS_FEED -> Icon(
+                    Icons.Outlined.RssFeed,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(IconSize.s),
@@ -498,27 +555,106 @@ private fun ContentSourceRowBadge(kind: ContentSourceRowKind) {
 }
 
 @Composable
+private fun AddContentSourceScreen(
+    onBack: () -> Unit,
+    onXApi: () -> Unit,
+    onXRss: () -> Unit,
+    onGitHubApi: () -> Unit,
+    onGitHubRss: () -> Unit,
+    onNewsRss: () -> Unit,
+    onNewsApi: () -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    SettingsScaffold(title = i18n.t("content_sources.add"), onBack = onBack) { modifier ->
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.m, vertical = Spacing.m)
+                .performanceContent(),
+            verticalArrangement = Arrangement.spacedBy(Spacing.l),
+        ) {
+            AddSourceSection(title = i18n.t("content_sources.add_x")) {
+                SettingsActionRow(
+                    title = i18n.t("content_sources.mode_x_api"),
+                    description = i18n.t("content_sources.mode_x_api_detail"),
+                    onClick = onXApi,
+                )
+                SettingsActionRow(
+                    title = i18n.t("content_sources.mode_rss"),
+                    description = i18n.t("content_sources.mode_rss_detail"),
+                    onClick = onXRss,
+                    showDivider = false,
+                )
+            }
+            AddSourceSection(title = i18n.t("content_sources.add_github")) {
+                SettingsActionRow(
+                    title = i18n.t("content_sources.mode_gh_api"),
+                    description = i18n.t("content_sources.mode_gh_api_detail"),
+                    onClick = onGitHubApi,
+                )
+                SettingsActionRow(
+                    title = i18n.t("content_sources.mode_rss"),
+                    description = i18n.t("content_sources.mode_gh_rss_detail"),
+                    onClick = onGitHubRss,
+                    showDivider = false,
+                )
+            }
+            AddSourceSection(title = i18n.t("content_sources.add_news")) {
+                SettingsActionRow(
+                    title = i18n.t("content_sources.mode_rss"),
+                    description = i18n.t("content_sources.mode_news_rss_detail"),
+                    onClick = onNewsRss,
+                )
+                SettingsActionRow(
+                    title = i18n.t("content_sources.mode_news_api"),
+                    description = i18n.t("content_sources.mode_news_api_detail"),
+                    onClick = onNewsApi,
+                    showDivider = false,
+                )
+            }
+            Text(
+                i18n.t("content_sources.add_hint"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.xs),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddSourceSection(title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Spacing.xs),
+        )
+        SettingsCard { content() }
+    }
+}
+
+@Composable
 private fun ContentSourceManageSection(
     hotNewsEnabledCount: Int,
     hotNewsTotalCount: Int,
-    hasExternalFavorites: Boolean,
     onOpenHotNews: () -> Unit,
-    onOpenFavoritesManager: () -> Unit,
+    onOpenArticleAiTasks: (() -> Unit)?,
 ) {
+    val i18n: I18nService = koinInject()
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
         Row(
             modifier = Modifier.padding(horizontal = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Hub,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(IconSize.xs),
-            )
+            Icon(Icons.Outlined.Hub, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(IconSize.xs))
             Text(
-                text = "来源管理",
+                i18n.t("content_sources.manage"),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -526,16 +662,16 @@ private fun ContentSourceManageSection(
         }
         SettingsCard {
             SettingsActionRow(
-                title = "平台 RSS",
-                description = "已启用 $hotNewsEnabledCount/$hotNewsTotalCount",
+                title = i18n.t("content_sources.hot_news"),
+                description = i18n.t("content_sources.enabled_count", hotNewsEnabledCount, hotNewsTotalCount),
                 onClick = onOpenHotNews,
-                showDivider = hasExternalFavorites,
+                showDivider = onOpenArticleAiTasks != null,
             )
-            if (hasExternalFavorites) {
+            if (onOpenArticleAiTasks != null) {
                 SettingsActionRow(
-                    title = "收藏同步状态与管理",
-                    description = "查看同步进度、手动同步、启停或删除已连接收藏",
-                    onClick = onOpenFavoritesManager,
+                    title = i18n.t("content_sources.all_articles"),
+                    description = i18n.t("content_sources.all_articles_detail"),
+                    onClick = onOpenArticleAiTasks,
                     showDivider = false,
                 )
             }

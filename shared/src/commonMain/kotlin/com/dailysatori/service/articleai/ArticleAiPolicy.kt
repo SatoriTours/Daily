@@ -51,11 +51,13 @@ private val noise = Regex(
 private val errorPage = Regex(
     """(?im)^\s*(?:[#>*]+\s*)?(?:access denied|403 forbidden|404 not found|page not found|just a moment\.{0,3}|verify (?:that )?you are human|please verify you are human|enable javascript and cookies to continue|☁?\s*cloudflare|访问被拒绝|网页无法访问)\s*[.!！。]?\s*$""",
 )
-private val han = Regex("[\\p{IsHan}]")
-private val kana = Regex("[\\p{IsHiragana}\\p{IsKatakana}]")
+// Runs instead of single characters: one match per contiguous run keeps the Matcher count of a long
+// body proportional to its runs, not to its characters (the settings history scan ran out of memory).
+private val han = Regex("[\\p{IsHan}]+")
+private val kana = Regex("[\\p{IsHiragana}\\p{IsKatakana}]+")
 private val japaneseHanEvidence = Regex("運転|列車運休|(?:東京|新宿|渋谷|京都|大阪|博多)駅|駅(?:前|構内|弁|周辺)|[働込峠]方")
 private val ambiguousHanEvidence = Regex("[駅働込沢辻峠畑咲]|国際|情報|発表")
-private val hangul = Regex("[\\p{IsHangul}]")
+private val hangul = Regex("[\\p{IsHangul}]+")
 private val words = Regex("[\\p{L}\\p{M}]+(?:['’-][\\p{L}\\p{M}]+)*")
 private val whitespace = Regex("\\s+")
 
@@ -75,29 +77,81 @@ fun analyzeArticleBody(
         Regex("(?i)^<(?:!doctype|html)\\b").containsMatchIn(body)) return ArticleBody(ArticleBodyKind.ERROR_PAGE)
     val prose = body.replace(code, " ").replace(links) { if (it.value.startsWith("!")) " " else it.groupValues[1] }
         .replace(Regex("""(?i)https?://\S+|<[^>\n]+>|&[a-zA-Z]+;"""), " ")
-    val chinese = han.findAll(prose).count()
-    val japanese = kana.findAll(prose).count()
-    val korean = hangul.findAll(prose).count()
-    val other = words.findAll(prose.replace(han, " ").replace(kana, " ").replace(hangul, " "))
-        .map { it.value }.toList()
-    val otherLetters = other.sumOf { it.length }
+    val chinese = countCharacters(han, prose)
+    val japanese = countCharacters(kana, prose)
+    val korean = countCharacters(hangul, prose)
+    val other = wordStats(prose.replace(han, " ").replace(kana, " ").replace(hangul, " "))
+    val otherLetters = other.letters
     val language = when {
         japanese > 0 && (japanese >= 2 || japanese * 8 >= chinese) && japanese * 7 >= chinese -> ArticleLanguage.FOREIGN
         korean > 0 && korean * 2 >= chinese -> ArticleLanguage.FOREIGN
         chinese > 0 && japaneseHanEvidence.containsMatchIn(prose) &&
-            (chinese <= 20 || japaneseHanEvidence.findAll(prose).count() >= 2) &&
+            (chinese <= 20 || japaneseHanEvidence.matchesAtLeast(prose, 2)) &&
             otherLetters <= chinese * 3 -> ArticleLanguage.FOREIGN
-        other.isEmpty() && (japanese > 0 || korean > 0 ||
+        other.count == 0 && (japanese > 0 || korean > 0 ||
             chinese <= 20 && ambiguousHanEvidence.containsMatchIn(prose)) -> ArticleLanguage.UNCERTAIN
         chinese > 0 && articleNeedsTranslation(body) -> ArticleLanguage.FOREIGN
-        chinese > 0 && (other.isEmpty() || chinese * 3 >= otherLetters && chinese >= other.size * 2) -> ArticleLanguage.CHINESE
-        other.isNotEmpty() && (chinese == 0 || otherLetters >= chinese * 5) -> ArticleLanguage.FOREIGN
+        chinese > 0 && (other.count == 0 || chinese * 3 >= otherLetters && chinese >= other.count * 2) ->
+            ArticleLanguage.CHINESE
+        other.count > 0 && (chinese == 0 || otherLetters >= chinese * 5) -> ArticleLanguage.FOREIGN
         else -> ArticleLanguage.UNCERTAIN
     }
     val kind = if (origin == ArticleBodyKind.BODY) ArticleBodyKind.BODY else origin
     return ArticleBody(kind, body, sha256Hex(fingerprintText(body)), language,
-        chinese + other.size + words.findAll(prose.replace(han, " ").replace(Regex("[^ぁ-ヿ가-힣]+"), " ")).count())
+        chinese + other.count + countWords(prose.replace(han, " ").replace(Regex("[^ぁ-ヿ가-힣]+"), " ")))
 }
+
+/** Characters of every run, counted by code point so a supplementary-plane character stays one unit. */
+private fun countCharacters(runs: Regex, value: String): Int {
+    var total = 0
+    for (run in runs.findAll(value)) total += run.value.codePointLength()
+    return total
+}
+
+private fun countWords(value: String): Int {
+    var total = 0
+    for (word in words.findAll(value)) total++
+    return total
+}
+
+private data class WordStats(val count: Int, val letters: Int)
+
+/** Word count and letter count in one pass; the word list itself is never materialised. */
+private fun wordStats(value: String): WordStats {
+    var count = 0
+    var letters = 0
+    for (word in words.findAll(value)) {
+        count++
+        letters += word.value.length
+    }
+    return WordStats(count, letters)
+}
+
+/** Stops at [minimum] matches instead of counting every match in a long body. */
+private fun Regex.matchesAtLeast(value: String, minimum: Int): Boolean {
+    var found = 0
+    var index = 0
+    while (found < minimum) {
+        val match = find(value, index) ?: return false
+        found++
+        index = match.range.last + 1
+    }
+    return true
+}
+
+private fun String.codePointLength(): Int {
+    var length = 0
+    var index = 0
+    while (index < this.length) {
+        index += if (this[index].code in HIGH_SURROGATE && index + 1 < this.length &&
+            this[index + 1].code in LOW_SURROGATE) 2 else 1
+        length++
+    }
+    return length
+}
+
+private val HIGH_SURROGATE = 0xD800..0xDBFF
+private val LOW_SURROGATE = 0xDC00..0xDFFF
 
 /**
  * Only a title with actual foreign prose needs a translated line. A short product or brand name reads

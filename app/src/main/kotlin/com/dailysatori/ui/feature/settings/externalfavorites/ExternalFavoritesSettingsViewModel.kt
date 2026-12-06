@@ -17,6 +17,7 @@ import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.ExternalSourceStatus
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
 import com.dailysatori.service.externalfavorites.GitHubStarsConnector
+import com.dailysatori.service.externalfavorites.GitHubStarsRssSwitchService
 import com.dailysatori.service.externalfavorites.githubAuthJson
 import com.dailysatori.service.externalfavorites.XOAuthCoordinator
 import com.dailysatori.service.externalfavorites.sourceHealth
@@ -46,6 +47,24 @@ data class ExternalFavoritesSettingsState(
     val gitHubToken: String = "",
     val connectingGitHub: Boolean = false,
     val editingSourceId: Long? = null,
+    /** "x", "github" or "github-rss": which transport the add form starts in. */
+    val addPlatform: String? = null,
+    val gitHubRssUrl: String = "",
+    val gitHubRssToken: String = "",
+    val gitHubRssPreview: GitHubRssPreviewUi? = null,
+    val switchingTransport: Boolean = false,
+    /** Request id of an X authorization started here; only its own callback may close the form. */
+    val pendingXRequestId: String? = null,
+    /** Set only when the user explicitly confirms a local RSS row is the same GitHub account. */
+    val claimLocalAccount: Boolean = false,
+)
+
+/** A validated, still-unconfirmed GitHub stars subscription preview. */
+data class GitHubRssPreviewUi(
+    val token: String,
+    val newItems: Int,
+    val existingItems: Int,
+    val message: String,
 )
 
 data class ExternalFavoriteSourceUi(
@@ -98,6 +117,9 @@ class ExternalFavoritesSettingsViewModel(
     private val xOAuthCoordinator: XOAuthCoordinator,
     private val settingRepo: SettingRepository,
     private val gitHubConnector: GitHubStarsConnector,
+    private val gitHubRssSwitchService: GitHubStarsRssSwitchService? = null,
+    private val gitHubAuthService: com.dailysatori.service.externalfavorites.ExternalAccountAuthService =
+        com.dailysatori.service.externalfavorites.ExternalAccountAuthService(sourceRepo),
 ) : ViewModel() {
     private val _state = MutableStateFlow(ExternalFavoritesSettingsState())
     val state: StateFlow<ExternalFavoritesSettingsState> = _state.asStateFlow()
@@ -148,14 +170,216 @@ class ExternalFavoritesSettingsViewModel(
     fun updateGitHubToken(value: String) =
         _state.update { it.copy(gitHubToken = value, message = null) }
 
-    fun beginEdit(sourceId: Long) {
-        val source = sourceRepo.getById(sourceId) ?: return
-        _state.update { it.copy(editingSourceId = source.id, gitHubToken = "", message = null) }
+    fun updateClaimLocalAccount(value: Boolean) =
+        _state.update { it.copy(claimLocalAccount = value, message = null) }
+
+    /** Starts the X authorization for this entry; returns the URL and request id it must be matched by. */
+    fun startXAuthorization(
+        intent: com.dailysatori.service.externalfavorites.ExternalAuthIntent =
+            com.dailysatori.service.externalfavorites.ExternalAuthIntent.create,
+        claimLocalAccount: Boolean = false,
+    ): com.dailysatori.service.externalfavorites.XOAuthStart? = runCatching {
+        xOAuthCoordinator.startAuthorization(
+            sourceId = _state.value.editingSourceId,
+            intent = intent,
+            transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
+            claimLocalAccount = claimLocalAccount,
+        )
+    }.onSuccess { start ->
+        _state.update { it.copy(pendingXRequestId = start.requestId, message = null) }
+    }.onFailure {
+        _state.update { state -> state.copy(message = "请先配置 X OAuth Client ID") }
+    }.getOrNull()
+
+    /** True only for the authorization this form started; the screen then closes on its own event. */
+    fun onXAuthCompleted(requestId: String, message: String): Boolean {
+        if (_state.value.pendingXRequestId != requestId) return false
+        _state.update {
+            it.copy(
+                pendingXRequestId = null,
+                gitHubToken = "",
+                gitHubRssUrl = "",
+                gitHubRssToken = "",
+                gitHubRssPreview = null,
+                claimLocalAccount = false,
+                editingSourceId = null,
+                addPlatform = null,
+                sources = loadUiSources(),
+                message = message,
+            )
+        }
+        return true
     }
 
-    fun finishEditing() = _state.update { it.copy(editingSourceId = null, gitHubToken = "", message = null) }
+    fun updateGitHubRssUrl(value: String) =
+        _state.update { it.copy(gitHubRssUrl = value, gitHubRssPreview = null, message = null) }
 
-    fun connectGitHub(onConnected: () -> Unit) {
+    fun updateGitHubRssToken(value: String) =
+        _state.update { it.copy(gitHubRssToken = value, gitHubRssPreview = null, message = null) }
+
+    /** Opens the add form in one transport; "github-rss" preselects the RSS subscription fields. */
+    fun beginAdd(platform: String?) = _state.update {
+        it.copy(
+            editingSourceId = null,
+            addPlatform = platform,
+            gitHubToken = "",
+            gitHubRssUrl = "",
+            gitHubRssToken = "",
+            gitHubRssPreview = null,
+            message = null,
+        )
+    }
+
+    fun previewGitHubRss() {
+        val service = gitHubRssSwitchService ?: return
+        val snapshot = _state.value
+        val url = snapshot.gitHubRssUrl.trim()
+        val token = snapshot.gitHubRssToken.trim()
+        if (url.isBlank()) {
+            _state.update { it.copy(message = "请先填写 GitHub Stars 订阅地址") }
+            return
+        }
+        _state.update { it.copy(switchingTransport = true, message = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val sourceId = snapshot.editingSourceId
+                if (sourceId == null) service.previewNew(url, token) else service.preview(sourceId, url, token)
+            }
+            when (result) {
+                is com.dailysatori.service.externalfavorites.GitHubRssPreviewResult.Success -> _state.update {
+                    it.copy(
+                        switchingTransport = false,
+                        gitHubRssPreview = GitHubRssPreviewUi(
+                            token = result.confirmationToken,
+                            newItems = result.newItems,
+                            existingItems = result.existingItems,
+                            message = result.message,
+                        ),
+                        message = result.message,
+                    )
+                }
+                is com.dailysatori.service.externalfavorites.GitHubRssPreviewResult.Failure -> _state.update {
+                    it.copy(switchingTransport = false, gitHubRssPreview = null, message = result.message)
+                }
+            }
+        }
+    }
+
+    fun confirmGitHubRss(onSwitched: () -> Unit = {}) {
+        val service = gitHubRssSwitchService ?: return
+        val snapshot = _state.value
+        val preview = snapshot.gitHubRssPreview ?: return
+        val url = snapshot.gitHubRssUrl.trim()
+        val token = snapshot.gitHubRssToken.trim()
+        _state.update { it.copy(switchingTransport = true) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val editingId = snapshot.editingSourceId
+                if (editingId == null) {
+                    service.createFromPreview(preview.token, url, token, confirmed = true)
+                } else {
+                    service.switchToRss(editingId, url, token, confirmed = true, previewToken = preview.token)
+                }
+            }
+            val message = when (result) {
+                is com.dailysatori.service.externalfavorites.GitHubRssCreateResult.Created -> {
+                    (sourceRepo.getById(result.sourceId))?.let { source ->
+                        if (source.enabled == 1L) {
+                            scheduler.enqueue(source.id, FavoriteSyncMode.sync.name)
+                            scheduler.enqueuePeriodic(source)
+                        }
+                    }
+                    "GitHub Stars 已改用 RSS 订阅，正在同步"
+                }
+                is com.dailysatori.service.externalfavorites.GitHubRssCreateResult.Failure -> result.message
+                is com.dailysatori.service.externalfavorites.GitHubTransportSwitchResult.Success -> "已切换为 RSS 订阅，正在同步"
+                is com.dailysatori.service.externalfavorites.GitHubTransportSwitchResult.Failure -> result.message
+                else -> "切换未完成，请重试"
+            }
+            val failed = when (result) {
+                is com.dailysatori.service.externalfavorites.GitHubRssCreateResult.Failure,
+                is com.dailysatori.service.externalfavorites.GitHubTransportSwitchResult.Failure,
+                -> true
+                else -> false
+            }
+            _state.update {
+                it.copy(
+                    switchingTransport = false,
+                    gitHubRssPreview = if (failed) it.gitHubRssPreview else null,
+                    sources = loadUiSources(),
+                    message = message,
+                    editingSourceId = if (failed) it.editingSourceId else null,
+                    addPlatform = if (failed) it.addPlatform else null,
+                )
+            }
+            if (!failed) onSwitched()
+        }
+    }
+
+    /** Switches a GitHub source back to the REST API; the stored token is required and kept. */
+    fun switchGitHubToApi(sourceId: Long, claimLocalAccount: Boolean = false, onSwitched: () -> Unit = {}) {
+        val service = gitHubRssSwitchService ?: return
+        val source = sourceRepo.getById(sourceId)
+        _state.update { it.copy(switchingTransport = true) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                service.switchToApi(
+                    sourceId,
+                    confirmed = true,
+                    claimLocalAccount = claimLocalAccount,
+                    verifiedAccountName = source?.account_name?.takeIf { !it.equals("RSS", true) },
+                )
+            }
+            val message = when (result) {
+                is com.dailysatori.service.externalfavorites.GitHubTransportSwitchResult.Success -> {
+                    sourceRepo.getById(sourceId)?.let { source ->
+                        if (source.enabled == 1L) {
+                            scheduler.enqueue(source.id, FavoriteSyncMode.sync.name)
+                            scheduler.enqueuePeriodic(source)
+                        }
+                    }
+                    "已切换为 GitHub API，正在同步"
+                }
+                is com.dailysatori.service.externalfavorites.GitHubTransportSwitchResult.Failure -> result.message
+            }
+            _state.update { it.copy(switchingTransport = false, sources = loadUiSources(), message = message) }
+            if (result is com.dailysatori.service.externalfavorites.GitHubTransportSwitchResult.Success) onSwitched()
+        }
+    }
+
+    fun beginEdit(sourceId: Long) {
+        val source = sourceRepo.getById(sourceId) ?: return
+        _state.update {
+            it.copy(
+                editingSourceId = source.id,
+                addPlatform = if (source.provider == ExternalFavoriteProvider.GITHUB.id) "github" else "x",
+                gitHubToken = "",
+                gitHubRssUrl = "",
+                gitHubRssToken = "",
+                gitHubRssPreview = null,
+                message = null,
+            )
+        }
+    }
+
+    fun finishEditing() = _state.update {
+        it.copy(
+            editingSourceId = null,
+            addPlatform = null,
+            gitHubToken = "",
+            gitHubRssUrl = "",
+            gitHubRssToken = "",
+            gitHubRssPreview = null,
+            message = null,
+        )
+    }
+
+    fun connectGitHub(
+        intent: com.dailysatori.service.externalfavorites.ExternalAuthIntent =
+            com.dailysatori.service.externalfavorites.ExternalAuthIntent.create,
+        claimLocalAccount: Boolean = false,
+        onConnected: () -> Unit,
+    ) {
         val snapshot = _state.value
         val token = snapshot.gitHubToken.trim()
         if (token.isBlank()) {
@@ -167,25 +391,31 @@ class ExternalFavoritesSettingsViewModel(
             _state.update { it.copy(message = "正在编辑的 GitHub 来源不存在") }
             return
         }
+        val effectiveIntent = if (snapshot.editingSourceId == null) {
+            com.dailysatori.service.externalfavorites.ExternalAuthIntent.create
+        } else {
+            intent
+        }
         _state.update { it.copy(connectingGitHub = true, message = null) }
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val account = if (editing == null) gitHubConnector.resolveAccount(token) else null
-                    val replacement = editing?.let { gitHubConnector.validatedReplacementAuth(it, token) }
-                    val sourceId = sourceRepo.save(
-                        id = editing?.id,
+                    // The credential is verified against GitHub before anything is written.
+                    val account = gitHubConnector.resolveAccount(token)
+                    val outcome = gitHubAuthService.apply(
+                        intent = effectiveIntent,
                         provider = ExternalFavoriteProvider.GITHUB.id,
-                        displayName = editing?.display_name ?: "GitHub Stars",
-                        accountId = editing?.account_id ?: requireNotNull(account).id,
-                        accountName = replacement?.accountName ?: requireNotNull(account).login,
-                        authJson = replacement?.authJson ?: githubAuthJson(token),
-                        enabled = editing?.enabled != 0L,
-                        syncIntervalMinutes = editing?.sync_interval_minutes ?: 720,
-                        status = editing?.status?.takeIf { editing.enabled == 0L } ?: ExternalSourceStatus.idle.name,
-                        configJson = editing?.config_json.orEmpty(),
-                        capabilitiesJson = editing?.capabilities_json.orEmpty(),
+                        sourceId = editing?.id,
+                        verifiedAccountId = account.id,
+                        verifiedAccountName = account.login,
+                        authJson = githubAuthJson(token),
+                        transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
+                        claimLocalAccount = claimLocalAccount,
                     )
+                    val sourceId = when (outcome) {
+                        is com.dailysatori.service.externalfavorites.ExternalAuthOutcome.Completed -> outcome.sourceId
+                        is com.dailysatori.service.externalfavorites.ExternalAuthOutcome.Rejected -> error(outcome.message)
+                    }
                     val savedSource = requireNotNull(sourceRepo.getById(sourceId))
                     if (savedSource.enabled == 1L) {
                         scheduler.enqueue(sourceId, FavoriteSyncMode.sync.name)

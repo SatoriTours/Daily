@@ -198,6 +198,12 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onOpenXFavoritesRss = { sourceId ->
                     navController.navigate(XFavoritesRssSettingsRoute(sourceId))
                 },
+                onOpenExternalSource = { sourceId, addPlatform ->
+                    navController.navigate(ProfileExternalFavoritesRoute(sourceId, addPlatform))
+                },
+                onOpenNewsSource = { sourceId, addTransport ->
+                    navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
+                },
                 xRssSwitchedNotice = xRssSwitchedNotice,
                 onConsumeXRssSwitchedNotice = {
                     backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
@@ -226,8 +232,11 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
             val xRssSwitchedNotice by backStackEntry.savedStateHandle
                 .getStateFlow<String?>(X_RSS_SWITCHED_NOTICE_KEY, null)
                 .collectAsState()
+            val route = backStackEntry.toRoute<ProfileExternalFavoritesRoute>()
             ExternalFavoritesSettingsScreen(
                 onBack = { navController.popBackStack() },
+                focusSourceId = route.focusSourceId,
+                initialAddPlatform = route.addPlatform,
                 onOpenXFavoritesRss = { sourceId ->
                     navController.navigate(XFavoritesRssSettingsRoute(sourceId))
                 },
@@ -264,12 +273,15 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 },
             )
         }
-        measuredDestination<RemoteNewsSettingsRoute>(performance) {
+        measuredDestination<RemoteNewsSettingsRoute>(performance) { backStackEntry ->
+            val route = backStackEntry.toRoute<RemoteNewsSettingsRoute>()
             RemoteNewsSettingsScreen(
                 onBack = { navController.popBackStack() },
                 onOpenArticleAiTasks = {
                     navController.navigate(TaskCenterRoute(initialType = com.dailysatori.service.asynctask.AsyncTaskType.article_ai.name))
                 },
+                focusSourceId = route.focusSourceId,
+                initialTransport = route.addTransport,
             )
         }
         measuredDestination<SpeechSettingsRoute>(performance) { SpeechSettingsScreen(onBack = { navController.popBackStack() }) }
@@ -279,7 +291,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 recentFailures = entry.toRoute<TaskCenterRoute>().recentFailures,
                 initialType = entry.toRoute<TaskCenterRoute>().initialType,
                 onOpenArticle = { navController.navigate(ArticleDetailRoute(it)) },
-                onOpenRemoteNewsSettings = { navController.navigate(RemoteNewsSettingsRoute) },
+                onOpenRemoteNewsSettings = { navController.navigate(RemoteNewsSettingsRoute()) },
                 onOpenOpportunities = { navController.navigate(MyOpportunitiesRoute) },
             )
         }
@@ -436,6 +448,12 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 },
                 onOpenXFavoritesRss = { sourceId ->
                     navController.navigate(XFavoritesRssSettingsRoute(sourceId))
+                },
+                onOpenExternalSource = { sourceId, addPlatform ->
+                    navController.navigate(ProfileExternalFavoritesRoute(sourceId, addPlatform))
+                },
+                onOpenNewsSource = { sourceId, addTransport ->
+                    navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
                 },
                 xRssSwitchedNotice = xRssSwitchedNotice,
                 onConsumeXRssSwitchedNotice = {

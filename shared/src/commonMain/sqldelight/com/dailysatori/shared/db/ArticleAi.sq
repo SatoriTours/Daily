@@ -65,8 +65,13 @@ SELECT * FROM article_ai_source WHERE article_id = ?;
 articleAiCandidateIds:
 SELECT article_id FROM article_ai_source WHERE body_hash = ? ORDER BY article_id;
 
-articleAiHistory:
-SELECT article.* FROM article WHERE source_type = 'remote_news' ORDER BY id DESC;
+-- One bounded keyset page of the remote-news history, newest article first. The walk that plans
+-- history candidates reads bodies page by page instead of materialising every article row at once.
+articleAiHistoryPage:
+SELECT id, title, original_markdown_content FROM article
+WHERE source_type = 'remote_news' AND id < :cursor
+ORDER BY id DESC
+LIMIT :limit;
 
 articleAiResult:
 SELECT * FROM article_ai_result WHERE body_hash = ? AND kind = ? AND version = ? AND target = ?;

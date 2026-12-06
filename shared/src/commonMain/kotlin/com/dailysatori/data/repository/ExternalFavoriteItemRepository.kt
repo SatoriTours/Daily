@@ -23,6 +23,16 @@ import kotlinx.datetime.Clock
 class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
+    /**
+     * The same article can arrive with a different external id from another transport (for example a
+     * GitHub repository id from the API and its html URL from a feed). Matching the canonical URL keeps
+     * one saved item instead of creating a second copy of the same star.
+     */
+    fun findByCanonicalUrl(sourceId: Long, canonicalUrl: String?): External_favorite_item? =
+        canonicalUrl?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            q.selectExternalFavoriteItemBySourceCanonicalUrl(sourceId, it).executeAsOneOrNull()
+        }
+
     fun upsertDraft(
         sourceId: Long,
         incomingDraft: ExternalFavoriteItemDraft,

@@ -28,6 +28,8 @@ data class GitHubReplacementAuth(val authJson: String, val accountName: String)
 class GitHubStarsConnector(
     private val client: HttpClient? = null,
     private val apiBaseUrl: String = "https://api.github.com",
+    /** Set when the source is configured to pull its stars from a private RSS/Atom subscription. */
+    private val rssReader: GitHubStarsRssReader? = null,
 ) : FavoriteConnector {
     override val provider: String = ExternalFavoriteProvider.GITHUB.id
     override val capabilities = FavoriteConnectorCapabilities(
@@ -75,6 +77,7 @@ class GitHubStarsConnector(
         shouldFetchDetail: FavoriteFetchDetailPolicy,
         sinceExternalId: String?,
     ): FavoriteFetchPage {
+        if (source.usesGitHubRssTransport()) return fetchRssPage(source)
         val token = githubAccessToken(source.auth_json)
             ?: throw FavoriteAuthException(401, "GitHub Token 缺失，请重新连接")
         val page = cursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1
@@ -104,6 +107,31 @@ class GitHubStarsConnector(
             nextCursor = if (hasNext) (page + 1).toString() else null,
             rateLimitResetAt = response.headers[GITHUB_RATE_LIMIT_RESET]?.toResetMillis(),
         )
+    }
+
+    /**
+     * Reads the configured private subscription as one bounded window. The feed names starred
+     * repositories or pages, so the account identity stays on the source row and no cursor from the
+     * REST API is reused.
+     */
+    private suspend fun fetchRssPage(source: External_favorite_source): FavoriteFetchPage {
+        val subscription = gitHubStarsRssSubscription(source.auth_json)
+            ?: throw FavoriteAuthException(428, "GitHub Stars 订阅地址缺失，请重新配置 RSS")
+        val reader = rssReader
+            ?: throw FavoriteProviderException(428, "GitHub Stars 订阅读取器未配置")
+        return when (val read = reader.read(subscription, GITHUB_RSS_MAX_ENTRIES)) {
+            is GitHubStarsRssReadResult.Failure -> when (read.code) {
+                GitHubStarsRssErrorCode.auth_failed -> throw FavoriteAuthException(401, read.message)
+                GitHubStarsRssErrorCode.rate_limited -> throw FavoriteRateLimitException(429, null, read.message)
+                else -> throw FavoriteProviderException(422, read.message)
+            }
+            is GitHubStarsRssReadResult.Success -> {
+                if (read.unverifiedEntries > 0) {
+                    throw FavoriteProviderException(422, "订阅中有无法确认的条目，已停止同步")
+                }
+                FavoriteFetchPage(items = read.entries.map { it.toDraft() }, nextCursor = null)
+            }
+        }
     }
 
     private suspend fun parseStar(

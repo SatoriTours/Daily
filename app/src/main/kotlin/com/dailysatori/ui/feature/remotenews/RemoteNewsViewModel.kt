@@ -18,6 +18,7 @@ import com.dailysatori.service.remotenews.RemoteNewsConfigValues
 import com.dailysatori.service.remotenews.RemoteNewsPagination
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.service.unifiednews.dailyUnifiedNewsWindowFor
 import com.dailysatori.shared.db.Article
 import kotlinx.datetime.Clock
@@ -256,7 +257,8 @@ class RemoteNewsViewModel(
             }
         }
 
-        when (val sourceConfig = remoteNewsService.configOrFailure(source.base_url, source.api_token)) {
+        val active = source.activeNewsConfig()
+        when (val sourceConfig = remoteNewsService.configOrFailure(active.baseUrl, active.token)) {
             is RemoteNewsResult.Success -> when (val result = remoteNewsService.fetchSourceArticles(sourceConfig.value, limit = 50)) {
                 is RemoteNewsResult.Success -> {
                     remoteArticleSyncService.storePassively(

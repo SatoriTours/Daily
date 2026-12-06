@@ -99,7 +99,8 @@ article_ai_source:article_id,body_hash,body_kind,upstream_summary,cache_hits
 article_ai_result:body_hash,kind,version,target,markdown,partial
 article_ai_job:id,article_id,body_hash,title_key,mode,version,target,priority,state,code,not_before,requests,cache_hits
 article_ai_attempt:id,job_id,started_at,outcome,input_tokens,output_tokens,cached_input_tokens
-remote_news_source:id,name,base_url,api_token,enabled,history_policy,created_at,updated_at
+remote_news_source:id,name,base_url,api_token,enabled,history_policy,transport,rss_url,rss_token,api_base_url,created_at,updated_at
+content_source_link:id,external_source_id,remote_source_id,active_side,created_at,updated_at
 session:id,session_id,is_authenticated,username,last_accessed_at,created_at,updated_at
 setting:id,key,value,created_at,updated_at
 skill_config:id,name,description,gateway_url,api_token,skill_version,enabled,builtin,provider,template_id,tool_schema_json,created_at,updated_at
@@ -130,6 +131,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
             (version>=55 || !it.startsWith("opportunity_")) &&
             (version>=51 || it!="remote_feed_history_state") &&
             (version>=53 || !it.startsWith("article_ai_")) &&
+            (version>=57 || it!="content_source_link") &&
             (version>=47 || it!="remote_feed_sync_state") &&
             (version>=46 || it!="reminder_ai_draft_legacy") &&
             (version>=45 || it!="diary_record") && (version>=41 || !it.startsWith("diary_tag_")) &&
@@ -163,7 +165,10 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                     "scan_start_fingerprint", "cursor_url", "last_page_url", "last_page_fingerprint",
                     "scan_pages", "staged_bytes", "closure_reached", "blocked", "blocked_reason", "updated_at",
                 )
-                version<51 && table=="remote_news_source" -> all-"history_policy"
+                version<51 && table=="remote_news_source" ->
+                    all - setOf("history_policy", "transport", "rss_url", "rss_token", "api_base_url")
+                version<57 && table=="remote_news_source" -> all-setOf("transport", "rss_url", "rss_token", "api_base_url")
+                version<58 && table=="remote_news_source" -> all-setOf("rss_url", "rss_token", "api_base_url")
                 version<52 && table=="remote_feed_history_state" -> all-"control_epoch"
                 version<53 && table=="remote_feed_staged_article" -> all-setOf("body_kind","summary_language")
                 version<54 && table=="remote_article_sync_item" -> all-"ai_feed_admission"
@@ -185,6 +190,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
     fun missingObjects(driver: SqlDriver, version: Long = com.dailysatori.config.DatabaseConfig.currentSchemaVersion): Map<String, String> {
         val actual = strings(driver, "SELECT type || ':' || name FROM sqlite_master").toSet()
         val missing = requiredSchemaObjects.filterTo(mutableSetOf()) { name -> name !in actual && !(
+            (version<57 && name=="table:content_source_link") ||
             (version<47 && name=="table:remote_feed_sync_state") ||
             (version<51 && name=="table:remote_feed_history_state") ||
             (version<53 && name.substringAfter(':').removePrefix("idx_").startsWith("article_ai_")) ||

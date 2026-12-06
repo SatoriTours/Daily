@@ -11,6 +11,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.Clock
 
+/** The address and credential that belong to one protocol of a news subscription. */
+data class RemoteNewsModeConfig(val address: String, val token: String)
+
+/** Stored values of remote_news_source.transport. */
+const val REMOTE_NEWS_TRANSPORT_RSS = "rss"
+const val REMOTE_NEWS_TRANSPORT_API = "api"
+
 class RemoteNewsSourceRepository(
     private val db: DailySatoriDatabase,
 ) {
@@ -44,17 +51,88 @@ class RemoteNewsSourceRepository(
         apiToken: String,
         enabled: Boolean,
         historyPolicy: String = RemoteFeedHistoryStrategy.ALL_HISTORY.dbValue,
+        /** Null keeps the stored transport of an existing source; a new source defaults to RSS. */
+        transport: String? = null,
     ) {
         val now = Clock.System.now().toEpochMilliseconds()
         val enabledValue = if (enabled) 1L else 0L
         val token = apiToken.trim()
         if (id == null) {
             q.insertRemoteNewsSourceWithHistoryPolicy(
-                name.trim(), baseUrl.trim(), token, enabledValue, historyPolicy, now, now,
+                name.trim(), baseUrl.trim(), token, enabledValue, historyPolicy,
+                transport ?: REMOTE_NEWS_TRANSPORT_RSS, now, now,
             )
             return
         }
-        q.updateRemoteNewsSource(name.trim(), baseUrl.trim(), token, enabledValue, now, id)
+        val resolved = transport ?: getById(id)?.transport ?: REMOTE_NEWS_TRANSPORT_RSS
+        q.updateRemoteNewsSource(name.trim(), baseUrl.trim(), token, enabledValue, resolved, now, id)
+    }
+
+    /**
+     * The stored address and credential of one protocol. Each protocol keeps its own slot: a token is
+     * never copied into the other mode, and the active mirror base_url only fills a slot that has no
+     * value yet.
+     */
+    fun modeConfig(id: Long, mode: com.dailysatori.service.contentsource.ContentTransportMode): RemoteNewsModeConfig {
+        val source = getById(id) ?: return RemoteNewsModeConfig("", "")
+        return when (mode) {
+            com.dailysatori.service.contentsource.ContentTransportMode.API -> RemoteNewsModeConfig(
+                address = source.api_base_url.ifBlank {
+                    if (source.transport == REMOTE_NEWS_TRANSPORT_API) source.base_url else ""
+                },
+                token = source.api_token,
+            )
+            com.dailysatori.service.contentsource.ContentTransportMode.RSS -> RemoteNewsModeConfig(
+                address = source.rss_url.ifBlank {
+                    if (source.transport != REMOTE_NEWS_TRANSPORT_API) source.base_url else ""
+                },
+                token = source.rss_token,
+            )
+        }
+    }
+
+    /**
+     * Saves one protocol's address and credential and makes it the active transport. The other slot,
+     * the imported history and the sync position are untouched; base_url mirrors the active address.
+     */
+    fun saveMode(
+        id: Long?,
+        name: String,
+        mode: com.dailysatori.service.contentsource.ContentTransportMode,
+        address: String,
+        token: String,
+        enabled: Boolean,
+        historyPolicy: String = RemoteFeedHistoryStrategy.ALL_HISTORY.dbValue,
+    ): Long {
+        val now = Clock.System.now().toEpochMilliseconds()
+        val apiMode = mode == com.dailysatori.service.contentsource.ContentTransportMode.API
+        val cleanAddress = address.trim()
+        val cleanToken = token.trim()
+        val current = id?.let(::getById)
+        val rssUrl = if (apiMode) current?.rss_url.orEmpty() else cleanAddress
+        val rssToken = if (apiMode) current?.rss_token.orEmpty() else cleanToken
+        val apiBase = if (apiMode) cleanAddress else current?.api_base_url.orEmpty()
+        // The API token column is the API slot only; an RSS save never overwrites it.
+        // api_token is the API slot only; it is never overwritten by an RSS save and never used as a mirror.
+        val apiToken = if (apiMode) cleanToken else current?.api_token.orEmpty()
+        val transport = if (apiMode) REMOTE_NEWS_TRANSPORT_API else REMOTE_NEWS_TRANSPORT_RSS
+        if (id == null) {
+            q.insertRemoteNewsSourceMode(
+                name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, historyPolicy, transport,
+                rssUrl, rssToken, apiBase, now, now,
+            )
+            return getAll().maxByOrNull { it.id }!!.id
+        }
+        q.updateRemoteNewsSourceMode(
+            name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, transport,
+            rssUrl, rssToken, apiBase, now, id,
+        )
+        return id
+    }
+
+    /** Switches only the pull protocol; the stored address, token, policy and history stay untouched. */
+    fun setTransport(id: Long, transport: String) {
+        q.updateRemoteNewsSourceTransport(transport, Clock.System.now().toEpochMilliseconds(), id)
     }
 
     /** The first-import range of an existing source; editing a source keeps its current policy. */

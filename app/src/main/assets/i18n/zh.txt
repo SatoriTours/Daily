@@ -1631,3 +1631,89 @@ remote_news_settings.empty_title	暂无远程新闻
 remote_news_settings.empty_subtitle	点击右上角新增远程新闻源
 remote_news_settings.add_action	新增远程新闻
 diary.media_import_failed	媒体导入失败，请重试
+content_sources.title	内容来源
+content_sources.add	新增来源
+content_sources.group_accounts	收藏与账号
+content_sources.group_news	新闻与订阅
+content_sources.manage	来源管理
+content_sources.hot_news	平台 RSS
+content_sources.enabled_count	已启用 %s/%s
+content_sources.all_articles	全部历史文章与 AI 处理
+content_sources.all_articles_detail	查看全库文章任务，不在打开来源时自动加载
+content_sources.linked_suffix	已关联
+content_sources.other_side_count	另一侧 %s 条
+content_sources.count	%s 条
+content_sources.current_prefix	当前 %s
+content_sources.menu_open	打开并操作
+content_sources.menu_link	关联到同一来源
+content_sources.menu_switch	切换当前接入
+content_sources.menu_unlink	解除关联
+content_sources.unlink_title	解除关联？
+content_sources.unlink_body	解除后两侧来源会各自恢复同步，已保存的内容与历史都保留。
+content_sources.unlink_confirm	解除关联
+content_sources.cancel	取消
+content_sources.link_title	关联到同一来源
+content_sources.link_body_account	选择已有的新闻订阅，与“%s”合成一个来源。关联后只保留一侧同步，两侧内容与历史都不会删除。
+content_sources.link_body_news	选择已有的收藏账号，与“%s”合成一个来源。关联后只保留一侧同步，两侧内容与历史都不会删除。
+content_sources.link_empty	没有可关联的来源，请先在对应分组中添加。
+content_sources.link_side_title	关联后的当前同步来源
+content_sources.link_side_body	两侧内容与历史都会保留，但只有一侧继续拉取，避免重复同步。请选择当前同步来源：
+content_sources.link_by_account	由收藏账号同步
+content_sources.link_by_news	由新闻来源同步
+content_sources.recommended	推荐
+content_sources.add_x	X 收藏
+content_sources.add_github	GitHub Stars
+content_sources.add_news	新闻
+content_sources.mode_x_api	使用 X API
+content_sources.mode_x_api_detail	官方收藏接口授权；需要可用的 X OAuth 凭据
+content_sources.mode_rss	使用 RSS
+content_sources.mode_rss_detail	私有收藏订阅地址，仅同步当前窗口
+content_sources.mode_gh_api	使用 GitHub API
+content_sources.mode_gh_api_detail	使用 Personal Access Token 直连 Star 列表
+content_sources.mode_gh_rss_detail	私有 Star 订阅地址，校验条目都是仓库后生效
+content_sources.mode_news_rss_detail	媒体、博客或自定义 RSS / Atom 订阅
+content_sources.mode_news_api	使用 API
+content_sources.mode_news_api_detail	远程新闻 JSON 接口（Base URL + Token）
+content_sources.add_hint	同一平台的不同账号会各占一行；协议只是该来源的接入方式，随时可以切换，已保存内容与历史都会保留。
+content_sources.transport_title	接入方式
+content_sources.transport_hint	同一来源只保留一个当前接入，切换不会删除内容、历史或另一套凭据。
+content_sources.status.linked_from	由%s同步
+content_sources.status.link_disabled	新闻来源已停用
+content_sources.status.link_target_missing	关联来源已删除
+content_sources.status.pick_transport	待选择接入
+content_sources.status.paused	已暂停
+content_sources.status.needs_auth	需重连
+content_sources.status.failing	异常
+content_sources.status.limited	限流中
+content_sources.status.never_synced	未同步
+content_sources.status.connected	已连接
+content_sources.status.enabled	已启用
+content_sources.status.disabled	未启用
+content_sources.notice.linked_remote	已关联，当前由新闻来源同步；收藏账号不再重复拉取
+content_sources.notice.linked_external	已关联，当前由收藏账号同步；新闻来源不再重复拉取
+content_sources.notice.link_rejected	%s
+content_sources.notice.link_failed	关联失败，请重试
+content_sources.notice.active_remote	当前接入已切换为新闻来源，收藏账号暂停拉取
+content_sources.notice.active_external	当前接入已切换为收藏账号，新闻来源暂停拉取
+content_sources.notice.unlinked	已解除关联，两侧来源各自恢复独立同步
+content_sources.news_transport_title	接入方式
+content_sources.news_transport_current_rss	当前：RSS
+content_sources.news_transport_current_api	当前：API
+content_sources.news_transport_to_rss	改用 RSS
+content_sources.news_transport_to_api	改用 API
+content_sources.news_transport_hint_rss	填写完整 RSS / Atom 地址；Token 参数直接写在地址里。
+content_sources.news_transport_hint_api	填写远程新闻接口的 Base URL 与 Token；保存前会实际读取一页接口验证。
+content_sources.news_api_window_hint	API 模式每次只拉最近 %s 页 × %s 条；是否能补更早的历史取决于订阅本身提供的条目。
+content_sources.gh_rss_url_label	GitHub Stars 订阅地址
+content_sources.gh_rss_url_hint	HTTPS 订阅地址；Token 等参数直接写在地址里或单独填写
+content_sources.gh_rss_token_label	订阅 Token（可选）
+content_sources.gh_rss_preview	预览订阅
+content_sources.gh_rss_reading	读取中…
+content_sources.gh_rss_confirm_switch	确认切换
+content_sources.gh_rss_confirm_create	确认新建
+content_sources.gh_rss_preview_passed	预览通过：新增 %s 条，已有 %s 条。确认后才切换或新建。
+content_sources.gh_rss_switch_to_rss	改用 RSS 订阅
+content_sources.gh_rss_switch_to_api	改回 GitHub API
+content_sources.gh_rss_confirm_api_title	切回 GitHub API？
+content_sources.gh_rss_confirm_api_body	同步将改用已保存的 GitHub Token；已保存的 Star 与文章都会保留，订阅地址继续保存备用。
+content_sources.transport_switch	切换

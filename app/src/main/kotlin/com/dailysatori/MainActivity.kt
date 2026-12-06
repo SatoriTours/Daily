@@ -92,7 +92,17 @@ class MainActivity : StartupActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 val koin = GlobalContext.get()
-                val sourceId = koin.get<XOAuthCoordinator>().handleCallbackUrl(uri)
+                val outcome = koin.get<XOAuthCoordinator>().handleCallback(uri)
+                val sourceId = outcome.sourceId
+                com.dailysatori.core.auth.ExternalAuthEvents.publish(
+                    com.dailysatori.core.auth.ExternalAuthCompleted(
+                        requestId = outcome.requestId,
+                        sourceId = outcome.sourceId,
+                        intent = outcome.intent,
+                        transportChanged = outcome.transportChanged,
+                        created = outcome.created,
+                    ),
+                )
                 val scheduler = koin.get<ExternalFavoriteSyncScheduler>()
                 koin.get<ExternalFavoriteSourceRepository>().getById(sourceId)?.let { source ->
                     if (source.enabled == 1L) {

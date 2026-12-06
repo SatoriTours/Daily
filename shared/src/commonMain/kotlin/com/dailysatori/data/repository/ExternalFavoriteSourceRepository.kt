@@ -10,6 +10,7 @@ import com.dailysatori.shared.db.External_favorite_source
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -121,12 +122,16 @@ class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
     }
 
     fun updateAuthJson(id: Long, authJson: String) {
+        // Every API credential writer (OAuth refresh, bookmark refresh, article fetch) goes through the
+        // same constraint: only provider API fields are replaced; this row's RSS subscription stays.
         q.transaction {
             val source = q.selectExternalFavoriteSourceById(id).executeAsOneOrNull() ?: return@transaction
             // An OAuth refresh that completes after a switch must not update the retained credentials
             // of the RSS row. Intentional RSS credential changes use switchToRssTransport.
             if (source.usesXRssTransport()) return@transaction
-            val safeAuth = authJson.trim()
+            // GitHub keeps an RSS subscription too: an API refresh replaces only its API fields.
+            val safeAuth = mergeProviderApiAuthJson(source.auth_json, authJson, source.provider)
+                ?: return@transaction
             q.updateExternalFavoriteSource(
                 source.display_name,
                 source.account_name,
@@ -169,7 +174,11 @@ class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
      * Changes the transport, its non-secret state and its private credential in one row update, so a
      * queued sync can never observe a half-switched source. Saved items/articles are not touched.
      */
-    fun switchToRssTransport(id: Long, authJson: String, configJson: String) {
+    fun switchToRssTransport(id: Long, authJson: String, configJson: String) =
+        switchTransport(id, authJson, configJson)
+
+    /** Same atomic row update for any transport change (RSS or API), for every provider. */
+    fun switchTransport(id: Long, authJson: String, configJson: String) {
         q.transaction {
             val source = q.selectExternalFavoriteSourceById(id).executeAsOneOrNull() ?: return@transaction
             val now = Clock.System.now().toEpochMilliseconds()
@@ -205,6 +214,56 @@ class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
         }
     }
 
+
+    /**
+     * One transaction for a verified authorization: identity (only when a local placeholder is
+     * explicitly claimed), credential, transport config and status move together. The row id, its
+     * history, cursors and link are untouched, and a failure writes nothing.
+     */
+    fun applyAuthorization(
+        id: Long,
+        accountId: String,
+        accountName: String,
+        authJson: String,
+        configJson: String,
+        now: Long = Clock.System.now().toEpochMilliseconds(),
+    ): Boolean {
+        var applied = false
+        q.transaction {
+            val source = q.selectExternalFavoriteSourceById(id).executeAsOneOrNull() ?: return@transaction
+            // The stored row owns its RSS subscription; the incoming document only carries API fields.
+            val mergedAuthJson = mergeProviderApiAuthJson(source.auth_json, authJson, source.provider)
+                ?: return@transaction
+            applied = true
+            q.updateExternalFavoriteSourceAuthorization(
+                accountId.trim(),
+                accountName.trim(),
+                mergedAuthJson,
+                configJson,
+                ExternalSourceStatus.idle.name,
+                now,
+                id,
+            )
+            // A stale auth/provider error from the previous transport must not describe the new one.
+            q.updateExternalFavoriteSourceSyncState(
+                source.last_sync_started_at,
+                source.last_sync_completed_at,
+                source.last_success_at,
+                source.last_sync_window_started_at,
+                source.last_items_seen_count,
+                source.last_pages_seen_count,
+                "",
+                "",
+                "",
+                ExternalSourceStatus.idle.name,
+                source.last_sync_mode,
+                source.rate_limit_reset_at,
+                now,
+                id,
+            )
+        }
+        return applied
+    }
 
     fun markAuthCheckRequiredAfterRestore() {
         q.selectExternalFavoriteSources().executeAsList()
@@ -322,6 +381,30 @@ class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
 }
 
 /** Keeps RSS transport/generation and removes old cursors when a stale config writer lands. */
+/**
+ * The row's own RSS subscription is authoritative. API credentials are written whole (a superseded
+ * access/refresh token is replaced, never merged back), RSS fields are taken only from the stored row,
+ * and any RSS field inside the incoming document is ignored: the RSS settings path is their only writer.
+ */
+private fun mergeProviderApiAuthJson(
+    currentAuthJson: String,
+    incomingAuthJson: String,
+    provider: String,
+): String? {
+    val rssKeys = when (provider) {
+        "x" -> setOf("rss_url", "rss_token")
+        "github" -> setOf("github_rss_url", "github_rss_token")
+        else -> emptySet()
+    }
+    if (rssKeys.isEmpty()) return incomingAuthJson.trim()
+    val incoming = parseSourceJson(incomingAuthJson) ?: return null
+    val current = parseSourceJson(currentAuthJson)
+    val merged = linkedMapOf<String, JsonElement>()
+    incoming.forEach { (key, value) -> if (key !in rssKeys) merged[key] = value }
+    rssKeys.forEach { key -> current?.get(key)?.let { merged[key] = it } }
+    return JsonObject(merged).toString()
+}
+
 private fun mergeProtectedConfig(currentConfigJson: String, incomingConfigJson: String): String {
     val current = parseSourceJson(currentConfigJson) ?: return currentConfigJson
     val incoming = parseSourceJson(incomingConfigJson) ?: return currentConfigJson

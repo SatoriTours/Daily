@@ -1,10 +1,20 @@
 package com.dailysatori.ui.feature.settings.contentsources
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.dailysatori.data.repository.ArticleRepository
+import com.dailysatori.data.repository.ContentSourceLinkRepository
+import com.dailysatori.data.repository.ContentSourceLinkSide
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
+import com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API
+import com.dailysatori.data.repository.RemoteArticleSyncRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
+import com.dailysatori.service.contentsource.ContentSourceKind
+import com.dailysatori.service.contentsource.ContentSourceLinkService
+import com.dailysatori.service.externalfavorites.ExternalFavoriteItemDraft
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
+import com.dailysatori.service.remotenews.RemoteArticle
+import com.dailysatori.service.remotenews.RemoteArticleSyncService
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,171 +26,252 @@ import kotlinx.coroutines.test.setMain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContentSourcesSettingsViewModelTest {
+
     private fun newDb(): Pair<JdbcSqliteDriver, DailySatoriDatabase> {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         DailySatoriDatabase.Schema.create(driver)
         return driver to DailySatoriDatabase(driver)
     }
 
-    private fun runVmTest(block: suspend kotlinx.coroutines.test.TestScope.(kotlinx.coroutines.test.TestDispatcher) -> Unit) = runTest {
+    private fun runVmTest(block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         try {
-            block(dispatcher)
+            block()
         } finally {
             Dispatchers.resetMain()
         }
     }
 
-    @Test
-    fun groupsSourcesByActualTransportWithoutFalselyLabelingLegacyApisAsRss() = runVmTest { dispatcher ->
-        val (driver, db) = newDb()
-        driver.use {
-            val favSources = ExternalFavoriteSourceRepository(db)
-            val favItems = ExternalFavoriteItemRepository(db)
-            val remoteSources = RemoteNewsSourceRepository(db)
+    private class Fixture(
+        val db: DailySatoriDatabase,
+        val favorites: ExternalFavoriteSourceRepository,
+        val favoriteItems: ExternalFavoriteItemRepository,
+        val news: RemoteNewsSourceRepository,
+        val remoteItems: RemoteArticleSyncRepository,
+        val links: ContentSourceLinkRepository,
+        val linkService: ContentSourceLinkService,
+        val articleSync: RemoteArticleSyncService,
+        val viewModel: ContentSourcesSettingsViewModel,
+    )
 
-            val xId = favSources.save(
-                provider = ExternalFavoriteProvider.X.id,
-                displayName = "X 收藏",
-                accountId = "x-1",
-                accountName = "@alice",
-                authJson = """{"access_token":"tok"}""",
-                configJson = """{"history_complete":true}""",
-            )
-            favSources.save(
+    private fun fixture(
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        db: DailySatoriDatabase,
+    ): Fixture {
+        val favorites = ExternalFavoriteSourceRepository(db)
+        val favoriteItems = ExternalFavoriteItemRepository(db)
+        val news = RemoteNewsSourceRepository(db)
+        val remoteItems = RemoteArticleSyncRepository(db)
+        val links = ContentSourceLinkRepository(db)
+        val service = ContentSourceLinkService(links)
+        return Fixture(
+            db = db,
+            favorites = favorites,
+            favoriteItems = favoriteItems,
+            news = news,
+            remoteItems = remoteItems,
+            links = links,
+            linkService = service,
+            articleSync = RemoteArticleSyncService(ArticleRepository(db), remoteItems),
+            viewModel = ContentSourcesSettingsViewModel(
+                favoriteSourceRepo = favorites,
+                favoriteItemRepo = favoriteItems,
+                remoteNewsSourceRepo = news,
+                remoteArticleRepo = remoteItems,
+                linkRepo = links,
+                linkService = service,
+                ioDispatcher = dispatcher,
+            ),
+        )
+    }
+
+    private fun saveX(favorites: ExternalFavoriteSourceRepository, account: String): Long = favorites.save(
+        provider = ExternalFavoriteProvider.X.id,
+        displayName = "X 收藏",
+        accountId = "x-" + account,
+        accountName = account,
+        authJson = """{"access_token":"tok"}""",
+        enabled = true,
+        configJson = """{"transport":"api"}""",
+    )
+
+    private fun saveNews(news: RemoteNewsSourceRepository, name: String): Long {
+        news.save(
+            id = null,
+            name = name,
+            baseUrl = "https://news.example.com/feed",
+            apiToken = "",
+            enabled = true,
+        )
+        return news.getAll().maxByOrNull { it.id }!!.id
+    }
+
+    @Test
+    fun oneRowPerLogicalSourceWithProtocolAsSecondaryLabel() = runVmTest {
+        val (driver, db) = newDb()
+        lateinit var fixture: Fixture
+        driver.use {
+            fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            val alice = saveX(fixture.favorites, "@alice")
+            val bob = saveX(fixture.favorites, "@bob")
+            fixture.favorites.save(
                 provider = ExternalFavoriteProvider.GITHUB.id,
                 displayName = "GitHub Stars",
                 accountId = "gh-1",
                 accountName = "octocat",
-                authJson = """{"token":"ghp_secret"}""",
-                configJson = "",
-            )
-            remoteSources.save(
-                id = null,
-                name = "科技订阅",
-                baseUrl = "https://feeds.example.test/private?key=dont-leak",
-                apiToken = "secret-bearer",
+                authJson = """{"token":"ghp"}""",
                 enabled = true,
+                configJson = "{}",
             )
+            saveNews(fixture.news, "爱马仕")
+            val apiNews = saveNews(fixture.news, "远程新闻")
+            fixture.news.setTransport(apiNews, REMOTE_NEWS_TRANSPORT_API)
 
-            val vm = ContentSourcesSettingsViewModel(
-                favoriteSourceRepo = favSources,
-                favoriteItemRepo = favItems,
-                remoteNewsSourceRepo = remoteSources,
-                ioDispatcher = dispatcher,
-            )
-            vm.load()
+            fixture.viewModel.load()
             advanceUntilIdle()
 
-            val before = vm.state.value
-            // Legacy X has no active transport; offer migration alongside RSS sources, not direct accounts.
-            val legacyX = before.rssRows.single { it.kind == ContentSourceRowKind.X_FAVORITES }
-            assertEquals(xId, legacyX.sourceId)
-            assertTrue(legacyX.subtitle.contains("待配置 RSS"))
-            assertTrue(legacyX.needsAttention)
-            assertFalse(before.directRows.any { it.kind == ContentSourceRowKind.X_FAVORITES })
-
-            // GitHub Stars is always under direct account connection as GitHub API
-            val github = before.directRows.single { it.kind == ContentSourceRowKind.GITHUB_STARS }
-            assertTrue(github.subtitle.contains("GitHub API"))
-            assertFalse(github.subtitle.contains("ghp_secret"))
-
-            // Remote RSS source is under RSS group and never leaks URL/query/token
-            val remote = before.rssRows.single { it.kind == ContentSourceRowKind.REMOTE_RSS }
-            assertEquals("科技订阅", remote.title)
-            assertFalse(remote.subtitle.contains("dont-leak"))
-            assertFalse(remote.subtitle.contains("secret-bearer"))
-            assertFalse(remote.subtitle.contains("feeds.example.test"))
-
-            // Migration updates the same X row; GitHub stays unchanged
-            favSources.switchToRssTransport(
-                id = xId,
-                authJson = """{"rss_url":"https://rss.example.test/secret?k=999"}""",
-                configJson = """{"transport":"rss","x_rss_scope":"current_window","x_transport_generation":1}""",
-            )
-            vm.load()
-            advanceUntilIdle()
-
-            val after = vm.state.value
-            val switchedX = after.rssRows.single { it.kind == ContentSourceRowKind.X_FAVORITES }
-            assertEquals(xId, switchedX.sourceId)
-            assertTrue(switchedX.subtitle.contains("私有 RSS"))
-            assertFalse(switchedX.subtitle.contains("已完成"))
-            assertFalse(switchedX.subtitle.contains("rss.example.test"))
-            assertFalse(switchedX.subtitle.contains("999"))
-            assertFalse(switchedX.needsAttention)
-            assertFalse(after.directRows.any { it.kind == ContentSourceRowKind.X_FAVORITES })
-
-            // GitHub Stars remains in direct group untouched
-            val githubAfter = after.directRows.single { it.kind == ContentSourceRowKind.GITHUB_STARS }
-            assertTrue(githubAfter.subtitle.contains("GitHub API"))
+            val rows = fixture.viewModel.state.value.sources
+            assertEquals(5, rows.size, "each account and each news subscription is its own row")
+            assertEquals(2, rows.count { it.kind == ContentSourceKind.X_FAVORITES })
+            assertEquals(1, rows.count { it.kind == ContentSourceKind.GITHUB_STARS })
+            assertEquals(2, rows.count { it.kind == ContentSourceKind.NEWS_FEED })
+            assertEquals("@alice", rows.single { it.externalSourceId == alice }.accountLabel)
+            // A protocol is a label on the row, never a section that decides identity.
+            assertEquals("API", rows.single { it.remoteSourceId == apiNews }.protocolLabel())
+            assertEquals("API", rows.single { it.externalSourceId == alice }.protocolLabel())
+            assertNotNull(bob)
         }
     }
 
     @Test
-    fun emptyWorkspaceShowsRealRssAndGitHubEntriesWithoutFakeXCreation() = runVmTest { dispatcher ->
+    fun linkingTheOldXCollectionAndTheNewsFeedGivesOneRowWithOnePullSide() = runVmTest {
         val (driver, db) = newDb()
+        lateinit var fixture: Fixture
         driver.use {
-            val vm = ContentSourcesSettingsViewModel(
-                favoriteSourceRepo = ExternalFavoriteSourceRepository(db),
-                favoriteItemRepo = ExternalFavoriteItemRepository(db),
-                remoteNewsSourceRepo = RemoteNewsSourceRepository(db),
-                ioDispatcher = dispatcher,
+            fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            val account = saveX(fixture.favorites, "@jimxl")
+            val newsId = saveNews(fixture.news, "x收藏")
+            fixture.articleSync.syncSourceArticles(
+                newsId,
+                "2026-12-06",
+                listOf(
+                    RemoteArticle(id = 1, title = "t", url = "https://x.com/jimxl/status/1", summary = "s", content = "b"),
+                    RemoteArticle(id = 2, title = "t2", url = "https://x.com/jimxl/status/2", summary = "s", content = "b"),
+                    RemoteArticle(id = 3, title = "t3", url = "https://x.com/jimxl/status/3", summary = "s", content = "b"),
+                ),
+                1_800_000_000_000L,
             )
-            vm.load()
+            (1..3).forEach { index ->
+                fixture.favoriteItems.upsertDraft(
+                    account,
+                    ExternalFavoriteItemDraft(
+                        provider = ExternalFavoriteProvider.X.id,
+                        externalId = index.toString(),
+                        canonicalUrl = "https://x.com/jimxl/status/" + index,
+                        title = "t",
+                        text = "",
+                        authorName = "",
+                        sourceCreatedAt = null,
+                        favoritedAt = null,
+                        normalizedJson = "{}",
+                        contentHash = "hash-$index",
+                        aiInputHash = "ai-$index",
+                    ),
+                )
+            }
+
+            fixture.viewModel.load()
+            advanceUntilIdle()
+            // Identical addresses never link on their own: opening the list is a pure read.
+            assertEquals(2, fixture.viewModel.state.value.sources.size)
+            assertTrue(fixture.links.all().isEmpty())
+            assertFalse(fixture.linkService.suppressesExternalSync(account))
+
+            // The user explicitly links the old X collection to the news feed and chooses the puller.
+            val accountRow = fixture.viewModel.state.value.sources.single { it.externalSourceId == account }
+            val candidate = fixture.viewModel.linkCandidates(accountRow).single()
+            assertEquals(newsId, candidate.remoteSourceId)
+            assertEquals(3L to 3L, fixture.viewModel.linkSideCounts(candidate))
+            fixture.viewModel.link(candidate, ContentSourceLinkSide.REMOTE)
             advanceUntilIdle()
 
-            val state = vm.state.value
-            assertTrue(state.rssRows.any { it.kind == ContentSourceRowKind.REMOTE_RSS_EMPTY })
-            assertTrue(state.directRows.any { it.kind == ContentSourceRowKind.GITHUB_STARS_EMPTY })
-            assertFalse(state.rssRows.any { it.kind == ContentSourceRowKind.X_FAVORITES })
-            assertFalse(state.directRows.any { it.kind == ContentSourceRowKind.X_FAVORITES })
+            val merged = fixture.viewModel.state.value.sources.single()
+            assertEquals(newsId, merged.remoteSourceId)
+            assertEquals("@jimxl", merged.accountLabel)
+            assertEquals(ContentSourceLinkSide.REMOTE.value, merged.linkActiveSide)
+            assertTrue(merged.syncSuppressed)
+            assertEquals(3L, merged.itemCount)
+            assertEquals(3L, merged.otherSideItemCount)
+            assertTrue(fixture.linkService.suppressesExternalSync(account))
         }
     }
 
     @Test
-    fun v6ScreensAreFullScreenWithoutDialogsBottomSheetsOrLegacyGroupTabs() {
-        val xScreen = java.io.File(
-            "src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/XFavoritesRssSettingsScreen.kt",
-        ).readText()
-        val listScreen = java.io.File(
-            "src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourcesSettingsScreen.kt",
-        ).readText()
-        val navHost = java.io.File(
-            "src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt",
-        ).readText()
+    fun manualLinkSwitchAndUnlinkArePersistedAndReversible() = runVmTest {
+        val (driver, db) = newDb()
+        lateinit var fixture: Fixture
+        driver.use {
+            fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            val account = saveX(fixture.favorites, "@jimxl")
+            val newsId = saveNews(fixture.news, "x收藏")
 
-        assertFalse(xScreen.contains("AlertDialog("))
-        assertFalse(xScreen.contains("ModalBottomSheet("))
-        assertFalse(xScreen.contains("useGroupNavigation = true"))
-        assertFalse(listScreen.contains("AlertDialog("))
-        assertFalse(listScreen.contains("ModalBottomSheet("))
-        assertFalse(listScreen.contains("useGroupNavigation = true"))
-        assertTrue(xScreen.contains("确认为收藏并切换"))
-        assertTrue(xScreen.contains("statusBarsPadding()"))
-        assertTrue(xScreen.contains("imePadding()"))
-        // X settings uses a dedicated typed Navigation route, not parent rememberSaveable destination branches
-        assertFalse(listScreen.contains("X_RSS"))
-        assertFalse(xScreen.contains("key = \"x-favorites-rss-"))
-        val routes = java.io.File("src/main/kotlin/com/dailysatori/core/navigation/Routes.kt").readText()
-        val externalFavScreen = java.io.File(
-            "src/main/kotlin/com/dailysatori/ui/feature/settings/externalfavorites/ExternalFavoritesSettingsScreen.kt",
-        ).readText()
-        assertTrue(routes.contains("data class XFavoritesRssSettingsRoute(val sourceId: Long? = null)"))
-        assertTrue(navHost.contains("measuredDestination<XFavoritesRssSettingsRoute>"))
-        assertFalse(externalFavScreen.contains("xRssSourceId"))
-        // AddContentSourceScreen offers RSS news, X favorites RSS, and GitHub Stars direct connection
-        assertTrue(listScreen.contains("新闻 RSS"))
-        assertTrue(listScreen.contains("X 收藏 RSS"))
-        assertTrue(listScreen.contains("GitHub Stars"))
-        assertFalse(listScreen.contains("将在后续版本支持"))
-        // Original deep links preserved
-        assertTrue(navHost.contains("measuredDestination<ProfileExternalFavoritesRoute>"))
-        assertTrue(navHost.contains("measuredDestination<RemoteNewsSettingsRoute>"))
+            fixture.viewModel.load()
+            advanceUntilIdle()
+            val accountRow = fixture.viewModel.state.value.sources.single { it.externalSourceId == account }
+            val candidates = fixture.viewModel.linkCandidates(accountRow)
+            assertEquals(1, candidates.size, "an unlinked news subscription is offered for the account")
+            assertEquals(newsId, candidates.single().remoteSourceId)
+
+            fixture.viewModel.link(candidates.single(), ContentSourceLinkSide.EXTERNAL)
+            advanceUntilIdle()
+            val merged = fixture.viewModel.state.value.sources.single()
+            assertNotNull(merged.linkId)
+            // Nothing was pulled from either side, so the account stays the current transport.
+            assertEquals(ContentSourceLinkSide.EXTERNAL.value, merged.linkActiveSide)
+
+            fixture.viewModel.setActiveSide(merged, ContentSourceLinkSide.REMOTE)
+            advanceUntilIdle()
+            assertTrue(fixture.linkService.suppressesExternalSync(account))
+            assertFalse(fixture.linkService.suppressesRemoteSync(newsId))
+
+            fixture.viewModel.unlink(fixture.viewModel.state.value.sources.single())
+            advanceUntilIdle()
+            assertEquals(2, fixture.viewModel.state.value.sources.size)
+            assertNull(fixture.links.byExternal(account))
+        }
+    }
+
+    @Test
+    fun addFlowOffersBothRealTransportsPerPlatform() {
+        val screen = java.io.File(
+            "src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourcesSettingsScreen.kt",
+        ).takeIf { it.exists() } ?: java.io.File(
+            "app/src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourcesSettingsScreen.kt",
+        )
+        val source = screen.readText()
+        assertTrue(source.contains("content_sources.mode_x_api"))
+        assertTrue(source.contains("content_sources.mode_rss"))
+        assertTrue(source.contains("content_sources.mode_gh_api"))
+        assertTrue(source.contains("content_sources.mode_news_api"))
+        assertTrue(source.contains("onNewsApi"))
+        assertTrue(source.contains("onGitHubRss"))
+        assertTrue(source.contains("content_sources.menu_link"))
+    }
+
+    @Test
+    fun detailScreensReceiveTheSingleSourceTheyMustOperate() {
+        val navHost = java.io.File("src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt").takeIf { it.exists() }
+            ?: java.io.File("app/src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt")
+        val source = navHost.readText()
+        assertTrue(source.contains("ProfileExternalFavoritesRoute(sourceId, addPlatform)"))
+        assertTrue(source.contains("RemoteNewsSettingsRoute(sourceId, addTransport)"))
+        assertTrue(source.contains("focusSourceId = route.focusSourceId"))
     }
 }

@@ -2,6 +2,7 @@ package com.dailysatori.service.externalfavorites
 
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
+import com.dailysatori.shared.db.External_favorite_source
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -103,6 +104,10 @@ class XFavoritesRssSourceService(
     private val reader: XFavoritesRssReader,
     private val sourceLocks: FavoriteSourceLocks = FavoriteSourceLocks(),
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    /** Verifies the stored OAuth credential and returns the authorized X user id. */
+    private val verifyApiCredential: (suspend (External_favorite_source) -> String)? = null,
+    /** Single write boundary; defaults to the repository-backed service. */
+    private val authService: ExternalAccountAuthService? = null,
 ) {
     private val previewMutex = Mutex()
     private val previews = mutableMapOf<String, PreviewBinding>()
@@ -462,6 +467,114 @@ class XFavoritesRssSourceService(
                 existingItems = assessment.existingItems,
                 linkedArticles = assessment.linkedArticles,
             )
+        }
+    }
+
+    /**
+     * Switches an RSS-backed X source back to the official Bookmarks API. The stored OAuth credential
+     * is required; the switch is a single row update under the same source lock as every sync, so a
+     * failure leaves the RSS transport (and its history) untouched.
+     */
+    suspend fun switchToApi(
+        sourceId: Long,
+        confirmed: Boolean,
+        /** Must be true only when the user confirmed a local RSS row is the same account. */
+        claimLocalAccount: Boolean = false,
+        verifiedAccountName: String? = null,
+    ): XFavoritesRssSwitchResult {
+        if (!confirmed) {
+            return XFavoritesRssSwitchResult.Failure(
+                XFavoritesRssErrorCode.confirmation_required,
+                "请先确认切换；同步将改为官方 X 接口，已保存的收藏与文章都会保留",
+            )
+        }
+        return sourceLocks.withLock(sourceId) {
+            val source = sources.getById(sourceId)
+                ?: return@withLock XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.source_not_found,
+                    "收藏来源不存在",
+                )
+            if (source.provider != ExternalFavoriteProvider.X.id) {
+                return@withLock XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.source_not_x,
+                    "只有 X 收藏来源可以切换官方接口",
+                )
+            }
+            if (!source.usesXRssTransport()) {
+                return@withLock XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.not_rss,
+                    "该来源当前已是官方接口",
+                )
+            }
+            if (!hasXOAuthAccessToken(source.auth_json)) {
+                return@withLock XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.credential_missing,
+                    "没有可用的 X 授权凭据，请先重新授权后再切换官方接口",
+                )
+            }
+            // The switch is only accepted when the stored credential really answers for this account.
+            val verifier = verifyApiCredential
+                ?: return@withLock XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.credential_missing,
+                    "无法验证 X 授权凭据，请先重新授权后再切换官方接口",
+                )
+            val verifiedId = try {
+                verifier(source)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.auth_failed,
+                    "X 授权校验失败，已保留当前 RSS 接入；请重新授权后再切换",
+                )
+            }
+            if (verifiedId.isBlank()) {
+                return@withLock XFavoritesRssSwitchResult.Failure(
+                    XFavoritesRssErrorCode.account_mismatch,
+                    "该凭据属于另一个 X 账号，已保留当前 RSS 接入",
+                )
+            }
+            val commitFailure = sourceLocks.withOfficialGate(sourceId) {
+                registrationMutex.withLock registration@{
+                    val latest = sources.getById(sourceId)
+                        ?: return@registration XFavoritesRssSwitchResult.Failure(
+                            XFavoritesRssErrorCode.source_not_found,
+                            "收藏来源不存在",
+                        )
+                    if (!latest.usesXRssTransport()) {
+                        return@registration XFavoritesRssSwitchResult.Failure(
+                            XFavoritesRssErrorCode.not_rss,
+                            "该来源当前已是官方接口",
+                        )
+                    }
+                    val outcome = (authService ?: ExternalAccountAuthService(sources)).apply(
+                        intent = ExternalAuthIntent.switchTransport,
+                        provider = ExternalFavoriteProvider.X.id,
+                        sourceId = sourceId,
+                        verifiedAccountId = verifiedId,
+                        verifiedAccountName = verifiedAccountName ?: latest.account_name,
+                        authJson = latest.auth_json,
+                        transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
+                        claimLocalAccount = claimLocalAccount,
+                    )
+                    when (outcome) {
+                        is ExternalAuthOutcome.Completed -> null
+                        is ExternalAuthOutcome.Rejected -> XFavoritesRssSwitchResult.Failure(
+                            when (outcome.error) {
+                                ExternalAuthError.confirmation_required -> XFavoritesRssErrorCode.confirmation_required
+                                ExternalAuthError.account_taken,
+                                ExternalAuthError.account_mismatch,
+                                -> XFavoritesRssErrorCode.account_mismatch
+                                ExternalAuthError.write_failed -> XFavoritesRssErrorCode.credential_missing
+                                else -> XFavoritesRssErrorCode.stale_preview
+                            },
+                            outcome.message,
+                        )
+                    }
+                }
+            }
+            if (commitFailure != null) return@withLock commitFailure
+            XFavoritesRssSwitchResult.Success(newItems = 0, existingItems = 0, linkedArticles = 0)
         }
     }
 

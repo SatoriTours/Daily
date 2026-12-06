@@ -22,6 +22,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -85,6 +92,19 @@ fun XFavoritesRssSettingsScreen(
         viewModel.refreshExpiration()
     }
 
+    LaunchedEffect(Unit) {
+        com.dailysatori.core.auth.ExternalAuthEvents.completions.collect { event ->
+            if (viewModel.onAuthCompleted(event.requestId)) {
+                val message = when {
+                    event.created -> "已通过 X 授权创建收藏来源"
+                    event.transportChanged -> "已切换为 X 官方 API"
+                    else -> "已更新 X 授权，接入方式未改变"
+                }
+                onSwitched(message)
+            }
+        }
+    }
+
     LaunchedEffect(state.pendingCompletion) {
         val completion = state.pendingCompletion ?: return@LaunchedEffect
         viewModel.consumeCompletion(completion)
@@ -101,6 +121,8 @@ fun XFavoritesRssSettingsScreen(
                 viewModel.testPreview()
             }
         },
+        onSwitchToApi = viewModel::switchToApi,
+        onAuthorizeApi = viewModel::startApiAuthorization,
     )
 }
 
@@ -111,7 +133,64 @@ internal fun XFavoritesRssSettingsContent(
     onUrlChange: (String) -> Unit,
     onPrimaryAction: () -> Unit,
     onImeDone: () -> Unit,
+    onSwitchToApi: () -> Unit = {},
+    onAuthorizeApi: (Boolean) -> com.dailysatori.service.externalfavorites.XOAuthStart? = { null },
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var confirmApiSwitch by remember { mutableStateOf(false) }
+    var claimSameAccount by remember { mutableStateOf(false) }
+    if (confirmApiSwitch) {
+        AlertDialog(
+            onDismissRequest = { confirmApiSwitch = false },
+            shape = RoundedCornerShape(Radius.xl),
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            title = {
+                Text(
+                    if (claimSameAccount) "确认这是同一个 X 收藏账号？" else "改用 X 官方 API？",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    if (claimSameAccount) {
+                        "这个本地 RSS 来源没有平台账号。确认后会用本次授权的账号认领它：同一行保留全部收藏与历史，再切换为 X API；新协议的分页进度会重新开始，不会沿用旧协议的游标。若该账号已属于另一个来源，本次不会做任何修改。"
+                    } else {
+                        "同步将改用已保存的 X 授权凭据；已保存的收藏与文章都会保留，订阅地址继续保存备用。"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmApiSwitch = false
+                        if (claimSameAccount) {
+                            val start = onAuthorizeApi(true)
+                            start?.let { s ->
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(s.url)),
+                                    )
+                                }
+                            }
+                        } else if (state.hasApiCredential) {
+                            onSwitchToApi()
+                        } else {
+                            val start = onAuthorizeApi(false)
+                            start?.let { s ->
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(s.url)),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) { Text(if (claimSameAccount || !state.hasApiCredential) "授权" else "切换") }
+            },
+            dismissButton = { TextButton(onClick = { confirmApiSwitch = false }) { Text("取消") } },
+        )
+    }
     BackHandler(enabled = state.isBackBlocked) {
         // Block system back while a confirmed save/switch or completion handoff is in progress.
     }
@@ -224,6 +303,28 @@ internal fun XFavoritesRssSettingsContent(
                     state = state,
                     onClick = onPrimaryAction,
                 )
+
+                if (state.isAlreadyRss && state.hasApiCredential) {
+                    TextButton(
+                        onClick = { claimSameAccount = state.isLocalRssAccount; confirmApiSwitch = true },
+                        enabled = !state.isSwitching && !state.isTesting,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (state.isSwitching) "正在切换…" else "改用 X 官方 API")
+                    }
+                } else if (state.isAlreadyRss) {
+                    // No official credential yet: offer the real authorization instead of a dead switch.
+                    TextButton(
+                        onClick = { claimSameAccount = state.isLocalRssAccount; confirmApiSwitch = true },
+                        enabled = !state.isSwitching && !state.isTesting,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (state.isLocalRssAccount) "这是同一收藏账号，授权并切换到 X API"
+                            else "授权 X 官方接口（授权后接入方式不变）",
+                        )
+                    }
+                }
 
                 Spacer(Modifier.height(Spacing.l))
             }

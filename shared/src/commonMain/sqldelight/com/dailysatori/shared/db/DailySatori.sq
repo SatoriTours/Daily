@@ -477,6 +477,10 @@ CREATE TABLE remote_news_source (
     api_token TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
     history_policy TEXT NOT NULL DEFAULT 'all_history',
+    transport TEXT NOT NULL DEFAULT 'rss',
+    rss_url TEXT NOT NULL DEFAULT '',
+    rss_token TEXT NOT NULL DEFAULT '',
+    api_base_url TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -655,6 +659,15 @@ ON external_favorite_item(import_status, first_seen_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_external_favorite_item_ai_first_seen
 ON external_favorite_item(ai_status, first_seen_at DESC);
+
+CREATE TABLE content_source_link (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    external_source_id INTEGER NOT NULL UNIQUE REFERENCES external_favorite_source(id) ON DELETE CASCADE,
+    remote_source_id INTEGER NOT NULL UNIQUE REFERENCES remote_news_source(id) ON DELETE CASCADE,
+    active_side TEXT NOT NULL DEFAULT 'remote',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 
 CREATE INDEX IF NOT EXISTS idx_external_favorite_item_source_ai_first_seen
 ON external_favorite_item(source_id, ai_status, first_seen_at DESC);
@@ -2391,15 +2404,66 @@ INSERT INTO remote_news_source (name, base_url, api_token, enabled, created_at, 
 VALUES (?, ?, ?, ?, ?, ?);
 
 insertRemoteNewsSourceWithHistoryPolicy:
-INSERT INTO remote_news_source (name, base_url, api_token, enabled, history_policy, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?);
+INSERT INTO remote_news_source (name, base_url, api_token, enabled, history_policy, transport, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 updateRemoteNewsSource:
-UPDATE remote_news_source SET name = ?, base_url = ?, api_token = ?, enabled = ?, updated_at = ?
+UPDATE remote_news_source SET name = ?, base_url = ?, api_token = ?, enabled = ?, transport = ?, updated_at = ?
 WHERE id = ?;
 
 updateRemoteNewsSourceHistoryPolicy:
 UPDATE remote_news_source SET history_policy = ?, updated_at = ? WHERE id = ?;
+
+updateRemoteNewsSourceTransport:
+UPDATE remote_news_source SET transport = ?, updated_at = ? WHERE id = ?;
+
+insertRemoteNewsSourceMode:
+INSERT INTO remote_news_source (
+    name, base_url, api_token, enabled, history_policy, transport,
+    rss_url, rss_token, api_base_url, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateRemoteNewsSourceMode:
+UPDATE remote_news_source SET
+    name = ?, base_url = ?, api_token = ?, enabled = ?, transport = ?,
+    rss_url = ?, rss_token = ?, api_base_url = ?, updated_at = ?
+WHERE id = ?;
+
+selectRemoteArticleUrlsBySource:
+SELECT DISTINCT url FROM remote_article_sync_item
+WHERE remote_source_id = ? AND url IS NOT NULL AND url != ''
+ORDER BY id DESC LIMIT 500;
+
+selectExternalFavoriteItemBySourceCanonicalUrl:
+SELECT * FROM external_favorite_item
+WHERE source_id = ? AND canonical_url = ? LIMIT 1;
+
+selectExternalFavoriteCanonicalUrlsByProvider:
+SELECT source_id, canonical_url FROM external_favorite_item
+WHERE provider = ? AND canonical_url IS NOT NULL AND canonical_url != ''
+GROUP BY source_id, canonical_url LIMIT 5000;
+
+selectContentSourceLinks:
+SELECT * FROM content_source_link ORDER BY external_source_id ASC;
+
+selectContentSourceLinkByExternal:
+SELECT * FROM content_source_link WHERE external_source_id = ?;
+
+selectContentSourceLinkByRemote:
+SELECT * FROM content_source_link WHERE remote_source_id = ?;
+
+insertContentSourceLink:
+INSERT OR IGNORE INTO content_source_link (external_source_id, remote_source_id, active_side, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?);
+
+updateContentSourceLinkActiveSide:
+UPDATE content_source_link SET active_side = ?, updated_at = ? WHERE id = ?;
+
+deleteContentSourceLink:
+DELETE FROM content_source_link WHERE id = ?;
+
+countContentSourceLinkPair:
+SELECT COUNT(*) FROM content_source_link WHERE external_source_id = ? AND remote_source_id = ?;
 
 upsertRemoteNewsSource:
 INSERT INTO remote_news_source (id, name, base_url, api_token, enabled, created_at, updated_at)
@@ -2669,6 +2733,11 @@ updateExternalFavoriteSource:
 UPDATE external_favorite_source
 SET display_name = ?, account_name = ?, enabled = ?, sync_interval_minutes = ?,
     status = ?, auth_json = ?, config_json = ?, capabilities_json = ?, updated_at = ?
+WHERE id = ?;
+
+updateExternalFavoriteSourceAuthorization:
+UPDATE external_favorite_source
+SET account_id = ?, account_name = ?, auth_json = ?, config_json = ?, status = ?, updated_at = ?
 WHERE id = ?;
 
 updateExternalFavoriteSourceSyncState:
