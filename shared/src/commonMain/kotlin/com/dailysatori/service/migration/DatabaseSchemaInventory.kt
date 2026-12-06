@@ -113,17 +113,52 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
         line.substringBefore(':') to line.substringAfter(':').split(',').toSet()
     }
 
-    fun validate(driver: SqlDriver, version: Long = com.dailysatori.config.DatabaseConfig.currentSchemaVersion) {
+    /**
+     * [tables] limits only the relation and row checks to the tables an upgrade rewrites; structure
+     * checks stay complete. Callers that cannot name the affected tables keep the whole-database check.
+     */
+    fun validate(
+        driver: SqlDriver,
+        version: Long = com.dailysatori.config.DatabaseConfig.currentSchemaVersion,
+        tables: Set<String>? = null,
+    ) {
         val missing = missingObjects(driver, version).keys
         check(missing.isEmpty()) { "数据库索引或触发器不完整: ${missing.sorted().joinToString()}" }
-        validatePresentObjects(driver, version)
+        validatePresentObjects(driver, version, tables)
     }
 
     /** Caller has already checked the names, including indexes, views and triggers. */
-    internal fun validatePresentObjects(driver: SqlDriver, version: Long) {
+    internal fun validatePresentObjects(driver: SqlDriver, version: Long, tables: Set<String>? = null) {
         validateColumns(driver, version)
-        if (version >= 44) AssistantRelationsMigration.validateRelations(driver)
-        check(strings(driver, "PRAGMA foreign_key_check").isEmpty()) { "数据库关联完整性检查失败" }
+        if (tables == null) {
+            if (version >= 44) AssistantRelationsMigration.validateRelations(driver)
+            check(strings(driver, "PRAGMA foreign_key_check").isEmpty()) { "数据库关联完整性检查失败" }
+            return
+        }
+        // A scoped upgrade never reads business rows it does not rewrite.
+        if (version >= 44 && tables.any { it.startsWith("assistant_") }) {
+            AssistantRelationsMigration.validateRelations(driver)
+        }
+        val existing = strings(driver, "SELECT name FROM sqlite_master WHERE type='table'").toSet()
+        tables.filter { it in existing }.sorted().forEach { table ->
+            check(strings(driver, "PRAGMA foreign_key_check(\"$table\")").isEmpty()) {
+                "数据库关联完整性检查失败: $table"
+            }
+        }
+    }
+
+    /**
+     * Triggers attached to the given tables. The released schema defines none on the tables an
+     * in-place upgrade writes, so any hit means the structure is not the shipped shape and writes
+     * could silently rewrite unrelated rows. Names only: no row data is read.
+     */
+    internal fun hasTriggersOn(driver: SqlDriver, tables: Set<String>): Boolean {
+        if (tables.isEmpty()) return false
+        val names = tables.joinToString(",") { "'" + it.replace("'", "''") + "'" }
+        // SQLite matches identifiers case-insensitively for ASCII names, so a trigger created as
+        // "ON REMOTE_NEWS_SOURCE" still fires for our writes. Compare names the same way.
+        return strings(driver,
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name COLLATE NOCASE IN ($names)").isNotEmpty()
     }
 
     internal fun validateColumns(driver: SqlDriver, version: Long, includeProjection: Boolean = true) {

@@ -26,8 +26,20 @@ internal class MigrationContentSnapshot private constructor(
     private val expectedAssistant:com.dailysatori.service.migration.AssistantRelationsMigration.Plan?,
     private val retiredDiary:TableDigest?,
     private val expectedOpportunities: OpportunityArchive?,
+    private val expectedNewsSources: TableDigest?,
 ) {
-    fun requirePreserved(driver: SqlDriver, legacy: Boolean = false, migratedImages: Boolean = false, migratedTags:Boolean = false,migratedReminders:Boolean = false,migratedIdeas:Boolean = false,migratedAssistant:Boolean = false,migratedRetirement:Boolean = false, migratedOpportunities: Boolean = false) {
+    fun requirePreserved(
+        driver: SqlDriver,
+        legacy: Boolean = false,
+        migratedImages: Boolean = false,
+        migratedTags: Boolean = false,
+        migratedReminders: Boolean = false,
+        migratedIdeas: Boolean = false,
+        migratedAssistant: Boolean = false,
+        migratedRetirement: Boolean = false,
+        migratedOpportunities: Boolean = false,
+        migratedNewsSources: Boolean = false,
+    ) {
         val opportunityPlan = if (migratedOpportunities) checkNotNull(expectedOpportunities) else null
         opportunityPlan?.let {
             check(it == NewsOpportunityStore(DailySatoriDatabase(driver)).load()) { "迁移机会归档核对失败" }
@@ -47,6 +59,7 @@ internal class MigrationContentSnapshot private constructor(
             !(opportunityPlan!=null && it.startsWith("opportunity_")) }
             .forEach { (table, original) ->
                 val expected=when {
+                    table == "remote_news_source" && migratedNewsSources -> checkNotNull(expectedNewsSources)
                     table=="diary" && migratedRetirement -> checkNotNull(retiredDiary)
                     table=="setting" && tagPlan!=null -> checkNotNull(remainingSettings)
                     else -> original
@@ -74,7 +87,11 @@ internal class MigrationContentSnapshot private constructor(
             "book_viewpoint_ai_session", "book_viewpoint_ai_message", "opportunity_item", "opportunity_source",
             "opportunity_membership", "opportunity_checkpoint", "opportunity_state")
 
-        fun capture(driver: SqlDriver, expectedOpportunities: OpportunityArchive? = null): MigrationContentSnapshot {
+        fun capture(
+            driver: SqlDriver,
+            expectedOpportunities: OpportunityArchive? = null,
+            sourceVersion: Long? = null,
+        ): MigrationContentSnapshot {
             val tables = sqlStrings(driver, """SELECT name FROM sqlite_master WHERE type='table'
                 AND name NOT LIKE 'sqlite_%' AND name <> 'android_metadata' ORDER BY name""")
                 .filterNot { it.endsWith("_fts") || it.contains("_fts_") }
@@ -95,7 +112,38 @@ internal class MigrationContentSnapshot private constructor(
                 digests["diary"]?.let { original ->
                     val retained = original.columns - setOf("tags", "images")
                     if (retained == original.columns) original else digest(driver, "diary", retained)
-                }, expectedOpportunities)
+                }, expectedOpportunities,
+                digests["remote_news_source"]?.takeIf { sourceVersion != null && sourceVersion < 59 }?.let {
+                    newsDigestAfterMigration(driver, it.columns, checkNotNull(sourceVersion))
+                })
+        }
+
+        /** Project the V57–V59 transport changes without weakening verification of any source field. */
+        private fun newsDigestAfterMigration(driver: SqlDriver, columns: List<String>, version: Long): TableDigest {
+            fun field(name: String, default: String = "''") = if (name in columns) quote(name) else default
+            val transport = field("transport", "'rss'")
+            val rssUrl = field("rss_url")
+            val rssToken = field("rss_token")
+            val apiUrl = field("api_base_url")
+            val moveToken = "$transport <> 'api' AND $rssToken = '' AND $apiUrl = '' AND api_token <> ''"
+            val fields = mapOf(
+                "transport" to transport,
+                "rss_url" to if (version < 58) "CASE WHEN $transport <> 'api' AND $rssUrl = '' THEN base_url ELSE $rssUrl END" else rssUrl,
+                "api_base_url" to if (version < 58) "CASE WHEN $transport = 'api' AND $apiUrl = '' THEN base_url ELSE $apiUrl END" else apiUrl,
+                "rss_token" to "CASE WHEN $moveToken THEN api_token ELSE $rssToken END",
+                "api_token" to "CASE WHEN $moveToken THEN '' ELSE api_token END",
+            )
+            return digest(driver, "remote_news_source", (columns + fields.keys).distinct().sorted(), sourceFields = fields)
+        }
+
+        /** Strict check of the only table V56–V59 rewrite; the rest of the database is untouched. */
+        internal fun captureNewsForUpgrade(driver: SqlDriver, sourceVersion: Long): TableDigest {
+            val columns = sqlStrings(driver, "SELECT name FROM pragma_table_info('remote_news_source')").sorted()
+            return newsDigestAfterMigration(driver, columns, sourceVersion)
+        }
+
+        internal fun requireNewsUpgraded(driver: SqlDriver, expected: TableDigest) {
+            check(expected == digest(driver, "remote_news_source", expected.columns)) { "迁移新闻来源核对失败" }
         }
 
         private fun sequences(driver: SqlDriver): Map<String, Long> =
@@ -106,7 +154,8 @@ internal class MigrationContentSnapshot private constructor(
             }, 0).value
 
         private fun digest(driver: SqlDriver, table: String, columns: List<String>, maximumId:Long? = null,
-            excludedSettings:Set<String> = emptySet(),resolvePolicy:Boolean=false,resolveIdea:Boolean=false): TableDigest {
+            excludedSettings:Set<String> = emptySet(),resolvePolicy:Boolean=false,resolveIdea:Boolean=false,
+            sourceFields: Map<String, String> = emptyMap()): TableDigest {
             val hash = MessageDigest.getInstance("SHA-256")
             val largeColumn = when (table) {
                 "setting" -> "value"
@@ -118,7 +167,7 @@ internal class MigrationContentSnapshot private constructor(
                 val field=when {
                     resolvePolicy && table=="reminder" && it=="profile_json" -> "(SELECT payload_json FROM reminder_policy_snapshot WHERE id=reminder.policy_snapshot_id)"
                     resolveIdea && table=="idea_topic_source" && it=="snapshot_json" -> "(SELECT payload_json FROM idea_source_snapshot WHERE id=idea_topic_source.snapshot_id)"
-                    else -> quote(it)
+                    else -> sourceFields[it] ?: quote(it)
                 }
                 val blob = "CAST($field AS BLOB)"
                 val cell = if (it == largeColumn) "CASE WHEN length($blob)<=32768 THEN $blob END" else blob
@@ -177,5 +226,5 @@ internal class MigrationContentSnapshot private constructor(
         }
         private fun quote(value: String) = "\"${value.replace("\"", "\"\"")}\""
     }
-    private data class TableDigest(val columns: List<String>, val count: Long, val digest: List<Byte>)
+    internal data class TableDigest(val columns: List<String>, val count: Long, val digest: List<Byte>)
 }

@@ -23,11 +23,11 @@ internal class DatabaseSchemaUpgrade(
     private val keyFile: File,
     private val open: (File) -> SqlDriver,
     private val export: (SqlDriver, File) -> Unit,
-    private val migrate: (SqlDriver) -> Unit = { driver ->
-        DatabaseMigration(driver, SettingRepository(DailySatoriDatabase(driver))).runMigrations()
-    },
+    private val migrate: (SqlDriver) -> Unit = { driver -> runDatabaseMigration(driver) },
     private val availableBytes: () -> Long = { database.parentFile!!.usableSpace },
     private val checkDatabase: (SqlDriver) -> Unit = ::checkIntegrity,
+    private val migrateInPlace: (SqlDriver, Set<String>, (SqlDriver) -> Unit) -> Unit =
+        { driver, tables, after -> runDatabaseMigration(driver, tables, after) },
 ) {
     private val candidate get() = File(database.path + ".schema-candidate")
     private fun transaction() = DatabaseInstallTransaction(root, database, keyFile,
@@ -40,13 +40,16 @@ internal class DatabaseSchemaUpgrade(
         check(database.isFile && keyFile.isFile) { "数据库或密钥缺失，待升级数据已保留" }
         var before: MigrationContentSnapshot? = null
         var sourceVersion: String? = null
+        var sourceSchema: Long? = null
         var migratingOpportunities = false
         try {
             open(database).useDriver { source ->
                 sourceVersion = version(source)
-                if (sourceVersion?.toLongOrNull() == DatabaseConfig.currentSchemaVersion &&
+                sourceSchema = sourceVersion?.toLongOrNull()
+                if (sourceSchema == DatabaseConfig.currentSchemaVersion &&
                     DatabaseSchemaInventory.missingObjects(source).isEmpty()) {
-                    if (fullCheck || progress.started || candidatePresent() ||
+                    // An uninstalled candidate is not a recovery journal and cannot have changed this DB.
+                    if (fullCheck || progress.started ||
                         sourceVersion != DatabaseConfig.currentSchemaVersion.toString()) verifyInstalled(source)
                     else databasePhase(DB_VALIDATE) {
                         DatabaseSchemaInventory.validateColumns(source, DatabaseConfig.currentSchemaVersion)
@@ -61,6 +64,13 @@ internal class DatabaseSchemaUpgrade(
                     progress.run(MIGRATE) { CanonicalV55Upgrade.apply(source, ::verifyInstalled) }
                     return
                 }
+                // A known local release rewrites only the news transport slots. Migrate the installed
+                // file inside the migration transaction instead of copying the whole database and
+                // reporting preparation steps. Unknown shapes and forced full checks keep the safe path.
+                if (sourceSchema != null && !fullCheck && !progress.started && knownLocalUpgrade(source, sourceSchema)) {
+                    upgradeInPlace(source, sourceSchema)
+                    return
+                }
                 progress.run(CHECK_SOURCE) {
                     if (sourceVersion == null) databasePhase(DB_VALIDATE) { DatabaseSchemaInventory.validate(source) }
                     requireSpace()
@@ -68,10 +78,10 @@ internal class DatabaseSchemaUpgrade(
                 }
                 before = progress.run(SNAPSHOT) { databasePhase(DB_SNAPSHOT) {
                     val settings = SettingRepository(DailySatoriDatabase(source))
-                    migratingOpportunities = sourceVersion?.toLongOrNull()?.let { it < 55 }
+                    migratingOpportunities = sourceSchema?.let { it < 55 }
                         ?: OpportunityArchiveMigration.hasLegacyData(settings)
                     val opportunities = if (migratingOpportunities) OpportunityArchiveMigration.read(settings) else null
-                    MigrationContentSnapshot.capture(source, opportunities)
+                    MigrationContentSnapshot.capture(source, opportunities, sourceSchema)
                 } }
                 progress.run(COPY) { databasePhase(DB_COPY) { export(source, candidate) } }
             }
@@ -80,14 +90,15 @@ internal class DatabaseSchemaUpgrade(
                 progress.run(MIGRATE) { databasePhase(DB_MIGRATE) { migrate(target) } }
                 progress.run(VERIFY_COPY) { verifyInstalled(target) }
                 progress.run(COMPARE_COPY) { databasePhase(DB_VALIDATE) {
-                    expected.requirePreserved(target, legacy = (sourceVersion?.toLongOrNull() ?: 38) < 38,
-                        migratedImages = sourceVersion?.toLongOrNull()?.let { it < 40 } == true,
-                        migratedTags = sourceVersion?.toLongOrNull()?.let { it < 41 } == true,
-                        migratedReminders = sourceVersion?.toLongOrNull()?.let { it < 42 } == true,
-                        migratedIdeas = sourceVersion?.toLongOrNull()?.let { it < 43 } == true,
-                        migratedAssistant = sourceVersion?.toLongOrNull()?.let { it < 44 } == true,
-                        migratedRetirement = sourceVersion?.toLongOrNull()?.let { it < 45 } == true,
-                        migratedOpportunities = migratingOpportunities)
+                    expected.requirePreserved(target, legacy = (sourceSchema ?: 38) < 38,
+                        migratedImages = sourceSchema?.let { it < 40 } == true,
+                        migratedTags = sourceSchema?.let { it < 41 } == true,
+                        migratedReminders = sourceSchema?.let { it < 42 } == true,
+                        migratedIdeas = sourceSchema?.let { it < 43 } == true,
+                        migratedAssistant = sourceSchema?.let { it < 44 } == true,
+                        migratedRetirement = sourceSchema?.let { it < 45 } == true,
+                        migratedOpportunities = migratingOpportunities,
+                        migratedNewsSources = sourceSchema?.let { it < 59 } == true)
                 } }
             }
             progress.run(COMPARE_SOURCE) {
@@ -104,8 +115,31 @@ internal class DatabaseSchemaUpgrade(
         }
     }
 
-    private fun candidatePresent() = listOf(candidate, File(database.parentFile, "daily_satori.encrypted-candidate")).any { file ->
-        listOf("", "-wal", "-shm", "-journal").any { File(file.path + it).exists() }
+    /** Only shapes the installed releases are known to produce qualify; anything else keeps the copy path. */
+    private fun knownLocalUpgrade(driver: SqlDriver, sourceSchema: Long): Boolean =
+        DatabaseConfig.currentSchemaVersion == NEWS_ONLY_TARGET && sourceSchema in NEWS_ONLY_SOURCES && runCatching {
+            check(DatabaseSchemaInventory.missingObjects(driver, sourceSchema).isEmpty())
+            DatabaseSchemaInventory.validateColumns(driver, sourceSchema)
+            // Existing objects do not prove the writes stay local: a trigger on a write target can
+            // rewrite unrelated rows. Released schemas define none there, so refuse and fall back.
+            check(!DatabaseSchemaInventory.hasTriggersOn(driver, IN_PLACE_WRITE_TABLES))
+        }.isSuccess
+
+    /**
+     * No whole-database snapshot, export or digest: the affected table is hashed before and verified
+     * inside the migration transaction, so a failed check rolls data and schema version back together.
+     */
+    private fun upgradeInPlace(driver: SqlDriver, sourceSchema: Long) {
+        val expected = MigrationContentSnapshot.captureNewsForUpgrade(driver, sourceSchema)
+        // Scoped: only these tables keep row-level relation and data checks; unrelated business rows
+        // are not scanned on a routine update. The captured digest proves the rewritten rows keep
+        // their identity, so no child row outside the scope can be orphaned.
+        databasePhase(DB_MIGRATE) {
+            migrateInPlace(driver, NEWS_TABLES) { target ->
+                MigrationContentSnapshot.requireNewsUpgraded(target, expected)
+            }
+        }
+        check(version(driver) == DatabaseConfig.currentSchemaVersion.toString()) { "数据库升级未完成" }
     }
 
     private fun verifyInstalled(driver: SqlDriver) = databasePhase(DB_VALIDATE) {
@@ -139,6 +173,17 @@ internal class DatabaseSchemaUpgrade(
 
     companion object {
         private const val SPACE_RESERVE = 16L * 1024 * 1024
+        // V56-V58 only rewrote the news transport slots. Keep this opt-in per target: a later schema
+        // must not inherit the shortcut for migrations that rewrite or discard other tables.
+        private const val NEWS_ONLY_TARGET = 59L
+        private val NEWS_ONLY_SOURCES = 56L..58L
+        /** The only tables V56-V59 rewrite; their constraints, references and rows are still verified. */
+        private val NEWS_TABLES = setOf("remote_news_source", "content_source_link")
+        /**
+         * Tables the in-place path actually writes rows to: the news subscription and the
+         * schema_version setting. content_source_link is only created, which fires no trigger.
+         */
+        private val IN_PLACE_WRITE_TABLES = setOf("remote_news_source", "setting")
 
         fun forContext(context: PlatformContext): DatabaseSchemaUpgrade {
             val factory = DatabaseDriverFactory(context)
@@ -153,3 +198,10 @@ internal class DatabaseSchemaUpgrade(
         }
     }
 }
+
+/** The copy path and the in-place path run exactly the same migration statements. */
+private fun runDatabaseMigration(
+    driver: SqlDriver,
+    tables: Set<String>? = null,
+    afterValidate: (SqlDriver) -> Unit = {},
+) = DatabaseMigration(driver, SettingRepository(DailySatoriDatabase(driver))).runMigrations(afterValidate, tables)

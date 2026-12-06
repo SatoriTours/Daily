@@ -18,10 +18,15 @@ class DatabaseMigration(
 ) {
     private val log = Logger.withTag("DBMigration")
 
-    fun runMigrations() {
+    /**
+     * [afterValidate] runs inside the migration transaction, before the version is committed.
+     * [tables] names the tables this call is allowed to rewrite, so those and only those keep
+     * per-row relation checks; null keeps the whole-database validation.
+     */
+    fun runMigrations(afterValidate: (SqlDriver) -> Unit = {}, tables: Set<String>? = null) {
         DiagnosticLog.diagnostics.emit(DiagnosticCode.OPERATION_START, DiagnosticSource.MIGRATION)
         try {
-            object : TransacterImpl(driver) {}.transaction { runMigrationsRecorded() }
+            object : TransacterImpl(driver) {}.transaction { runMigrationsRecorded(afterValidate, tables) }
             DiagnosticLog.diagnostics.emit(DiagnosticCode.OPERATION_END, DiagnosticSource.MIGRATION)
         } catch (failure: Exception) {
             DiagnosticLog.diagnostics.emit(DiagnosticCode.OPERATION_FAILED, DiagnosticSource.MIGRATION,
@@ -30,7 +35,7 @@ class DatabaseMigration(
         }
     }
 
-    private fun runMigrationsRecorded() {
+    private fun runMigrationsRecorded(afterValidate: (SqlDriver) -> Unit, tables: Set<String>?) {
         val storedVersion = settingRepo.get(SettingKeys.schemaVersion)
         if (storedVersion == null) {
             DatabaseSchemaInventory.validate(driver)
@@ -45,7 +50,7 @@ class DatabaseMigration(
 
         if (currentVersion == DatabaseConfig.currentSchemaVersion) {
             DatabaseSchemaRepair.repair(driver, currentVersion)
-            DatabaseSchemaInventory.validate(driver)
+            DatabaseSchemaInventory.validate(driver, tables = tables)
             log.i { "Database is up to date" }
             return
         }
@@ -54,7 +59,7 @@ class DatabaseMigration(
         // Missing business tables, columns, history or invalid relations still cannot be hidden.
         if (currentVersion >= 38) {
             DatabaseSchemaRepair.repair(driver, currentVersion)
-            DatabaseSchemaInventory.validate(driver,currentVersion)
+            DatabaseSchemaInventory.validate(driver, currentVersion, tables)
         }
 
         if (currentVersion < 1) {
@@ -190,7 +195,8 @@ class DatabaseMigration(
         if (currentVersion < 57) migrateV56ToV57()
         if (currentVersion < 58) migrateV57ToV58()
         if (currentVersion < 59) migrateV58ToV59()
-        DatabaseSchemaInventory.validate(driver)
+        DatabaseSchemaInventory.validate(driver, tables = tables)
+        afterValidate(driver)
 
         // Metadata commits only after the complete target is verified.
         settingRepo.upsert(SettingKeys.schemaVersion, DatabaseConfig.currentSchemaVersion.toString())
@@ -1294,9 +1300,8 @@ class DatabaseMigration(
      */
     /**
      * V57 -> V58: a news subscription keeps one address and credential per protocol. The active
-     * transport's stored values stay exactly where they were; the other slot starts empty rather than
-     * inheriting a token that was never meant for it. base_url/api_token keep mirroring the active
-     * mode so existing readers and sync keep working.
+     * transport receives the legacy address and its unambiguous credential. Existing protocol slots
+     * are preserved, and credentials are not copied into the unused transport.
      */
     /**
      * V58 -> V59: the first V58 line moved only the RSS address and left the legacy bearer token in the
@@ -1333,7 +1338,7 @@ class DatabaseMigration(
                 "UPDATE remote_news_source SET " +
                     "rss_url = CASE WHEN rss_url = '' THEN base_url ELSE rss_url END, " +
                     "rss_token = CASE WHEN rss_token = '' AND api_base_url = '' THEN api_token ELSE rss_token END, " +
-                    "api_token = CASE WHEN api_base_url = '' THEN '' ELSE api_token END " +
+                    "api_token = CASE WHEN rss_token = '' AND api_base_url = '' THEN '' ELSE api_token END " +
                     "WHERE transport != 'api'",
             )
         } catch (error: Exception) {

@@ -23,6 +23,42 @@ class DatabaseRelationDeviceTest {
         try { runBlocking { test(SandboxContext(app, root)) } } finally { root.deleteRecursively() }
     }
 
+    @Test fun encryptedV56WithRssCredentialCanOpenAfterUpgrade() = isolated { context ->
+        val platform = PlatformContext(context)
+        val factory = DatabaseDriverFactory(platform)
+        DatabaseBootstrap.prepare(platform)
+        val wrappedKey = File(DatabaseKeyStore(platform).storagePath()).readBytes()
+        factory.createDriver().use { driver ->
+            driver.execute(null, "DROP TABLE content_source_link", 0)
+            for (column in listOf("transport", "rss_url", "rss_token", "api_base_url")) {
+                driver.execute(null, "ALTER TABLE remote_news_source DROP COLUMN $column", 0)
+            }
+            driver.execute(null, """
+                INSERT INTO remote_news_source(name,base_url,api_token,created_at,updated_at)
+                VALUES ('fixture','https://rss.example/feed','fixture-rss-credential',1,2)
+            """.trimIndent(), 0)
+            driver.execute(null, "UPDATE setting SET value='56' WHERE key='schema_version'", 0)
+            DailySatoriDatabase(driver).dailySatoriQueries.insertDiary("upgrade-fixture", null, 1, 2)
+        }
+
+        // A failed earlier attempt only leaves an unused candidate copy; it must not force a full check.
+        val staleCandidate = File(context.getDatabasePath("daily_satori.db").path + ".schema-candidate")
+            .apply { writeText("interrupted copy") }
+        val steps = mutableListOf<PreparationStep>()
+        DatabaseBootstrap.prepare(platform) { progress -> progress.current?.let(steps::add) }
+
+        factory.createDriver().use { driver ->
+            assertEquals("59", DeviceFixture.scalar(driver, "SELECT value FROM setting WHERE key='schema_version'"))
+            assertEquals("fixture-rss-credential", DeviceFixture.scalar(driver, "SELECT rss_token FROM remote_news_source"))
+            assertEquals("", DeviceFixture.scalar(driver, "SELECT api_token FROM remote_news_source"))
+            assertEquals("upgrade-fixture", DeviceFixture.scalar(driver, "SELECT content FROM diary"))
+        }
+        assertContentEquals(wrappedKey, File(DatabaseKeyStore(platform).storagePath()).readBytes())
+        assertTrue(steps.isEmpty(), "known local upgrade must not report preparation steps: $steps")
+        assertTrue(staleCandidate.isFile, "an untouched candidate copy belongs to no recovery journal")
+        DatabaseBootstrap.prepare(platform) { error("already compatible: ${it.current}") }
+    }
+
     @Test fun currentRestoreRollbackCannotForgetFullCheckAfterJournalRetirement() = isolated { ctx ->
         val p = PlatformContext(ctx)
         DatabaseBootstrap.prepare(p)
