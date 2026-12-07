@@ -97,15 +97,16 @@ data class RemoteFeedHistoryState(
     val target: Int? get() = targetCount.takeIf { it > 0 }
 }
 
-/** Per-run ceiling of the history walk; it is never the cumulative incremental gap ceiling. */
+/** Per-round bounds of the history walk; they are never the cumulative incremental gap ceilings. */
 data class RemoteFeedHistoryBudget(
     val maxPages: Int = 8,
     val maxRequests: Int = 9,
-    val maxBytes: Int = 4_000_000,
     val maxDurationMillis: Long = 20_000,
     /**
-     * Largest single document the fetch layer accepts. A page above this ceiling is unreadable in every
-     * later round too, which is what separates it from a round that merely ran out of bytes.
+     * Largest single document the fetch layer accepts, applied to every page of a round on its own: a page
+     * that fit never shrinks the bytes available to the next one, and the round is not charged for them
+     * again. A page above this ceiling is unreadable in every later round too, which is what separates it
+     * from a round that merely ran out of pages, requests or time.
      */
     val maxDocumentBytes: Int = 4_000_000,
 )
@@ -205,7 +206,6 @@ class RemoteFeedHistoryImportService(
         val startedAt = TimeSource.Monotonic.markNow()
         var requests = 0
         var pages = 0
-        var pageBytes = 0
         var importedThisRound = 0
         var message: String? = null
         val visited = mutableSetOf<String>()
@@ -225,7 +225,7 @@ class RemoteFeedHistoryImportService(
         val resumeUrl = state.lastPageUrl
         if (resumeUrl != null && state.cursorUrl != null) {
             if (stillOwned() == null) return stopHere()
-            when (val check = read(config, resumeUrl, budget, startedAt, requests, pageBytes)) {
+            when (val check = read(config, resumeUrl, budget, startedAt, requests)) {
                 is HistoryRead.Exhausted -> {
                     return outcomeOf(state, message = "本轮历史预算已用尽，稍后继续", pending = false)
                 }
@@ -288,7 +288,7 @@ class RemoteFeedHistoryImportService(
                 message = "本轮历史分页预算已用尽，稍后继续"
                 break
             }
-            val read = read(config, cursor, budget, startedAt, requests, pageBytes)
+            val read = read(config, cursor, budget, startedAt, requests)
             when (read) {
                 is HistoryRead.Exhausted -> {
                     message = "本轮历史预算已用尽，稍后继续"
@@ -318,7 +318,6 @@ class RemoteFeedHistoryImportService(
                 is HistoryRead.Page -> {
                     requests += 1
                     pages += 1
-                    pageBytes += read.page.bytes
                     val page = read.page
                     val next = remoteFeedFollowableUrl(remoteFeedOlderDocumentUrl(page, mode), entryUrl)
                     if (next != null && next == cursor) {
@@ -458,7 +457,7 @@ class RemoteFeedHistoryImportService(
         /** One page above the single-document ceiling: no later round can read it either. */
         class Oversized(val message: String) : HistoryRead
 
-        /** The round's own byte/time/request budget is gone; the same page stays readable next round. */
+        /** The round's own page/request/time budget is gone; the same page stays readable next round. */
         data object Exhausted : HistoryRead
     }
 
@@ -468,24 +467,23 @@ class RemoteFeedHistoryImportService(
         budget: RemoteFeedHistoryBudget,
         startedAt: TimeSource.Monotonic.ValueTimeMark,
         requests: Int,
-        consumedBytes: Int,
     ): HistoryRead {
         val remainingMillis = budget.maxDurationMillis - startedAt.elapsedNow().inWholeMilliseconds
-        val remainingBytes = budget.maxBytes - consumedBytes
-        if (requests >= budget.maxRequests || remainingMillis <= 0 || remainingBytes <= 0) return HistoryRead.Exhausted
-        // The fetch layer can only be told how much of this round is left, so a too-large answer is not yet
-        // a verdict on the document: at the single-document ceiling it is unreadable for good, below it the
-        // round simply had too few bytes left and the next round reads the same page.
-        val limit = minOf(remainingBytes, budget.maxDocumentBytes)
+        if (requests >= budget.maxRequests || remainingMillis <= 0) return HistoryRead.Exhausted
+        // Every document of a round is fetched with the full single-document ceiling: the bytes a page
+        // already used are never taken away from the next page, so a too-large answer is a verdict on that
+        // one document and nothing else.
+        val limit = budget.maxDocumentBytes
         return when (val result = remoteNews.fetchFeedPage(config, url, remainingMillis, limit)) {
             is RemoteNewsResult.Success -> HistoryRead.Page(result.value)
-            is RemoteNewsResult.Failure -> when {
-                result.code != REMOTE_FEED_TOO_LARGE -> HistoryRead.Failed(result.message, result.transient)
-                limit < budget.maxDocumentBytes -> HistoryRead.Exhausted
-                else -> HistoryRead.Oversized(
-                    "该文档超过单页读取上限（" + budget.maxDocumentBytes + " 字节），无法继续补全",
-                )
-            }
+            is RemoteNewsResult.Failure ->
+                if (result.code != REMOTE_FEED_TOO_LARGE) {
+                    HistoryRead.Failed(result.message, result.transient)
+                } else {
+                    HistoryRead.Oversized(
+                        "该文档超过单页读取上限（" + limit + " 字节），无法继续补全",
+                    )
+                }
         }
     }
 

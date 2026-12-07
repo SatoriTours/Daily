@@ -320,25 +320,27 @@ class RemoteFeedHistoryImportTest {
     }
 
     @Test
-    fun aRoundThatRanOutOfBytesContinuesTheSameWalk() = runBlocking {
+    fun everyDocumentOfARoundGetsTheFullByteCeilingInsteadOfSharingOne() = runBlocking {
         Harness(RemoteFeedHistoryStrategy.ALL_HISTORY).use { h ->
+            val limit = 20_000
+            // Each older document stays clearly below the single-document ceiling, while both together
+            // exceed it: a page that fit must never shrink the budget of the next page.
+            val padding = limit - 1_000 - paged((80 downTo 61).toList(), next = PAGE2).encodeToByteArray().size
             h.page(ENTRY, paged((100 downTo 81).toList(), next = PAGE1))
-            h.page(PAGE1, paged((80 downTo 61).toList(), next = PAGE2))
-            h.page(PAGE2, paged((60 downTo 41).toList(), padding = 1_000))
+            h.page(PAGE1, paged((80 downTo 61).toList(), next = PAGE2, padding = padding))
+            h.page(PAGE2, paged((60 downTo 41).toList(), padding = padding))
+            assertTrue(h.pageBytes(PAGE1) < limit, "the first page fits on its own")
+            assertTrue(h.pageBytes(PAGE2) < limit, "the second page fits on its own")
+            assertTrue(h.pageBytes(PAGE1) + h.pageBytes(PAGE2) > limit, "together they exceed one page ceiling")
 
-            val first = h.round(RemoteFeedHistoryBudget(maxBytes = 6_000))
-
-            val short = assertNotNull(h.history())
-            assertEquals(RemoteFeedHistoryStatus.RUNNING, short.status, "a short round is not a failure")
-            assertEquals(1, short.pagesRead, "only the page that really fit is counted")
-            assertTrue(short.lastError.isEmpty())
-            assertTrue(first.historyPending, "the same walk continues in the next bounded round")
-
-            h.round()
+            val first = h.round(RemoteFeedHistoryBudget(maxDocumentBytes = limit))
 
             val done = assertNotNull(h.history())
             assertEquals(RemoteFeedHistoryStatus.COMPLETE, done.status)
-            assertEquals(60, h.count(), "the page that did not fit is stored once, never twice")
+            assertEquals(2, done.pagesRead, "both pages are read and stored by the same round")
+            assertEquals(60, h.count(), "nothing is deferred to another round")
+            assertTrue(done.lastError.isEmpty())
+            assertFalse(first.historyPending, "the round finishes the walk instead of asking for a continuation")
             (41..100).forEach { assertTrue(h.stored(it), "entry " + it + " is stored") }
         }
     }
@@ -428,6 +430,9 @@ class RemoteFeedHistoryImportTest {
         fun page(path: String, body: String) {
             pages[path] = PageResponse(200, body)
         }
+
+        /** Size of one served document in the bytes the fetch layer counts against its ceiling. */
+        fun pageBytes(path: String): Int = pages.getValue(path).body.encodeToByteArray().size
 
         /** Descending entries split over [totalPages] documents, each linked to the next one. */
         fun chain(newest: Int, totalPages: Int, pageSize: Int = 50) {
