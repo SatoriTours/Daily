@@ -14,6 +14,7 @@ import com.dailysatori.service.remotenews.RemoteArticleSyncProgress
 import com.dailysatori.service.remotenews.RemoteNewsApiSyncService
 import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.service.remotenews.RemoteFeedHistoryPolicy
+import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.remotenews.RemoteFeedSourceSyncService
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
@@ -85,6 +86,8 @@ class RemoteArticleSyncTaskHandler(
         val historyContinuations = mutableListOf<Long>()
         var historyPendingSources = 0
         var historyTransientSources = 0
+        // Sources whose stored work cannot advance without a user or publisher change.
+        var permanentSources = 0
 
         reporter.report(0, runSources.size.toLong(), "准备同步远程文章", checkpointJson = """{"mode":"${payload.mode}"}""")
         runSources.forEachIndexed { index, source ->
@@ -112,6 +115,7 @@ class RemoteArticleSyncTaskHandler(
                         historyContinuations += source.id
                     }
                     if (shared.value.historyTransient) historyTransientSources += 1
+                    if (shared.value.gapBlocked || shared.value.historyOversize) permanentSources += 1
                 }
                 // Another task already synced this source: the source is in the repository, not refetched.
                 // An open history walk still needs its next bounded round, so it is chained explicitly
@@ -143,19 +147,26 @@ class RemoteArticleSyncTaskHandler(
             // A readable entry document must not hide a failing history page: the bounded task retry is
             // the recovery path, so it is forced even when every source entry document was stored.
             forceRetry = historyTransientSources > 0,
+            permanentSources = permanentSources,
         )
-        if (outcome !is AsyncTaskExecutionResult.Success) return outcome
-        if (payload.mode == MODE_HISTORY && payload.sourceId != null) {
-            // One bounded history round per task: continue itself while it stored pages and the source
-            // still has unread history. The same task row carries the progress, so no task is swallowed.
-            return if (payload.sourceId in historyContinuations) {
-                AsyncTaskExecutionResult.Yield(HISTORY_CONTINUATION_DELAY_MS)
-            } else {
+        return when (
+            val followUp = remoteArticleSyncFollowUp(
+                mode = payload.mode,
+                sourceId = payload.sourceId,
+                continuations = historyContinuations,
+                outcome = outcome,
+                delayMillis = HISTORY_CONTINUATION_DELAY_MS,
+            )
+        ) {
+            is RemoteArticleSyncFollowUp.Enqueue -> {
+                // Per-source rounds are scheduled before the aggregate result is returned: one blocked or
+                // permanently failed source never stops another source's next bounded round.
+                followUp.sourceIds.forEach(::enqueueHistoryContinuation)
                 outcome
             }
+            is RemoteArticleSyncFollowUp.Yield -> AsyncTaskExecutionResult.Yield(followUp.delayMillis)
+            RemoteArticleSyncFollowUp.None -> outcome
         }
-        historyContinuations.forEach(::enqueueHistoryContinuation)
-        return outcome
     }
 
     /**
@@ -197,6 +208,10 @@ class RemoteArticleSyncTaskHandler(
         val historyTransient: Boolean = false,
         /** The history round failed; the reason is part of [failures]. */
         val historyFailed: Boolean = false,
+        /** The incremental gap cannot continue until the publisher or the user changes something. */
+        val gapBlocked: Boolean = false,
+        /** The first-import walk stopped on a document no later round can read. */
+        val historyOversize: Boolean = false,
     )
 
     /**
@@ -316,6 +331,8 @@ class RemoteArticleSyncTaskHandler(
                 historyPending = sync.historyPending,
                 historyTransient = sync.historyTransient,
                 historyFailed = sync.historyFailed,
+                gapBlocked = sync.blocked,
+                historyOversize = sync.historyStatus == RemoteFeedHistoryStatus.OVERSIZE,
             )
         }
         is RemoteNewsResult.Failure -> SourceFetch(
@@ -336,6 +353,35 @@ class RemoteArticleSyncTaskHandler(
         /** Small pause between bounded rounds keeps a long backfill from hammering the publisher. */
         const val HISTORY_CONTINUATION_DELAY_MS = 2_000L
     }
+}
+
+/** What one finished sync run must do next; continuation belongs to each source, not to the batch. */
+internal sealed interface RemoteArticleSyncFollowUp {
+    data class Enqueue(val sourceIds: List<Long>) : RemoteArticleSyncFollowUp
+    data class Yield(val delayMillis: Long) : RemoteArticleSyncFollowUp
+    data object None : RemoteArticleSyncFollowUp
+}
+
+/**
+ * A source-scoped history round yields itself while it can still progress; a batch run enqueues every
+ * source that still has unread documents, even when the batch result is a permanent failure for another
+ * source. A blocked walk is simply absent from [continuations], so it is never yielded again.
+ */
+internal fun remoteArticleSyncFollowUp(
+    mode: String,
+    sourceId: Long?,
+    continuations: List<Long>,
+    outcome: AsyncTaskExecutionResult,
+    delayMillis: Long,
+): RemoteArticleSyncFollowUp = when {
+    mode == RemoteArticleSyncTaskHandler.MODE_HISTORY && sourceId != null ->
+        if (sourceId in continuations && outcome is AsyncTaskExecutionResult.Success) {
+            RemoteArticleSyncFollowUp.Yield(delayMillis)
+        } else {
+            RemoteArticleSyncFollowUp.None
+        }
+    continuations.isEmpty() -> RemoteArticleSyncFollowUp.None
+    else -> RemoteArticleSyncFollowUp.Enqueue(continuations)
 }
 
 internal fun remoteArticleSyncHistoryTaskKey(sourceId: Long, controlEpoch: Long): String =
@@ -360,10 +406,20 @@ internal fun remoteArticleSyncOutcome(
     retryable: Boolean,
     /** A failure that must use the bounded retry even when another part of the same run succeeded. */
     forceRetry: Boolean = false,
+    /**
+     * Sources left in a state no later run can advance (a blocked incremental gap, a document above the
+     * single-page ceiling). They end the task as a failure with their reason instead of a silent success.
+     */
+    permanentSources: Int = 0,
 ): AsyncTaskExecutionResult = when {
     forceRetry -> AsyncTaskExecutionResult.RetryableFailure(
         "remote_article_sync_failed",
         failures.joinToString("\n"),
+    )
+    // Some sources finished while others cannot continue: never report that as a clean success.
+    permanentSources > 0 -> AsyncTaskExecutionResult.PermanentFailure(
+        "remote_article_sync_partial",
+        failures.joinToString("\n") + "\n这些来源已停止自动继续，需要先处理上面的原因",
     )
     successfulSources > 0 || failures.isEmpty() -> AsyncTaskExecutionResult.Success(resultJson)
     retryable -> AsyncTaskExecutionResult.RetryableFailure("remote_article_sync_failed", failures.joinToString("\n"))

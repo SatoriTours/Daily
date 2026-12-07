@@ -344,6 +344,7 @@ class RemoteNewsSettingsTextTest {
             api_token = "token",
             enabled = 1,
             history_policy = "all_history",
+            transport_capability = "both",
             transport = "rss",
             rss_url = "",
             rss_token = "",

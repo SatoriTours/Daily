@@ -6,6 +6,7 @@ import androidx.compose.material3.DropdownMenuItem
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,6 +41,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,7 +79,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dailysatori.service.contentsource.ContentTransportMode
+import com.dailysatori.service.remotenews.RemoteNewsApiSyncService
 import com.dailysatori.service.i18n.I18nService
+import com.dailysatori.ui.feature.settings.contentsources.ContentTransportPicker
+import com.dailysatori.ui.feature.settings.contentsources.choiceTitleKey
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStrategy
 import com.dailysatori.shared.db.Remote_news_source
@@ -204,6 +211,7 @@ private fun RemoteNewsSourceListPage(
                         syncedCountText = remoteNewsSourceSyncedCountText(source, state),
                         syncWork = state.syncWorkBySourceId[source.id],
                         historyUi = state.historyBySourceId[source.id],
+                        incrementalUi = state.incrementalBySourceId[source.id],
                         onClick = { viewModel.openEdit(source) },
                         onSync = { viewModel.syncSource(source.id) },
                         onCancelSync = { viewModel.cancelSync(source.id) },
@@ -313,11 +321,12 @@ private fun RemoteNewsSourceListHeader(sourceCount: Int) {
 }
 
 @Composable
-private fun RemoteNewsSourceRow(
+internal fun RemoteNewsSourceRow(
     source: Remote_news_source,
     syncedCountText: String,
     syncWork: RemoteNewsSyncWorkUi?,
     historyUi: RemoteNewsHistoryUi?,
+    incrementalUi: RemoteNewsIncrementalUi?,
     onClick: () -> Unit,
     onSync: () -> Unit,
     onCancelSync: () -> Unit,
@@ -357,16 +366,19 @@ private fun RemoteNewsSourceRow(
                 }
                 RemoteNewsStatusPill(source = source, syncWork = syncWork)
             }
-            if (historyUi != null && historyUi.status != RemoteFeedHistoryStatus.OFF) {
+            // A JSON API subscription has no feed documents: it must not show a backfill it cannot run.
+            val rssTransport = !RemoteNewsApiSyncService.isApiTransport(source.transport)
+            incrementalUi?.takeIf { rssTransport && it.visible }?.let { gap ->
+                // The card only mirrors the state the view model computed for this source (enabled + the
+                // real linked pull side); it never guesses an action of its own.
+                RemoteNewsIncrementalLine(gap = gap, onContinue = onSync)
+            }
+            if (rssTransport && historyUi != null && historyUi.status != RemoteFeedHistoryStatus.OFF) {
                 RemoteNewsHistoryLine(historyUi)
             }
-            remoteNewsHistoryErrorText(historyUi)?.let { reason ->
-                Text(
-                    reason,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+            // The real reason stays available, but it is technical detail: folded by default so the
+            // card keeps its counts and one primary action readable.
+            remoteNewsHistoryErrorText(historyUi)?.let { reason -> RemoteNewsHistoryDetails(reason) }
             if (syncing) {
                 RemoteNewsSyncProgressBox(syncWork)
             }
@@ -390,7 +402,11 @@ private fun RemoteNewsSourceRow(
                     Icon(Icons.Default.Refresh, contentDescription = null)
                     Text(remoteNewsSyncActionLabel(syncWork))
                 }
-                val historyAction = remoteNewsHistoryAction(historyUi, source.enabled == 1L)
+                val historyAction = if (rssTransport) {
+                    remoteNewsHistoryAction(historyUi, source.enabled == 1L)
+                } else {
+                    RemoteNewsHistoryAction.NONE
+                }
                 if (historyAction != RemoteNewsHistoryAction.NONE) {
                     // Compact intrinsic width: a narrow screen must never break the label into two lines.
                     OutlinedButton(
@@ -502,6 +518,81 @@ private fun RemoteNewsSyncProgressBox(work: RemoteNewsSyncWorkUi) {
     }
 }
 
+/** Folded technical reason of a stopped or failing walk; never the first thing on the card. */
+@Composable
+private fun RemoteNewsHistoryDetails(reason: String) {
+    var expanded by rememberSaveable(reason) { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = if (expanded) "收起技术详情" else "技术详情",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(RoundedCornerShape(Radius.xs))
+                .clickable { expanded = !expanded }
+                .padding(vertical = Spacing.xxs, horizontal = Spacing.xs),
+        )
+        if (expanded) {
+            Text(
+                reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = Spacing.xs),
+            )
+        }
+    }
+}
+
+/**
+ * The stored incremental catch-up: a bounded gap that another sync continues, or one that needs the
+ * user first. It is deliberately separate from the first-import history walk.
+ */
+@Composable
+internal fun RemoteNewsIncrementalLine(
+    gap: RemoteNewsIncrementalUi,
+    onContinue: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(RoundedCornerShape(Radius.circular))
+                .background(
+                    if (gap.blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                ),
+        )
+        Text(
+            text = if (gap.blocked) "增量：不可继续" else "增量：可从上次继续",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (gap.blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+        )
+        if (gap.pagesRead > 0) {
+            Text(
+                "已读 " + gap.pagesRead + " 页",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        // Only a source that really pulls right now may continue; a disabled or paused side keeps its
+        // stored cursor but is offered no action here.
+        if (!gap.blocked && gap.canContinue) {
+            TextButton(onClick = onContinue, contentPadding = PaddingValues(horizontal = Spacing.s, vertical = Spacing.xxs)) {
+                Text("继续", maxLines = 1, softWrap = false)
+            }
+        }
+    }
+    if (gap.blocked) {
+        RemoteNewsHistoryDetails(gap.reason.ifBlank { "该订阅的增量链已停止，需要先处理上面的原因" })
+    }
+}
+
 /** One compact line: walk state, imported count and page count; never an unknown-total percentage. */
 @Composable
 private fun RemoteNewsHistoryLine(ui: RemoteNewsHistoryUi) {
@@ -545,8 +636,8 @@ private fun RemoteNewsHistoryLine(ui: RemoteNewsHistoryUi) {
 @Composable
 private fun RemoteNewsSourceDetails(source: Remote_news_source, syncedCountText: String) {
     // While a sync runs, the progress card already carries the stage and source progress; this card stays idle-only.
+    // The status pill already says whether the subscription is enabled; repeat neither it nor the name.
     val lines = listOf(
-        "同步状态" to if (source.enabled == 1L) "已启用" else "已停用",
         "同步记录" to syncedCountText,
         "首次导入范围" to remoteNewsSourceHistoryRangeText(source),
     )
@@ -775,21 +866,33 @@ private fun RemoteNewsTransportPicker(
     viewModel: RemoteNewsSettingsViewModel,
 ) {
     val i18n: I18nService = koinInject()
+    val selected = if (state.apiTransport) ContentTransportMode.API else ContentTransportMode.RSS
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        Text(i18n.t("content_sources.news_transport_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            if (state.apiTransport) {
-                OutlinedButton(onClick = { viewModel.updateTransport(com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS) }, enabled = !state.busy) {
-                    Text(i18n.t("content_sources.news_transport_to_rss"))
-                }
-                Button(onClick = {}, enabled = false) { Text(i18n.t("content_sources.news_transport_current_api")) }
+        // The same picker as the add flow: the protocol is a choice inside one source, and the save
+        // action validates the selected protocol before it becomes current.
+        ContentTransportPicker(
+            // A custom feed address is RSS only; the option list must match what this source can do.
+            transports = if (state.apiOptionAvailable) {
+                listOf(ContentTransportMode.API, ContentTransportMode.RSS)
             } else {
-                Button(onClick = {}, enabled = false) { Text(i18n.t("content_sources.news_transport_current_rss")) }
-                OutlinedButton(onClick = { viewModel.updateTransport(com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API) }, enabled = !state.busy) {
-                    Text(i18n.t("content_sources.news_transport_to_api"))
+                listOf(ContentTransportMode.RSS)
+            },
+            selected = selected,
+            title = i18n.t("content_sources.transport_title"),
+            label = { i18n.t(it.choiceTitleKey) },
+            onSelect = { mode ->
+                if (mode != selected) {
+                    viewModel.updateTransport(
+                        if (mode == ContentTransportMode.API) {
+                            com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API
+                        } else {
+                            com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS
+                        },
+                    )
                 }
-            }
-        }
+            },
+            enabled = !state.busy,
+        )
         Text(
             if (state.apiTransport) i18n.t("content_sources.news_transport_hint_api")
             else i18n.t("content_sources.news_transport_hint_rss"),

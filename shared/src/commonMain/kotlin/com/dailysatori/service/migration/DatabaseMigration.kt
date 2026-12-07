@@ -195,6 +195,7 @@ class DatabaseMigration(
         if (currentVersion < 57) migrateV56ToV57()
         if (currentVersion < 58) migrateV57ToV58()
         if (currentVersion < 59) migrateV58ToV59()
+        if (currentVersion < 60) migrateV59ToV60()
         DatabaseSchemaInventory.validate(driver, tables = tables)
         afterValidate(driver)
 
@@ -1309,6 +1310,19 @@ class DatabaseMigration(
      * unambiguously the RSS credential: move it back. Anything else (a configured API address, an API
      * subscription, an already filled RSS token) is data and is left untouched.
      */
+    /**
+     * Subscriptions stored before this version never recorded which protocols they can use. The column
+     * is added with both protocols, so an existing address is never narrowed by guessing its shape.
+     */
+    internal fun migrateV59ToV60() {
+        try {
+            addColumnIfMissing("remote_news_source", "transport_capability", "TEXT NOT NULL DEFAULT 'both'")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V59 -> V60: news transport capability" }
+            throw error
+        }
+    }
+
     internal fun migrateV58ToV59() {
         try {
             runSql(

@@ -356,6 +356,8 @@ val viewModelModule: Module = module {
             asyncTaskScheduler = get(),
             remoteNewsService = get(),
             historyRepo = get(),
+            syncStateRepo = get(),
+            linkRepo = get(),
         )
     }
     viewModel {
@@ -366,6 +368,7 @@ val viewModelModule: Module = module {
             remoteArticleRepo = get(),
             linkRepo = get(),
             linkService = get(),
+            historyRepo = get(),
             hotNewsService = get(),
         )
     }

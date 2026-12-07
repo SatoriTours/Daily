@@ -51,6 +51,9 @@ import com.dailysatori.ui.feature.settings.skills.SkillSettingsScreen
 import com.dailysatori.ui.theme.*
 import org.koin.compose.koinInject
 
+/** Section marker of a platform opened from the add entry, so saving also enables it. */
+private const val ADD_PLATFORM_PREFIX = "add:"
+
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -74,10 +77,22 @@ fun SettingsScreen(
     }
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
     var section by rememberSaveable { mutableStateOf<String?>(null) }
+    var openedFrom by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     val scrollState = rememberScrollState()
     val rootBack = onBack
-    val childBack = { currentPage = currentPage.parent(); section = null }
-    val navigate: (SettingsDestination) -> Unit = { currentPage = it.page; section = it.section }
+    val pageState = SettingsPageState(currentPage, section, openedFrom)
+    val childBack = {
+        val next = pageState.back()
+        currentPage = next.page
+        section = next.section
+        openedFrom = next.openedFrom
+    }
+    val navigate: (SettingsDestination) -> Unit = { destination ->
+        val next = pageState.open(destination.page, destination.section)
+        currentPage = next.page
+        section = next.section
+        openedFrom = next.openedFrom
+    }
     BackHandler(enabled = currentPage != SettingsPage.MAIN, onBack = childBack)
     BackHandler(enabled = currentPage == SettingsPage.MAIN && rootBack != null) { rootBack?.invoke() }
 
@@ -119,9 +134,22 @@ fun SettingsScreen(
                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                 onOpenExternalSource = onOpenExternalSource,
                 onOpenNewsSource = onOpenNewsSource,
-                onOpenHotNews = { navigate(SettingsDestination(SettingsPage.HOT_NEWS)) },
+                onOpenHotNews = { platformKey ->
+                    if (platformKey == null) {
+                        navigate(SettingsDestination(SettingsPage.HOT_NEWS))
+                    } else {
+                        navigate(SettingsDestination(SettingsPage.HOT_NEWS, platformKey))
+                    }
+                },
+                onAddPlatformSource = { platformKey ->
+                    navigate(SettingsDestination(SettingsPage.HOT_NEWS, ADD_PLATFORM_PREFIX + platformKey))
+                },
             )
-            SettingsPage.HOT_NEWS -> HotNewsSettingsScreen(onBack = childBack)
+            SettingsPage.HOT_NEWS -> HotNewsSettingsScreen(
+                onBack = childBack,
+                initialPlatform = section?.removePrefix(ADD_PLATFORM_PREFIX)?.takeIf { it.isNotBlank() },
+                adding = section?.startsWith(ADD_PLATFORM_PREFIX) == true,
+            )
             SettingsPage.REMOTE_NEWS -> RemoteNewsSettingsScreen(
                 onBack = childBack,
                 onOpenArticleAiTasks = onOpenArticleAiTasks,

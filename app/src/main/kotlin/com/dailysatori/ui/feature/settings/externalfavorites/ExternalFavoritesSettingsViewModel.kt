@@ -105,6 +105,8 @@ data class ExternalFavoriteSyncWorkUi(
     val existingItems: Int = 0,
     val latestComplete: Boolean = false,
     val resultMessage: String = "",
+    /** The feed declares its own further documents, so this run has no fixed total page count. */
+    val pagesUnbounded: Boolean = false,
 ) {
     val active: Boolean get() = state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING
 }
@@ -230,7 +232,7 @@ class ExternalFavoritesSettingsViewModel(
         )
     }
 
-    fun previewGitHubRss() {
+    fun previewGitHubRss(sourceId: Long? = null) {
         val service = gitHubRssSwitchService ?: return
         val snapshot = _state.value
         val url = snapshot.gitHubRssUrl.trim()
@@ -242,8 +244,10 @@ class ExternalFavoritesSettingsViewModel(
         _state.update { it.copy(switchingTransport = true, message = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val sourceId = snapshot.editingSourceId
-                if (sourceId == null) service.previewNew(url, token) else service.preview(sourceId, url, token)
+                // A focused source keeps its own id, so its RSS preview is bound to that row and the
+                // confirmation switches it instead of creating a second subscription.
+                val targetId = sourceId ?: snapshot.editingSourceId
+                if (targetId == null) service.previewNew(url, token) else service.preview(targetId, url, token)
             }
             when (result) {
                 is com.dailysatori.service.externalfavorites.GitHubRssPreviewResult.Success -> _state.update {
@@ -265,7 +269,7 @@ class ExternalFavoritesSettingsViewModel(
         }
     }
 
-    fun confirmGitHubRss(onSwitched: () -> Unit = {}) {
+    fun confirmGitHubRss(sourceId: Long? = null, onSwitched: () -> Unit = {}) {
         val service = gitHubRssSwitchService ?: return
         val snapshot = _state.value
         val preview = snapshot.gitHubRssPreview ?: return
@@ -274,7 +278,7 @@ class ExternalFavoritesSettingsViewModel(
         _state.update { it.copy(switchingTransport = true) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val editingId = snapshot.editingSourceId
+                val editingId = sourceId ?: snapshot.editingSourceId
                 if (editingId == null) {
                     service.createFromPreview(preview.token, url, token, confirmed = true)
                 } else {
@@ -317,7 +321,12 @@ class ExternalFavoritesSettingsViewModel(
     }
 
     /** Switches a GitHub source back to the REST API; the stored token is required and kept. */
-    fun switchGitHubToApi(sourceId: Long, claimLocalAccount: Boolean = false, onSwitched: () -> Unit = {}) {
+    fun switchGitHubToApi(
+        sourceId: Long,
+        claimLocalAccount: Boolean = false,
+        onSwitched: () -> Unit = {},
+        apiToken: String? = null,
+    ) {
         val service = gitHubRssSwitchService ?: return
         val source = sourceRepo.getById(sourceId)
         _state.update { it.copy(switchingTransport = true) }
@@ -328,6 +337,7 @@ class ExternalFavoritesSettingsViewModel(
                     confirmed = true,
                     claimLocalAccount = claimLocalAccount,
                     verifiedAccountName = source?.account_name?.takeIf { !it.equals("RSS", true) },
+                    apiToken = apiToken ?: _state.value.gitHubToken.trim().takeIf { it.isNotEmpty() },
                 )
             }
             val message = when (result) {
@@ -541,7 +551,7 @@ class ExternalFavoritesSettingsViewModel(
             state.copy(
                 syncingSourceId = sourceId,
                 message = null,
-                syncWorkBySourceId = state.syncWorkBySourceId + (sourceId to externalFavoriteQueuedSyncWork(mode)),
+                syncWorkBySourceId = state.syncWorkBySourceId + (sourceId to externalFavoriteQueuedSyncWork()),
             )
         }
         observeSyncWork(sourceId, mode)
@@ -557,7 +567,7 @@ class ExternalFavoritesSettingsViewModel(
                         syncWorkBySourceId = if (taskId == null) {
                             it.syncWorkBySourceId
                         } else {
-                            val current = it.syncWorkBySourceId[sourceId] ?: externalFavoriteQueuedSyncWork(mode)
+                            val current = it.syncWorkBySourceId[sourceId] ?: externalFavoriteQueuedSyncWork()
                             it.syncWorkBySourceId + (sourceId to current.copy(taskId = taskId))
                         },
                         sources = loadUiSources(),
@@ -692,17 +702,19 @@ fun externalFavoriteSyncWorkFromAsyncTask(task: Async_task): ExternalFavoriteSyn
         existingItems = externalFavoriteTaskCheckpointLong(task.checkpoint_json, "existingItems")?.toInt() ?: 0,
         latestComplete = externalFavoriteTaskCheckpointBoolean(task.checkpoint_json, "latestComplete") ?: false,
         resultMessage = task.progress_message,
+        pagesUnbounded = externalFavoriteTaskCheckpointBoolean(task.checkpoint_json, "unbounded") ?: false,
     )
 }
 
-private fun externalFavoriteQueuedSyncWork(mode: FavoriteSyncMode = FavoriteSyncMode.sync): ExternalFavoriteSyncWorkUi =
+private fun externalFavoriteQueuedSyncWork(): ExternalFavoriteSyncWorkUi =
     ExternalFavoriteSyncWorkUi(
         createdAt = Clock.System.now().toEpochMilliseconds(),
         state = WorkInfo.State.ENQUEUED,
         pagesSeen = 0,
-        maxPages = externalFavoriteDefaultMaxPages(mode),
+        maxPages = PENDING_PAGES_PLACEHOLDER,
         itemsSeen = 0,
         phase = "",
+        pagesUnbounded = true,
     )
 
 private fun AsyncTaskStatus.toWorkInfoState(): WorkInfo.State = when (this) {
@@ -839,18 +851,23 @@ fun externalFavoriteSyncProgressTitle(work: ExternalFavoriteSyncWorkUi): String 
     else -> "正在同步最新收藏"
 }
 
-fun externalFavoriteSyncProgressPageText(work: ExternalFavoriteSyncWorkUi): String = when (work.phase) {
-    "import", "repair", "organize" ->
+fun externalFavoriteSyncProgressPageText(work: ExternalFavoriteSyncWorkUi): String = when {
+    work.state == WorkInfo.State.ENQUEUED -> "排队中，等待开始读取"
+    work.phase == "import" || work.phase == "repair" || work.phase == "organize" ->
         "已读取 ${work.pagesSeen.coerceAtLeast(0)} 页 · ${work.itemsSeen.coerceAtLeast(0)} 条"
-    "complete" -> "读取完成"
+    work.phase == "complete" -> "读取完成"
+    // A subscription that declares its own documents has no total to show; never invent one.
+    work.pagesUnbounded -> "本次已读取 ${work.pagesSeen.coerceAtLeast(0)} 页 · 按订阅声明继续"
     else -> "本次已读取 ${work.pagesSeen.coerceAtLeast(0)} 页，上限 ${work.maxPages.coerceAtLeast(1)} 页"
 }
 
-fun externalFavoriteSyncProgressFraction(work: ExternalFavoriteSyncWorkUi): Float = when (work.phase) {
-    "import" -> 0.78f
-    "repair" -> 0.88f
-    "organize" -> 0.94f
-    "complete" -> 0.72f
+fun externalFavoriteSyncProgressFraction(work: ExternalFavoriteSyncWorkUi): Float = when {
+    work.phase == "import" -> 0.78f
+    work.phase == "repair" -> 0.88f
+    work.phase == "organize" -> 0.94f
+    work.phase == "complete" -> 0.72f
+    // Without a known total the bar stays mid-range instead of pretending a page count.
+    work.pagesUnbounded -> 0.4f
     else -> (work.pagesSeen.toFloat() / work.maxPages.coerceAtLeast(1)).coerceIn(0.04f, 0.72f)
 }
 
@@ -866,15 +883,16 @@ fun externalFavoriteProgressMetrics(
 
 fun externalFavoriteRunningDetailLines(work: ExternalFavoriteSyncWorkUi): List<ExternalFavoriteDetailLine> = listOf(
     ExternalFavoriteDetailLine("当前阶段", externalFavoriteRunningPhaseLabel(work.phase)),
-    ExternalFavoriteDetailLine("同步策略", "本批次上限 ${work.maxPages.coerceAtLeast(1)} 页 · 不是收藏总页数"),
+    ExternalFavoriteDetailLine(
+        "同步策略",
+        if (work.pagesUnbounded) "按订阅声明的分页继续 · 没有固定总页数"
+        else "本批次上限 ${work.maxPages.coerceAtLeast(1)} 页 · 不是收藏总页数",
+    ),
     ExternalFavoriteDetailLine("取消后", "保留已同步内容，下次继续"),
 )
 
-private fun externalFavoriteDefaultMaxPages(mode: FavoriteSyncMode): Int =
-    if (mode == FavoriteSyncMode.full_rescan) FULL_X_BOOKMARK_SYNC_MAX_PAGES else DEFAULT_X_BOOKMARK_SYNC_MAX_PAGES
-
-private const val DEFAULT_X_BOOKMARK_SYNC_MAX_PAGES = 3
-private const val FULL_X_BOOKMARK_SYNC_MAX_PAGES = 50
+/** Only a placeholder total until the run reports its own derived budget; it is not a page limit. */
+private const val PENDING_PAGES_PLACEHOLDER = 250
 
 private fun externalFavoriteRunningPhaseLabel(phase: String): String = when (phase) {
     "backfill" -> "补全历史收藏"
@@ -888,7 +906,7 @@ private fun externalFavoriteRunningPhaseLabel(phase: String): String = when (pha
 fun externalFavoriteIdleDetailLines(item: ExternalFavoriteSourceUi): List<ExternalFavoriteDetailLine> = when {
     item.source.usesXRssTransport() -> listOf(
         ExternalFavoriteDetailLine("同步方式", "私有 RSS"),
-        ExternalFavoriteDetailLine("同步范围", "当前窗口 · 不补历史"),
+        ExternalFavoriteDetailLine("同步范围", "当前窗口 · 按订阅声明的分页继续"),
         ExternalFavoriteDetailLine("已保留", "${item.syncedItemCount.coerceAtLeast(0)} 条"),
     )
     item.source.provider == ExternalFavoriteProvider.X.id -> listOf(

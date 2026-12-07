@@ -14,6 +14,8 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -33,11 +35,25 @@ import org.koin.compose.koinInject
 @Composable
 fun HotNewsSettingsScreen(
     onBack: () -> Unit,
+    /** Opened from one platform row, or from the add entry when [adding] is true. */
+    initialPlatform: String? = null,
+    adding: Boolean = false,
     viewModel: HotNewsSettingsViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val i18n: I18nService = koinInject()
     val uriHandler = LocalUriHandler.current
+    var openedForPlatform by rememberSaveable(initialPlatform) { mutableStateOf(false) }
+    LaunchedEffect(initialPlatform, adding) {
+        val platform = HotNewsPlatform.entries.firstOrNull { it.key == initialPlatform } ?: return@LaunchedEffect
+        if (adding) viewModel.add(platform) else viewModel.edit(platform)
+    }
+    // Opened for one platform: saving or cancelling goes straight back to the unified list instead of
+    // falling back to the full platform list, which would bypass the single add entry.
+    LaunchedEffect(state.editor) {
+        if (initialPlatform == null) return@LaunchedEffect
+        if (state.editor != null) openedForPlatform = true else if (openedForPlatform) onBack()
+    }
     state.editor?.let { platform ->
         FeedEditor(platform, state, viewModel, i18n)
         return

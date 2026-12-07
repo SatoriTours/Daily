@@ -75,7 +75,7 @@ class DatabaseSchemaUpgradeTest {
     @Test fun physical56MovesRssCredentialWithoutBlockingStartup() = newsFixture(56) { root, db, key ->
         upgrade(root, db, key).upgrade()
         jdbc(db).use { driver ->
-            assertEquals("59", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals("60", settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("rss|https://rss.example/feed|legacy-rss||", "rss|https://open.example/feed|||"),
                 newsSlots(driver))
             assertEquals(listOf("kept"), sqlStrings(driver, "SELECT content FROM diary"))
@@ -131,14 +131,14 @@ class DatabaseSchemaUpgradeTest {
                 assertEquals("wrapped-original-key", key.readText())
             }
             upgrade(root, db, key).upgrade()
-            jdbc(db).use { assertEquals("59", settings(it).get(SettingKeys.schemaVersion)) }
+            jdbc(db).use { assertEquals("60", settings(it).get(SettingKeys.schemaVersion)) }
         }
 
     @Test fun knownV57UpgradeRunsInPlaceWithoutCopyOrPreparationPage() = newsFixture(57) { root, db, key ->
         upgrade(root, db, key, export = { _, _ -> error("local upgrade must not copy the database") })
             .upgrade(PreparationReporter { error("local upgrade must not show preparation steps") })
         jdbc(db).use { driver ->
-            assertEquals("59", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals("60", settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("rss|https://rss.example/feed|legacy-rss||", "rss|https://open.example/feed|||"),
                 newsSlots(driver))
             assertEquals(listOf("kept"), sqlStrings(driver, "SELECT content FROM diary"))
@@ -150,7 +150,7 @@ class DatabaseSchemaUpgradeTest {
         upgrade(root, db, key, export = { _, _ -> error("local upgrade must not copy the database") })
             .upgrade(PreparationReporter { error("local upgrade must not show preparation steps") })
         jdbc(db).use { driver ->
-            assertEquals("59", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals("60", settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("rss|https://rss.example/feed|legacy-rss||", "rss|https://open.example/feed|||"),
                 newsSlots(driver))
         }
@@ -167,7 +167,7 @@ class DatabaseSchemaUpgradeTest {
         assertEquals(1, exports)
         assertTrue(steps.isNotEmpty())
         jdbc(db).use { driver ->
-            assertEquals("59", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals("60", settings(driver).get(SettingKeys.schemaVersion))
             assertEquals("1", sqlStrings(driver,
                 "SELECT COUNT(*) FROM sqlite_master WHERE name='idx_external_favorite_item_ai_first_seen'").single())
         }
@@ -180,7 +180,7 @@ class DatabaseSchemaUpgradeTest {
             source.execute(null, "VACUUM INTO '${target.path.replace("'", "''")}'", 0)
         }).upgrade(fullCheck = true)
         assertEquals(1, exports)
-        jdbc(db).use { assertEquals("59", settings(it).get(SettingKeys.schemaVersion)) }
+        jdbc(db).use { assertEquals("60", settings(it).get(SettingKeys.schemaVersion)) }
     }
 
     @Test fun inPlaceUpgradeChecksOnlyAffectedTablesRelations() = newsFixture(57) { root, db, key ->
@@ -250,7 +250,7 @@ class DatabaseSchemaUpgradeTest {
         }).upgrade()
         assertEquals(1, exports)
         jdbc(db).use { driver ->
-            assertEquals("59", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals("60", settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("rss|https://rss.example/feed|legacy-rss||", "rss|https://open.example/feed|||"),
                 newsSlots(driver))
         }
@@ -275,7 +275,7 @@ class DatabaseSchemaUpgradeTest {
                     source.execute(null, "VACUUM INTO '${copy.path.replace("'", "''")}'", 0)
                 }).upgrade()
                 assertEquals(1, exports)
-                jdbc(db).use { assertEquals("59", settings(it).get(SettingKeys.schemaVersion)) }
+                jdbc(db).use { assertEquals("60", settings(it).get(SettingKeys.schemaVersion)) }
             }
         }
     }

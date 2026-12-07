@@ -50,14 +50,20 @@ class ExternalFavoriteSyncTaskHandler(
 
         return try {
             var finalProgress: FavoriteSyncProgress? = null
-            reporter.report(0, DEFAULT_X_BOOKMARK_SYNC_MAX_PAGES, "准备同步外部收藏", checkpointJson = """{"phase":"queued"}""")
+            // A placeholder total until the run reports its own derived budget: this number is not a limit.
+            reporter.report(
+                0,
+                com.dailysatori.core.worker.DEFAULT_X_BOOKMARK_SYNC_MAX_PAGES.toLong(),
+                "准备同步外部收藏",
+                checkpointJson = """{"phase":"queued"}""",
+            )
             syncService.syncSource(payload.sourceId, mode, taskId = taskId, automatic = payload.automatic, historyBatch = payload.historyBatch, deferOrganization = true) { progress ->
                 finalProgress = progress
                 reporter.report(
                     current = progress.pagesSeen.toLong(),
                     total = progress.maxPages.toLong().coerceAtLeast(1),
                     message = if (progress.phase == "complete") externalFavoriteCompletionMessage(progress) else externalFavoriteTaskProgressMessage(progress.phase, progress.itemsSeen),
-                    checkpointJson = """{"phase":"${progress.phase}","pagesSeen":${progress.pagesSeen},"itemsSeen":${progress.itemsSeen},"historyComplete":${progress.historyComplete},"addedItems":${progress.addedItems},"existingItems":${progress.existingItems},"latestComplete":${progress.latestComplete}}""",
+                    checkpointJson = """{"phase":"${progress.phase}","pagesSeen":${progress.pagesSeen},"itemsSeen":${progress.itemsSeen},"historyComplete":${progress.historyComplete},"addedItems":${progress.addedItems},"existingItems":${progress.existingItems},"latestComplete":${progress.latestComplete},"unbounded":${progress.maxPages <= 0}}""",
                 )
             }
             articleProcessingScheduler.enqueueResume()
@@ -89,7 +95,6 @@ class ExternalFavoriteSyncTaskHandler(
 
     companion object {
         const val TYPE = "external_favorite_sync"
-        const val DEFAULT_X_BOOKMARK_SYNC_MAX_PAGES = 3L
     }
 }
 

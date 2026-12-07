@@ -319,6 +319,56 @@ class RemoteFeedHistoryImportTest {
         }
     }
 
+    @Test
+    fun aRoundThatRanOutOfBytesContinuesTheSameWalk() = runBlocking {
+        Harness(RemoteFeedHistoryStrategy.ALL_HISTORY).use { h ->
+            h.page(ENTRY, paged((100 downTo 81).toList(), next = PAGE1))
+            h.page(PAGE1, paged((80 downTo 61).toList(), next = PAGE2))
+            h.page(PAGE2, paged((60 downTo 41).toList(), padding = 1_000))
+
+            val first = h.round(RemoteFeedHistoryBudget(maxBytes = 6_000))
+
+            val short = assertNotNull(h.history())
+            assertEquals(RemoteFeedHistoryStatus.RUNNING, short.status, "a short round is not a failure")
+            assertEquals(1, short.pagesRead, "only the page that really fit is counted")
+            assertTrue(short.lastError.isEmpty())
+            assertTrue(first.historyPending, "the same walk continues in the next bounded round")
+
+            h.round()
+
+            val done = assertNotNull(h.history())
+            assertEquals(RemoteFeedHistoryStatus.COMPLETE, done.status)
+            assertEquals(60, h.count(), "the page that did not fit is stored once, never twice")
+            (41..100).forEach { assertTrue(h.stored(it), "entry " + it + " is stored") }
+        }
+    }
+
+    @Test
+    fun aDocumentAboveTheSinglePageCeilingStopsWithoutAContinuation() = runBlocking {
+        Harness(RemoteFeedHistoryStrategy.ALL_HISTORY).use { h ->
+            h.page(ENTRY, paged((100 downTo 81).toList(), next = PAGE1))
+            h.page(PAGE1, paged((80 downTo 61).toList(), next = PAGE2))
+            h.page(PAGE2, paged((60 downTo 41).toList(), padding = 4_000))
+
+            val first = h.round(RemoteFeedHistoryBudget(maxDocumentBytes = 3_500))
+
+            val stopped = assertNotNull(h.history())
+            assertEquals(RemoteFeedHistoryStatus.OVERSIZE, stopped.status)
+            assertEquals(1, stopped.pagesRead, "the page that fit stays counted")
+            assertEquals(40, stopped.importedCount, "already saved articles keep their count")
+            assertTrue(stopped.blockedReason.contains("3500"), "the reason names the real ceiling: " + stopped.blockedReason)
+            assertFalse(first.historyPending, "an unreadable document never asks for a continuation")
+            assertFalse(first.historyTransient, "no automatic retry loop")
+
+            val refetched = h.requested.count { it == PAGE2 }
+            h.round()
+
+            assertEquals(RemoteFeedHistoryStatus.OVERSIZE, assertNotNull(h.history()).status)
+            assertEquals(refetched, h.requested.count { it == PAGE2 }, "the unreadable page is not fetched again")
+            assertEquals(40, h.count(), "nothing is lost and nothing is repeated")
+        }
+    }
+
     private class Harness(policy: RemoteFeedHistoryStrategy?) : AutoCloseable {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         private val db: DailySatoriDatabase

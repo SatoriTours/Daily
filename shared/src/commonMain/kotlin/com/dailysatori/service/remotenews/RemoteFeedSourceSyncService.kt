@@ -10,7 +10,7 @@ import kotlin.time.TimeSource
  * eventually blocked instead of crawling the same chain forever.
  */
 data class RemoteFeedSyncBudget(
-    val maxRequests: Int = 4,
+    val maxRequests: Int = REMOTE_FEED_AUTOMATIC_PAGE_BUDGET,
     val maxBytes: Int = 6_000_000,
     val maxDurationMillis: Long = 20_000,
     val maxGapPages: Int = 30,
@@ -135,7 +135,13 @@ class RemoteFeedSourceSyncService(
 
 private sealed interface FeedRead {
     class Page(val page: RemoteFeedPage) : FeedRead
-    class Failed(val message: String, val transient: Boolean) : FeedRead
+
+    /**
+     * [permanent] marks a document above the single-document ceiling: the same address can never be read
+     * by a later run, so retrying it would only burn rounds.
+     */
+    class Failed(val message: String, val transient: Boolean, val permanent: Boolean = false) : FeedRead
+
     data object Exhausted : FeedRead
 }
 
@@ -208,6 +214,13 @@ private class RemoteFeedRun(
         if (entry is FeedRead.Exhausted) return outcome(entryRead = false, message = "本轮请求或时间预算已用尽")
         if (entry is FeedRead.Failed) {
             transient = entry.transient
+            if (entry.permanent) {
+                // The entry document itself is above the ceiling, so no later run can read it either. The
+                // reason is stored with the source (the detail shows it) instead of being retried as if a
+                // fresh round budget could help; the checkpoint and staged candidates stay untouched.
+                state = state.copy(blocked = true, blockedReason = entry.message)
+                persist()
+            }
             return outcome(entryRead = false, message = entry.message)
         }
         val page = (entry as FeedRead.Page).page
@@ -369,6 +382,7 @@ private class RemoteFeedRun(
                 is FeedRead.Exhausted -> return ReadStop("本轮预算不足以重校验续传位置")
                 is FeedRead.Failed -> {
                     transient = transient || check.transient
+                    if (check.permanent) block(check.message)
                     return ReadStop(check.message)
                 }
                 is FeedRead.Page -> if (fingerprint(check.page) != state.lastPageFingerprint) reestablish = true
@@ -413,6 +427,9 @@ private class RemoteFeedRun(
                 transient = transient || read.transient
                 failures += read.message
                 state = state.copy(cursorUrl = cursor)
+                // A page above the single-document ceiling stays unreadable: stop instead of retrying it
+                // every round, and keep the candidates and the cursor for a bounded manual recovery.
+                if (read.permanent) block(read.message)
                 return
             }
             val page = (read as FeedRead.Page).page
@@ -591,7 +608,11 @@ private class RemoteFeedRun(
         requests += 1
         return when (val result = remoteNews.fetchFeedPage(config, url, remainingMillis, budget.maxBytes)) {
             is RemoteNewsResult.Success -> FeedRead.Page(result.value)
-            is RemoteNewsResult.Failure -> FeedRead.Failed(result.message, result.transient)
+            is RemoteNewsResult.Failure -> FeedRead.Failed(
+                message = result.message,
+                transient = result.transient,
+                permanent = result.code == REMOTE_FEED_TOO_LARGE,
+            )
         }
     }
 

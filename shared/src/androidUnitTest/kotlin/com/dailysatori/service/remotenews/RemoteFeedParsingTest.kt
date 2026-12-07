@@ -19,7 +19,8 @@ class RemoteFeedParsingTest {
         assertEquals("https://example.com/a?utm=x#frag", article.url)
         assertTrue(article.content.orEmpty().contains("正文段落"))
         assertTrue(article.content.orEmpty().contains("要点"))
-        assertTrue(article.summary.orEmpty().contains("摘要"))
+        // An RSS description beside a real body is a lead: it is readable in the body, not a summary.
+        assertNull(article.summary)
         assertEquals("2026-11-12T08:00:00Z", article.publishedAt)
         assertTrue(article.id != 0L)
     }

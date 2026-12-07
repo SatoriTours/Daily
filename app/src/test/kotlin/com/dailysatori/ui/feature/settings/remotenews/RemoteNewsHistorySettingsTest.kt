@@ -6,6 +6,7 @@ import com.dailysatori.service.remotenews.RemoteFeedHistoryStrategy
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -33,7 +34,7 @@ class RemoteNewsHistorySettingsTest {
         )
 
         assertEquals("补全中", remoteNewsHistoryStatusText(ui))
-        assertEquals("本次新增 1234 篇 · 已读取 12 页", remoteNewsHistoryProgressText(ui))
+        assertEquals("累计已新增 1234 篇 · 已读 12 页 · 历史未补全", remoteNewsHistoryProgressText(ui))
         assertTrue(!remoteNewsHistoryProgressText(ui).contains("%"))
     }
 
@@ -68,7 +69,8 @@ class RemoteNewsHistorySettingsTest {
         assertEquals("仅近期窗口", remoteNewsHistoryStatusText(windowed))
         assertEquals("全部历史已导入", remoteNewsHistoryStatusText(full))
         assertEquals("最近 500 条已导入", remoteNewsHistoryStatusText(window))
-        assertEquals("本次新增 500/500 篇 · 已读取 11 页", remoteNewsHistoryProgressText(window))
+        assertEquals("累计已新增 500/500 篇 · 已读 11 页", remoteNewsHistoryProgressText(window),
+            "a finished walk must not claim missing history")
     }
 
     @Test
@@ -130,15 +132,58 @@ class RemoteNewsHistorySettingsTest {
 
         assertEquals("补全历史", remoteNewsHistoryActionLabel(RemoteNewsHistoryAction.START, null))
         assertEquals(
-            "重新补全",
+            "重新补全历史",
             remoteNewsHistoryActionLabel(
                 RemoteNewsHistoryAction.START,
                 remoteNewsHistoryUi(RemoteFeedHistoryState(status = RemoteFeedHistoryStatus.COMPLETE)),
             ),
         )
-        assertEquals("暂停", remoteNewsHistoryActionLabel(RemoteNewsHistoryAction.PAUSE, null))
-        assertEquals("继续", remoteNewsHistoryActionLabel(RemoteNewsHistoryAction.RESUME, null))
+        assertEquals("暂停补全", remoteNewsHistoryActionLabel(RemoteNewsHistoryAction.PAUSE, null))
+        assertEquals("继续补全历史", remoteNewsHistoryActionLabel(RemoteNewsHistoryAction.RESUME, null))
         assertEquals("", remoteNewsHistoryActionLabel(RemoteNewsHistoryAction.NONE, null))
+        // New articles and older history are two different actions, and never share a label.
+        assertEquals("同步最新", remoteNewsSyncActionLabel(null))
+        assertEquals("暂停补全", remoteNewsHistoryActionLabel(RemoteNewsHistoryAction.PAUSE, null))
+    }
+
+    @Test
+    fun aStoppedWalkSaysWhatIsSavedAndWhatIsStillMissing() {
+        val blocked = remoteNewsHistoryUi(
+            RemoteFeedHistoryState(
+                status = RemoteFeedHistoryStatus.BLOCKED,
+                importedCount = 197,
+                pagesRead = 4,
+                blockedReason = "链结束仍未到达已确认边界",
+            ),
+        )
+        val oversize = remoteNewsHistoryUi(
+            RemoteFeedHistoryState(
+                status = RemoteFeedHistoryStatus.OVERSIZE,
+                importedCount = 40,
+                pagesRead = 1,
+                blockedReason = "该文档超过单页读取上限（3500 字节），无法继续补全",
+            ),
+        )
+
+        assertEquals("累计已新增 197 篇 · 已读 4 页 · 历史未补全", remoteNewsHistoryProgressText(blocked))
+        assertEquals("补全受阻", remoteNewsHistoryStatusText(blocked))
+        // A document above the ceiling can never load, so no continuation is offered for it.
+        assertEquals(RemoteNewsHistoryAction.NONE, remoteNewsHistoryAction(oversize, sourceEnabled = true))
+        assertEquals("单页超出上限", remoteNewsHistoryStatusText(oversize))
+        assertEquals("该文档超过单页读取上限（3500 字节），无法继续补全", remoteNewsHistoryErrorText(oversize))
+        // A blocked walk that can still make progress keeps its explicit continuation.
+        assertEquals(RemoteNewsHistoryAction.RESUME, remoteNewsHistoryAction(blocked, sourceEnabled = true))
+    }
+
+    @Test
+    fun theCardKeepsItsCountsAndFoldsTheTechnicalReason() {
+        val screen = settingsScreenSource()
+
+        assertTrue(screen.contains("RemoteNewsHistoryLine(historyUi)"), "counts stay on the card")
+        assertTrue(screen.contains("RemoteNewsHistoryDetails(reason)"), "the reason moves into a details block")
+        assertTrue(screen.contains("\"技术详情\""), "the folded label is visible")
+        assertTrue(screen.contains("remoteNewsSyncActionLabel(syncWork)"), "one primary sync action remains")
+        assertFalse(screen.contains("\"同步状态\" to"), "the status pill is not repeated as a detail row")
     }
 
     @Test

@@ -22,11 +22,19 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         if (old?.body_kind == ArticleBodyKind.BODY.name && candidate.kind != ArticleBodyKind.BODY &&
             analyzeArticleBody(article.reusableOriginalBody()).hash == old.body_hash) return
         val body = analyzeArticleBody(article.reusableOriginalBody(), remote.bodyKind, analyzeIncomplete = true)
-        val summary = remote.summary?.trim()?.takeIf {
-            remote.summaryLanguage?.lowercase() in setOf("zh", "zh-cn", "zh-hans") &&
-                !it.equals(body.markdown, ignoreCase = true) &&
-                analyzeArticleBody(it).language == ArticleLanguage.CHINESE
+        // Only a summary with explicit provenance is reused, and the text still has to hold up as a
+        // summary of this body. An ordinary description or lead never reaches this point as a summary.
+        val origin = when (remote.summarySource) {
+            PUBLISHER_SUMMARY_SOURCE_IN_BODY,
+            PUBLISHER_SUMMARY_SOURCE_MARKED_DESCRIPTION,
+            -> PublisherSummaryOrigin.MARKED_IN_SECTION
+
+            PUBLISHER_SUMMARY_SOURCE_ONLY_TEXT -> PublisherSummaryOrigin.MARKED_ONLY_TEXT
+            else -> PublisherSummaryOrigin.EXPLICIT_FIELD
         }
+        val summary = usablePublisherSummary(
+            remote.summary, body.markdown, article.title, origin, publisherSummaryMaxChars(origin),
+        )
         q.putArticleAiSource(article.id, body.hash, body.kind.name, summary ?: upstream(article.id, body.hash),
             cacheCount(body.hash, article.id))
     }
@@ -90,6 +98,9 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         plan(article.id, article.title, body)
 
     private fun plan(articleId: Long, title: String?, body: ArticleBody): ArticleAiMode? {
+        // A published summary is already readable content, so nothing is generated for this article:
+        // no summary, no viewpoints and no translation are requested automatically, in any language.
+        if (upstream(articleId, body.hash) != null) return null
         val summary = hasSummary(articleId, body.hash)
         val translation = translationComplete(title, body.hash)
         return when (body.automatic(summary)) {
@@ -136,20 +147,27 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
             if (queued != null) {
                 if (queued.mode == intent.name && queued.priority == MANUAL) return@transaction null
                 if (queued.requests == 0L) {
-                    q.replaceQueuedArticleAiIntent(article.id, titleKey, intent.name, queued.id)
+                    q.replaceQueuedArticleAiIntent(article.id, titleKey, intent.name, effectivePriority(requested, priority), queued.id)
                     return@transaction queued.id
                 }
                 finish(queued, "obsolete", "manual_replaced")
             }
-            q.addArticleAiJob(article.id, body.hash, titleKey, intent.name, VERSION, TARGET, priority)
+            q.addArticleAiJob(article.id, body.hash, titleKey, intent.name, VERSION, TARGET, effectivePriority(requested, priority))
             q.articleAiLastId().executeAsOne()
         }
 
-    /** Requests both fields for a processed-on-demand snapshot, reusing any verified upstream summary. */
+    /**
+     * Reading mode for a snapshot the user asked to process on demand. An article whose publisher
+     * summary is already stored keeps that summary; only an explicit mode reaches the paid queue.
+     */
     private fun forcedMode(article: Article, body: ArticleBody): ArticleAiMode? {
         if (!body.manualProcessable()) return null
+        if (upstream(article.id, body.hash) != null) return null
         return body.readingMode(hasSummary(article.id, body.hash))
     }
+
+    /** True while this exact body version already carries a publisher summary the reader may show. */
+    fun hasUpstreamSummary(articleId: Long, bodyHash: String): Boolean = upstream(articleId, bodyHash) != null
 
     /**
      * History candidates, newest article first, deduplicated by body fingerprint and title identity.
@@ -226,6 +244,14 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         if (jobs(hash).any { it.article_id == articleId && it.state == "succeeded" }) 0
         else listOf(SUMMARY, TRANSLATION).count { result(hash, it) != null }.toLong()
 
+    /**
+     * Priority of the row a request creates. A user who names the mode explicitly asks for that work even
+     * when a published summary already exists, which is the only intent the paid boundary lets through;
+     * a default request, a history batch and a retry keep the ordinary priority.
+     */
+    private fun effectivePriority(requested: ArticleAiMode?, priority: Long): Long =
+        if (requested != null && priority >= MANUAL) EXPLICIT else priority
+
     private fun hasSummary(id: Long, hash: String) = upstream(id, hash) != null || result(hash, SUMMARY)?.partial == 0L
     private fun result(hash: String, kind: String) =
         q.articleAiResult(hash, kind, VERSION, TARGET).executeAsOneOrNull()
@@ -260,6 +286,12 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         const val HISTORY_PRIORITY = 1L
         const val NEW = 2L
         const val MANUAL = 3L
+
+        /**
+         * A request whose mode the user chose explicitly. It is the only intent that may still run after
+         * a published summary arrived; every default request, history batch and retry stays below it.
+         */
+        const val EXPLICIT = 4L
         /** Rows per history walk page: bounds the body text one status or start request holds at once. */
         internal const val HISTORY_PAGE = 32
         /** Fingerprints are fixed-length hex, so a colon cannot make two identities collide. */

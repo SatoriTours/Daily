@@ -56,10 +56,12 @@ internal class ArticleAiQueueFixture(val driver: JdbcSqliteDriver) {
         summary: String? = null,
         bodyKind: ArticleBodyKind = ArticleBodyKind.BODY,
         title: String = "English article title for the fixture",
+        summaryLanguage: String? = if (summary != null) "zh-CN" else null,
+        summarySource: String? = "atom_summary",
     ): Long {
         val remote = RemoteArticle(1, title, "https://example.com/$key", summary,
             content = body, bodyKind = bodyKind,
-            summaryLanguage = if (summary != null) "zh-CN" else null)
+            summaryLanguage = summaryLanguage, summarySource = summarySource)
         val id = articles.saveRemoteArticleForSync(remote)!!.article.id
         repo.record(articles.getById(id)!!, remote)
         return id

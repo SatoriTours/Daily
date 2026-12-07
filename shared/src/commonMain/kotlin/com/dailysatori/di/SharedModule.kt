@@ -189,7 +189,7 @@ val sharedModule: Module = module {
     single { com.dailysatori.service.contentsource.ContentSourceLinkService(get()) }
     single {
         com.dailysatori.service.contentsource.ContentSourceRegistry(
-            get(), get(), get(), get(), get(),
+            get(), get(), get(), get(), get(), get(),
         )
     }
     single { FavoriteConnectorRegistry(listOf(get<XBookmarksConnector>(), get<GitHubStarsConnector>())) }

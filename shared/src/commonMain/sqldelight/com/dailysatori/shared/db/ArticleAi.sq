@@ -107,7 +107,7 @@ raiseArticleAiPriority:
 UPDATE article_ai_job SET priority = 3 WHERE id = ? AND state = 'queued';
 
 replaceQueuedArticleAiIntent:
-UPDATE article_ai_job SET article_id = ?, title_key = ?, mode = ?, priority = 3
+UPDATE article_ai_job SET article_id = ?, title_key = ?, mode = ?, priority = max(priority, ?)
 WHERE id = ? AND state = 'queued' AND requests = 0;
 
 pickArticleAiJob:

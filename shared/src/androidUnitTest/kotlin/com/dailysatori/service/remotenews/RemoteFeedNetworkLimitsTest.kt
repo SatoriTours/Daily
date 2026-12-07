@@ -20,6 +20,7 @@ import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -51,8 +52,36 @@ class RemoteFeedNetworkLimitsTest {
                 assertFalse(outcome.transient, "an oversized document does not heal by waiting")
                 assertTrue(outcome.message.orEmpty().contains("上限"), outcome.message)
                 assertEquals(0L, syncRepo.countBySource(sourceId))
-                assertNull(stateRepo.find(sourceId), "the position is never advanced past an unread document")
                 assertTrue(elapsed < 5_000, "the read must abort instead of buffering the whole document: " + elapsed + " ms")
+
+                // The 20 KB here is this run's per-document ceiling (the fetch layer receives one fixed limit
+                // for every page of the run). An unreadable entry document leaves the source terminated with
+                // its real reason, but nothing may advance: no cursor, no scanned page, no checkpoint, no
+                // staged candidate, and no stored article.
+                val stored = assertNotNull(stateRepo.find(sourceId))
+                assertTrue(stored.blocked, "an unreadable entry document terminates the run")
+                assertTrue(stored.blockedReason.contains("上限"), stored.blockedReason)
+                assertFalse(stored.gapOpen, "no gap generation is opened on a document that cannot be read")
+                assertNull(stored.cursorUrl, "the original boundary is never advanced")
+                assertNull(stored.lastPageUrl)
+                assertEquals(0, stored.scanPages)
+                assertTrue(stored.checkpointIds.isEmpty(), "no confirmed checkpoint is invented")
+                assertEquals(0, stored.stagedBytes, "nothing is staged from an unread document")
+
+                // The block records this run's ceiling, not a permanent verdict on the source: a later run
+                // with a real per-document budget reads the same document and stores its entries.
+                val recovered = service.sync(
+                    remoteSourceId = sourceId,
+                    entryUrl = server.url("/feed"),
+                    config = RemoteNewsConfigValues(server.url("/feed"), ""),
+                    sourceDate = "2026-11-15",
+                    now = 2_000L,
+                    budget = RemoteFeedSyncBudget(maxBytes = 4_000_000),
+                )
+                assertTrue(recovered.entryRead, "a larger document budget can read it")
+                assertEquals(3L, syncRepo.countBySource(sourceId))
+                val afterRecovery = assertNotNull(stateRepo.find(sourceId))
+                assertFalse(afterRecovery.blocked, "the stored termination is cleared by a readable run")
             }
         }
     }

@@ -9,7 +9,7 @@ import com.dailysatori.service.externalfavorites.xFavoriteTransport
 import com.dailysatori.shared.db.External_favorite_source
 
 /** What a logical content source actually is; the transport protocol is never part of this identity. */
-enum class ContentSourceKind { X_FAVORITES, X_TIMELINE, GITHUB_STARS, NEWS_FEED }
+enum class ContentSourceKind { X_FAVORITES, X_TIMELINE, GITHUB_STARS, NEWS_FEED, PLATFORM_FEED }
 
 /** A protocol a logical source can pull content with. */
 enum class ContentTransportMode { API, RSS }
@@ -40,6 +40,10 @@ data class LogicalContentSource(
     val linkedLabel: String? = null,
     /** True when the external side is currently suppressed because the linked news side pulls. */
     val syncSuppressed: Boolean = false,
+    /** Older content of this source is still missing: its first-import walk is not finished yet. */
+    val historyIncomplete: Boolean = false,
+    /** Hot-news platform key when this row is one platform feed; null for account and news rows. */
+    val platformKey: String? = null,
 )
 
 fun externalSourceKind(provider: String): ContentSourceKind = when (provider) {

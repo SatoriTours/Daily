@@ -41,6 +41,8 @@ data class RemoteArticle(
     @SerialName("body_kind") val bodyKind: com.dailysatori.service.articleai.ArticleBodyKind =
         com.dailysatori.service.articleai.ArticleBodyKind.BODY,
     @SerialName("summary_language") val summaryLanguage: String? = null,
+    /** Provenance of [summary]; null means the pair carries no summary at all. */
+    @SerialName("summary_source") val summarySource: String? = null,
 )
 
 @Serializable
@@ -122,6 +124,12 @@ data class RemoteFeedPreviewEntry(
 data class RemoteFeedPreview(
     val entries: List<RemoteFeedPreviewEntry>,
     val entryCount: Int,
+    /** RFC 5005 relations of this document's head, already resolved against its final address. */
+    val links: RemoteFeedLinks = RemoteFeedLinks(),
+    val isArchive: Boolean = false,
+    val isComplete: Boolean = false,
+    /** Decoded size of the document, used by a run budget that reads more than one document. */
+    val bytes: Int = 0,
 )
 
 sealed class RemoteNewsResult<out T> {

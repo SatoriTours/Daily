@@ -5,7 +5,9 @@ import com.dailysatori.data.repository.ContentSourceLinkSide
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
+import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
+import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.sourceHealth
@@ -27,6 +29,8 @@ class ContentSourceRegistry(
     private val remoteSources: RemoteNewsSourceRepository,
     private val remoteItems: RemoteArticleSyncRepository,
     private val links: ContentSourceLinkRepository,
+    /** First-import history; null keeps the projection free of it in tests that do not need it. */
+    private val history: RemoteFeedHistoryRepository? = null,
 ) {
 
     fun load(): List<LogicalContentSource> {
@@ -66,8 +70,10 @@ class ContentSourceRegistry(
             remoteActive -> remoteTransportMode(twin?.transport)
             else -> ownTransport
         }
+        // A linked row reports the state of the side that pulls, never "synced by <name>": the
+        // counterpart's name belongs to the menu and the detail page, not to the list line.
         val statusKey = when {
-            remoteActive && twin != null -> if (twin.enabled == 1L) STATUS_LINKED_FROM else STATUS_LINK_DISABLED
+            remoteActive && twin != null -> if (twin.enabled == 1L) STATUS_ENABLED else STATUS_DISABLED
             link != null && twin == null -> STATUS_LINK_TARGET_MISSING
             ownTransport == null -> STATUS_PICK_TRANSPORT
             source.enabled == 0L || health == ExternalSourceHealth.paused -> STATUS_PAUSED
@@ -93,7 +99,7 @@ class ContentSourceRegistry(
                 else -> remoteItems.countBySource(twin.id)
             },
             statusKey = statusKey,
-            statusArg = if (statusKey == STATUS_LINKED_FROM) twin?.name?.ifBlank { null } else null,
+            statusArg = null,
             needsAttention = when {
                 remoteActive -> twin?.enabled == 0L
                 ownTransport == null -> true
@@ -103,6 +109,7 @@ class ContentSourceRegistry(
             linkActiveSide = link?.active_side,
             linkedLabel = twin?.name,
             syncSuppressed = remoteActive,
+            historyIncomplete = historyIncomplete(if (remoteActive) twin?.id else null),
         )
     }
 
@@ -120,7 +127,17 @@ class ContentSourceRegistry(
             itemCount = remoteItems.countBySource(source.id),
             statusKey = if (enabled) STATUS_ENABLED else STATUS_DISABLED,
             needsAttention = false,
+            historyIncomplete = historyIncomplete(source.id),
         )
+    }
+
+    /**
+     * A walk that exists and is not finished means older articles of this source are still missing. An
+     * absent walk is not a gap: such a source is incremental on purpose, not half imported.
+     */
+    private fun historyIncomplete(remoteSourceId: Long?): Boolean {
+        val state = remoteSourceId?.let { history?.find(it) } ?: return false
+        return !state.status.finished && state.status != RemoteFeedHistoryStatus.OFF
     }
 
     /** A locally created RSS subscription has no remote account name; its "RSS" placeholder is not repeated. */
@@ -143,12 +160,19 @@ class ContentSourceRegistry(
         const val STATUS_CONNECTED = "content_sources.status.connected"
         const val STATUS_ENABLED = "content_sources.status.enabled"
         const val STATUS_DISABLED = "content_sources.status.disabled"
+        const val STATUS_NEEDS_FEED = "content_sources.status.needs_feed"
+
+        /** Statuses that only restate "this source works"; the list keeps them out of the row. */
+        val NORMAL_STATUSES = setOf(STATUS_ENABLED, STATUS_CONNECTED)
+
+        /** Rank of a row kind in the unified list; platforms come last, after feeds. */
+        fun kindOrder(kind: ContentSourceKind): Int = when (kind) {
+            ContentSourceKind.X_FAVORITES -> 0
+            ContentSourceKind.GITHUB_STARS -> 1
+            ContentSourceKind.X_TIMELINE -> 2
+            ContentSourceKind.NEWS_FEED -> 3
+            ContentSourceKind.PLATFORM_FEED -> 4
+        }
     }
 
-    private fun kindOrder(kind: ContentSourceKind): Int = when (kind) {
-        ContentSourceKind.X_FAVORITES -> 0
-        ContentSourceKind.GITHUB_STARS -> 1
-        ContentSourceKind.X_TIMELINE -> 2
-        ContentSourceKind.NEWS_FEED -> 3
-    }
 }

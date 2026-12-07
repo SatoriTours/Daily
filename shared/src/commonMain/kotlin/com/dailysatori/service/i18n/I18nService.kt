@@ -56,18 +56,32 @@ class I18nService(private val settingRepo: SettingRepository) {
         translations[lang] = parsed
     }
 
-    @Synchronized fun t(key: String, defaultValue: String? = null): String {
+    /** Plain lookup; a missing key returns the key itself. */
+    @Synchronized fun t(key: String): String {
         // One retry after startup, not one retry per missing key or composition.
         if (retryOnLookup) {
             retryOnLookup = false
             ensureLoaded(currentLang)
         }
-        return lookup(translations[currentLang].orEmpty(), key) ?: defaultValue ?: key
+        return lookup(translations[currentLang].orEmpty(), key) ?: key
     }
 
+    /**
+     * Lookup with formatting arguments. Every caller that passes a value lands here, so a value is
+     * never silently used as the fallback of a missing key (which left the raw %s on screen).
+     */
     fun t(key: String, vararg args: Any?): String {
         val template = t(key)
-        return template.format(*args)
+        return if (args.isEmpty()) template else template.format(*args)
+    }
+
+    /** Explicit fallback, deliberately a different name so it cannot capture a format argument. */
+    @Synchronized fun tOrDefault(key: String, defaultValue: String): String {
+        if (retryOnLookup) {
+            retryOnLookup = false
+            ensureLoaded(currentLang)
+        }
+        return lookup(translations[currentLang].orEmpty(), key) ?: defaultValue
     }
 
     @Synchronized fun setLanguage(lang: String): Boolean {

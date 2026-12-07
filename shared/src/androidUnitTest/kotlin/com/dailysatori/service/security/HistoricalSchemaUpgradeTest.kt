@@ -513,6 +513,13 @@ class HistoricalSchemaUpgradeTest {
             driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN rss_token TEXT NOT NULL DEFAULT ''", 0)
             driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN api_base_url TEXT NOT NULL DEFAULT ''", 0)
         }
+        if (version >= 60) {
+            driver.execute(
+                null,
+                "ALTER TABLE remote_news_source ADD COLUMN transport_capability TEXT NOT NULL DEFAULT 'both'",
+                0,
+            )
+        }
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }

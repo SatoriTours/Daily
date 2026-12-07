@@ -19,7 +19,7 @@ import kotlinx.serialization.Serializable
     val focusSourceId: Long? = null,
     val addPlatform: String? = null,
 )
-@Serializable data object HotNewsSettingsRoute
+@Serializable data class HotNewsSettingsRoute(val platform: String? = null, val adding: Boolean = false)
 @Serializable data class XFavoritesRssSettingsRoute(val sourceId: Long? = null)
 @Serializable data class RemoteNewsSettingsRoute(
     val focusSourceId: Long? = null,

@@ -23,7 +23,9 @@ class I18nServiceTest {
         assertEquals("extra", service.t("extra"))
         service.loadTranslationBundle("zh", "extra\t中文")
         assertEquals("extra", service.t("extra"))
-        assertEquals("custom", service.t("extra", "custom"))
+        // A second argument is a format argument now, never the fallback of a missing key.
+        assertEquals("extra", service.t("extra", "custom"))
+        assertEquals("custom", service.tOrDefault("extra", "custom"))
         assertEquals(listOf("en.txt"), reads)
     }
 
@@ -58,7 +60,7 @@ class I18nServiceTest {
             if (name.endsWith(".txt")) "title\tpartial\nbroken" else ""
         }
         repeat(40) {
-            assertEquals("unavailable", service.t("title", "unavailable"))
+            assertEquals("unavailable", service.tOrDefault("title", "unavailable"))
             assertEquals("title", service.t("title"))
         }
         assertEquals(listOf("en.txt", "en.yaml", "en.txt", "en.yaml"), reads)

@@ -552,6 +552,63 @@ class RemoteFeedSourceSyncServiceTest {
         }
     }
 
+
+    @Test
+    fun ingestAdmitsOnlyTheArticleWithoutAUsablePublisherSummary() = runBlocking {
+        Harness().use { h ->
+            val body1 = chineseSummaryBody(1)
+            val body2 = chineseSummaryBody(2)
+            val summary1 = "本地新闻应用今天发布新版本，主要改动集中在同步与搜索，官方称旧数据全部保留。"
+
+            h.page(ENTRY, summaryFeed(1 to summary1, 2 to null))
+            h.round()
+            h.round()
+
+            val body3 = chineseSummaryBody(3)
+            val summary3 = "平台宣布暂停相关服务，退款将在两周内完成，另有两条线路恢复运营，发布会改到下周三。"
+            h.page(
+                ENTRY,
+                summaryFeed(
+                    // No summary element at all: this entry is the control with the normal flow.
+                    4 to null,
+                    3 to summary3,
+                    2 to null,
+                    1 to summary1,
+                ),
+            )
+            h.storePassivelyFromEntry()
+            h.round()
+            h.round()
+            assertEquals(listOf(urlOf(4)), h.aiAdmitted, "only the article without a usable summary is paid work")
+            val stored = assertNotNull(h.storedArticle(3))
+            assertEquals(summary3, h.ai.view(stored).summary, "the published summary is stored for local reading")
+            assertTrue(h.ai.view(stored).sourceSummary)
+
+            // History and passive ingestion of the same documents must stay out of the queue too.
+            h.storeHistoryFromEntry()
+            h.round()
+
+            assertEquals(listOf(urlOf(4)), h.aiAdmitted)
+            assertTrue(body1.isNotEmpty() && body2.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun aMarkedSummaryInTheDescriptionKeepsTheIngestOutOfThePaidQueue() = runBlocking {
+        Harness().use { h ->
+            val marked = "平台宣布暂停相关服务，退款将在两周内完成；另有两条线路恢复运营；发布会改到下周三。"
+            h.page(ENTRY, descriptionMarkedFeed(marked))
+            h.round()
+            h.round()
+
+            assertTrue(h.aiAdmitted.isEmpty(), "a description-marked summary is reused without a request")
+            val stored = assertNotNull(h.storedArticle(1))
+            assertEquals(marked, h.ai.view(stored).summary)
+            assertTrue(h.ai.view(stored).sourceSummary)
+            assertNull(h.ai.plan(stored), "the queue has nothing to plan for this article")
+        }
+    }
+
     private class Harness : AutoCloseable {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         private val db: DailySatoriDatabase
@@ -562,6 +619,7 @@ class RemoteFeedSourceSyncServiceTest {
         private val http: HttpClient
         private val service: RemoteFeedSourceSyncService
         private val articleSync: RemoteArticleSyncService
+        val ai: com.dailysatori.data.repository.ArticleAiRepository
         val aiAdmitted = mutableListOf<String>()
         val requested = mutableListOf<String>()
         private val pages = mutableMapOf<String, PageResponse>()
@@ -587,7 +645,7 @@ class RemoteFeedSourceSyncServiceTest {
                     respond(response.body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/rss+xml"))
                 }
             })
-            val ai = com.dailysatori.data.repository.ArticleAiRepository(db, com.dailysatori.data.repository.SettingRepository(db))
+            ai = com.dailysatori.data.repository.ArticleAiRepository(db, com.dailysatori.data.repository.SettingRepository(db))
             articleSync = RemoteArticleSyncService(articles, syncRepo, ai) { row ->
                 val url = row.url
                 if (url != null && ai.enqueue(row, null, com.dailysatori.data.repository.ArticleAiRepository.NEW) != null) {
@@ -693,6 +751,34 @@ class RemoteFeedSourceSyncServiceTest {
         const val A2 = "/archive/2026-10"
     }
 }
+
+
+/** An item whose description marks a summary while a real content:encoded body also exists. */
+private fun descriptionMarkedFeed(marked: String): String =
+    """<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>""" +
+        "<item><title>今日简报</title><guid>id-1</guid><link>" + urlOf(1) + "</link>" +
+        "<description><![CDATA[TL;DR：" + marked + "]]></description>" +
+        "<content:encoded><![CDATA[" + chineseSummaryBody(1) + "]]></content:encoded></item></channel></rss>"
+
+private fun chineseSummaryBody(id: Int): String =
+    (1..40).joinToString("") {
+        "<p>第" + id + "篇：第" + it + "段继续说明同步与搜索的细节与影响，报道会列出相关数字。</p>"
+    }
+
+private fun plainTextOf(html: String): String =
+    html.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+
+/**
+ * Document where an item may carry a dedicated summary element: only that element is a summary, while
+ * a description is a lead like on any RSS feed.
+ */
+private fun summaryFeed(vararg items: Pair<Int, String?>): String =
+    """<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>""" +
+        items.joinToString("") { (id, summary) ->
+            "<item><title>简报" + id + "</title><guid>id-" + id + "</guid><link>" + urlOf(id) + "</link>" +
+                (summary?.let { "<summary><![CDATA[" + it + "]]></summary>" } ?: "") +
+                "<content:encoded><![CDATA[" + chineseSummaryBody(id) + "]]></content:encoded></item>"
+        } + "</channel></rss>"
 
 private fun idOf(id: Int): Long = remoteFeedArticleId("id-" + id, urlOf(id), null)
 

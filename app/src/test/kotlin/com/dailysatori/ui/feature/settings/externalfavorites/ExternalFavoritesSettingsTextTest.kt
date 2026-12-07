@@ -238,8 +238,32 @@ class ExternalFavoritesSettingsTextTest {
         )
 
         assertEquals("等待同步", externalFavoriteSyncProgressTitle(queued))
-        assertEquals("本次已读取 0 页，上限 250 页", externalFavoriteSyncProgressPageText(queued))
+        assertEquals("排队中，等待开始读取", externalFavoriteSyncProgressPageText(queued))
         assertEquals(0.04f, externalFavoriteSyncProgressFraction(queued))
+    }
+
+    /** A subscription that declares its own further documents must never show an invented total. */
+    @Test
+    fun pagedSubscriptionWorkShowsNoFixedTotal() {
+        val paged = ExternalFavoriteSyncWorkUi(
+            state = WorkInfo.State.RUNNING,
+            pagesSeen = 7,
+            maxPages = 1,
+            itemsSeen = 90,
+            phase = "",
+            pagesUnbounded = true,
+        )
+
+        assertEquals("本次已读取 7 页 · 按订阅声明继续", externalFavoriteSyncProgressPageText(paged))
+        assertEquals(0.4f, externalFavoriteSyncProgressFraction(paged))
+        assertEquals(
+            listOf(
+                ExternalFavoriteDetailLine("当前阶段", "读取外部收藏"),
+                ExternalFavoriteDetailLine("同步策略", "按订阅声明的分页继续 · 没有固定总页数"),
+                ExternalFavoriteDetailLine("取消后", "保留已同步内容，下次继续"),
+            ),
+            externalFavoriteRunningDetailLines(paged),
+        )
     }
 
     @Test
@@ -306,7 +330,7 @@ class ExternalFavoritesSettingsTextTest {
         assertEquals(WorkInfo.State.ENQUEUED, work?.state)
         assertEquals(true, work?.active)
         assertEquals("等待同步", externalFavoriteSyncProgressTitle(work!!))
-        assertEquals("本次已读取 0 页，上限 250 页", externalFavoriteSyncProgressPageText(work))
+        assertEquals("排队中，等待开始读取", externalFavoriteSyncProgressPageText(work))
     }
 
     @Test
@@ -364,7 +388,7 @@ class ExternalFavoritesSettingsTextTest {
         assertEquals(
             listOf(
                 ExternalFavoriteDetailLine("同步方式", "私有 RSS"),
-                ExternalFavoriteDetailLine("同步范围", "当前窗口 · 不补历史"),
+                ExternalFavoriteDetailLine("同步范围", "当前窗口 · 按订阅声明的分页继续"),
                 ExternalFavoriteDetailLine("已保留", "211 条"),
             ),
             externalFavoriteIdleDetailLines(rssXSource),

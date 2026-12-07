@@ -131,7 +131,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onIdeaTopics = { navController.navigate(IdeaTopicListRoute) },
                 onIdeaTopic = { navController.navigate(IdeaTopicDetailRoute(it)) },
                 onLedger = { navController.navigate(LedgerRoute) },
-                onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute) },
+                onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute()) },
                 onOpenXFavoritesRss = { sourceId -> navController.navigate(XFavoritesRssSettingsRoute(sourceId)) },
                 settingsViewModel = settingsViewModel,
             )
@@ -246,8 +246,13 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 },
             )
         }
-        measuredDestination<HotNewsSettingsRoute>(performance) {
-            HotNewsSettingsScreen(onBack = { navController.popBackStack() })
+        measuredDestination<HotNewsSettingsRoute>(performance) { entry ->
+            val route = entry.toRoute<HotNewsSettingsRoute>()
+            HotNewsSettingsScreen(
+                onBack = { navController.popBackStack() },
+                initialPlatform = route.platform,
+                adding = route.adding,
+            )
         }
         measuredDestination<XFavoritesRssSettingsRoute>(
             performance,

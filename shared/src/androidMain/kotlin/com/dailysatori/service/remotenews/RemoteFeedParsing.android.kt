@@ -67,9 +67,11 @@ private fun feedEntry(entry: Element): RemoteFeedEntry? {
         title = text("title"),
         link = link,
         guid = text("guid", "id") ?: about,
-        descriptionHtml = html("description", "summary"),
+        // RSS description is a lead by convention; only a dedicated Atom "summary" element is a summary.
+        descriptionHtml = html("description"),
         contentHtml = html("content:encoded", "content"),
-        summaryLanguage = node("description", "summary")?.attr("xml:lang")?.takeIf(String::isNotBlank),
+        summaryHtml = html("summary"),
+        summaryLanguage = node("summary", "description")?.attr("xml:lang")?.takeIf(String::isNotBlank),
         publishedAt = text("pubdate", "published", "updated", "dc:date", "date"),
     )
 }

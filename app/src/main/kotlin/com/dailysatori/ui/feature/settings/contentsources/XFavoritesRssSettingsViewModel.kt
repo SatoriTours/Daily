@@ -395,7 +395,13 @@ class XFavoritesRssSettingsViewModel(
 
     fun switchToApi() {
         val current = _state.value
-        val targetId = sourceId ?: return
+        // Creating an RSS account has no source to switch; say so instead of an ID-less edit attempt.
+        val targetId = sourceId ?: run {
+            _state.update {
+                it.copy(errorMessage = "这是新建订阅：创建后再从来源详情切换到 X 官方 API")
+            }
+            return
+        }
         if (!current.isAlreadyRss || current.isSwitching || current.isTesting || current.pendingCompletion != null) return
         _state.update { it.copy(isSwitching = true, errorMessage = null) }
         viewModelScope.launch {

@@ -19,6 +19,8 @@ data class HotNewsSettingsState(
     val editor: HotNewsPlatform? = null,
     val feedUrlDraft: String = "",
     val editorError: String? = null,
+    /** Opened from the add entry: saving must leave the platform enabled, not merely stored. */
+    val enableOnSave: Boolean = false,
 )
 
 class HotNewsSettingsViewModel(
@@ -38,12 +40,21 @@ class HotNewsSettingsViewModel(
     }
 
     fun edit(platform: HotNewsPlatform) {
-        mutableState.update { it.copy(editor = platform, feedUrlDraft = it.preferences.source(platform).feedUrl, editorError = null) }
+        mutableState.update {
+            it.copy(editor = platform, feedUrlDraft = it.preferences.source(platform).feedUrl, editorError = null, enableOnSave = false)
+        }
+    }
+
+    /** Adding an unused platform: the same editor, but a saved address also enables the source. */
+    fun add(platform: HotNewsPlatform) {
+        mutableState.update {
+            it.copy(editor = platform, feedUrlDraft = it.preferences.source(platform).feedUrl, editorError = null, enableOnSave = true)
+        }
     }
 
     fun updateFeedUrl(value: String) { mutableState.update { it.copy(feedUrlDraft = value, editorError = null) } }
     fun closeEditor() {
-        if (!state.value.saving) mutableState.update { it.copy(editor = null, feedUrlDraft = "", editorError = null) }
+        if (!state.value.saving) mutableState.update { it.copy(editor = null, feedUrlDraft = "", editorError = null, enableOnSave = false) }
     }
 
     fun saveFeedUrl() {
@@ -51,7 +62,8 @@ class HotNewsSettingsViewModel(
         val url = try { normalizeNewsFeedUrl(state.value.feedUrlDraft) } catch (_: IllegalArgumentException) {
             mutableState.update { it.copy(editorError = i18n.t("news_sources.invalid_url")) }; return
         }
-        save(platform, service.preferences.value.source(platform).enabled, url, closeEditor = true)
+        val enabled = state.value.enableOnSave || service.preferences.value.source(platform).enabled
+        save(platform, enabled, url, closeEditor = true)
     }
 
     private fun save(platform: HotNewsPlatform, enabled: Boolean, url: String, closeEditor: Boolean) {
@@ -59,8 +71,23 @@ class HotNewsSettingsViewModel(
         mutableState.update { it.copy(saving = true, message = null, editorError = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // Nothing is stored before the candidate address really answers with entries: an empty
+                // page, an HTML answer or a network failure leaves the stored configuration untouched.
+                if (enabled && url.isBlank()) {
+                    val message = i18n.t("news_sources.feed_required")
+                    mutableState.update { if (closeEditor) it.copy(saving = false, editorError = message) else it.copy(saving = false, message = message) }
+                    return@launch
+                }
+                if (enabled) {
+                    val readable = runCatching { client.fetch(platform, url) }.getOrNull()
+                    if (readable.isNullOrEmpty()) {
+                        val message = i18n.t("news_sources.test_failed")
+                        mutableState.update { if (closeEditor) it.copy(saving = false, editorError = message) else it.copy(saving = false, message = message) }
+                        return@launch
+                    }
+                }
                 service.configure(platform, enabled, url)
-                if (closeEditor) mutableState.update { it.copy(editor = null, feedUrlDraft = "") }
+                if (closeEditor) mutableState.update { it.copy(editor = null, feedUrlDraft = "", enableOnSave = false) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 val message = i18n.t("news_sources.save_failed")

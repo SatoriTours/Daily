@@ -66,6 +66,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dailysatori.core.diagnostics.performanceContent
+import com.dailysatori.service.contentsource.ContentTransportMode
 import com.dailysatori.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.datetime.Clock
@@ -123,6 +124,7 @@ fun XFavoritesRssSettingsScreen(
         },
         onSwitchToApi = viewModel::switchToApi,
         onAuthorizeApi = viewModel::startApiAuthorization,
+        onClearDraft = viewModel::clearSession,
     )
 }
 
@@ -135,9 +137,16 @@ internal fun XFavoritesRssSettingsContent(
     onImeDone: () -> Unit,
     onSwitchToApi: () -> Unit = {},
     onAuthorizeApi: (Boolean) -> com.dailysatori.service.externalfavorites.XOAuthStart? = { null },
+    /** Drops the unconfirmed RSS draft (address, preview, errors) without touching stored configuration. */
+    onClearDraft: () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var confirmApiSwitch by remember { mutableStateOf(false) }
+    // A stored API source shows no RSS form until the user asks for that draft; a local draft keeps the
+    // page honest about what is stored versus what is only being configured.
+    var rssDraft by remember(state.sourceId) { mutableStateOf(false) }
+    val showRssForm = state.isAlreadyRss || state.sourceId == null || rssDraft
+    val draftOnly = rssDraft && !state.isAlreadyRss && state.sourceId != null
     var claimSameAccount by remember { mutableStateOf(false) }
     if (confirmApiSwitch) {
         AlertDialog(
@@ -220,8 +229,75 @@ internal fun XFavoritesRssSettingsContent(
             ) {
                 XSettingsHero(title = state.displayName.ifBlank { "X 收藏" })
 
-                Spacer(Modifier.height(Spacing.m))
+                Spacer(Modifier.height(Spacing.l))
 
+                // The same protocol picker as the add flow and the news detail. Nothing switches by itself:
+                // the API option opens its authorization/confirm step and the RSS option keeps this form.
+                ContentTransportPicker(
+                    // Without a stored source there is nothing to switch: creating an RSS account and
+                    // creating an API account are different entries, so no dead choice is offered here.
+                    transports = if (state.sourceId == null) {
+                        listOf(ContentTransportMode.RSS)
+                    } else {
+                        listOf(ContentTransportMode.API, ContentTransportMode.RSS)
+                    },
+                    // The current protocol is what the source really stores; the other one is an action.
+                    selected = if (state.isAlreadyRss) ContentTransportMode.RSS else ContentTransportMode.API,
+                    // This screen has its own copy and no container of its own, so the labels stay local.
+                    title = "接入方式",
+                    label = { if (it == ContentTransportMode.API) "原生 API" else "RSS" },
+                    onSelect = { mode ->
+                        val current = if (state.isAlreadyRss) ContentTransportMode.RSS else ContentTransportMode.API
+                        when {
+                            // Tapping the protocol that is already stored drops an unconfirmed draft.
+                            mode == current -> if (draftOnly) {
+                                rssDraft = false
+                                onClearDraft()
+                            }
+                            // A stored API source really opens the RSS draft on this page.
+                            mode == ContentTransportMode.RSS && state.sourceId != null &&
+                                !state.isSwitching && !state.isTesting -> rssDraft = true
+                            mode == ContentTransportMode.API && !state.isSwitching && !state.isTesting -> {
+                                claimSameAccount = state.isLocalRssAccount
+                                confirmApiSwitch = true
+                            }
+                        }
+                    },
+                    enabled = !state.isSwitching && !state.isTesting && !state.sourceMissing,
+                )
+
+                Spacer(Modifier.height(Spacing.l))
+
+                if (!showRssForm) {
+                    Text(
+                        "当前接入：X 官方 API。选择 RSS 可先配置并试读订阅地址，确认前不会切换，也不会写入任何配置。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (showRssForm) {
+                if (draftOnly) {
+                    // The draft is clearly separate from the stored protocol, and it can be dropped again.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "配置 RSS 草稿 · 当前接入仍是 X 官方 API",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = {
+                                rssDraft = false
+                                onClearDraft()
+                            },
+                            enabled = !state.isTesting && !state.isSwitching,
+                        ) { Text("取消") }
+                    }
+                    Spacer(Modifier.height(Spacing.xs))
+                }
                 Text(
                     text = "收藏 RSS 地址",
                     style = MaterialTheme.typography.titleSmall,
@@ -303,27 +379,6 @@ internal fun XFavoritesRssSettingsContent(
                     state = state,
                     onClick = onPrimaryAction,
                 )
-
-                if (state.isAlreadyRss && state.hasApiCredential) {
-                    TextButton(
-                        onClick = { claimSameAccount = state.isLocalRssAccount; confirmApiSwitch = true },
-                        enabled = !state.isSwitching && !state.isTesting,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (state.isSwitching) "正在切换…" else "改用 X 官方 API")
-                    }
-                } else if (state.isAlreadyRss) {
-                    // No official credential yet: offer the real authorization instead of a dead switch.
-                    TextButton(
-                        onClick = { claimSameAccount = state.isLocalRssAccount; confirmApiSwitch = true },
-                        enabled = !state.isSwitching && !state.isTesting,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            if (state.isLocalRssAccount) "这是同一收藏账号，授权并切换到 X API"
-                            else "授权 X 官方接口（授权后接入方式不变）",
-                        )
-                    }
                 }
 
                 Spacer(Modifier.height(Spacing.l))

@@ -1640,8 +1640,7 @@ content_sources.hot_news	Platform RSS
 content_sources.enabled_count	%s of %s enabled
 content_sources.all_articles	All saved articles and AI processing
 content_sources.all_articles_detail	Library-wide article tasks; nothing loads while opening a single source
-content_sources.linked_suffix	linked
-content_sources.other_side_count	%s on the other side
+content_sources.menu_linked_with	Linked with "%s"
 content_sources.count	%s items
 content_sources.current_prefix	current %s
 content_sources.menu_open	Open and operate
@@ -1650,6 +1649,7 @@ content_sources.menu_switch	Switch the pulling side
 content_sources.menu_unlink	Unlink
 content_sources.unlink_title	Unlink?
 content_sources.unlink_body	Both sides resume their own sync; saved items and history are kept.
+content_sources.unlink_body_named	Unlink from "%s"? Both sides resume their own sync; saved items and history are kept.
 content_sources.unlink_confirm	Unlink
 content_sources.cancel	Cancel
 content_sources.link_title	Link to the same source
@@ -1663,7 +1663,7 @@ content_sources.link_by_news	Sync from the news source
 content_sources.recommended	Recommended
 content_sources.add_x	X favorites
 content_sources.add_github	GitHub Stars
-content_sources.add_news	News
+content_sources.add_news	Remote news service
 content_sources.mode_x_api	Use the X API
 content_sources.mode_x_api_detail	Official favorites authorization; needs a usable X OAuth credential
 content_sources.mode_rss	Use RSS
@@ -1675,6 +1675,20 @@ content_sources.mode_news_rss_detail	Media, blog or custom RSS / Atom subscripti
 content_sources.mode_news_api	Use the API
 content_sources.mode_news_api_detail	Remote news JSON endpoint (base URL + token)
 content_sources.add_hint	Each account on a platform is its own row; the protocol is only how that source is pulled and can be switched while keeping content and history.
+content_sources.add_pick_source	Choose a source
+content_sources.add_next	Next
+content_sources.add_custom	Custom feed address
+content_sources.add_custom_detail	Any RSS / Atom address; no platform account needed
+content_sources.add_x_detail	Favorites of an X account, via the official API or a subscription address
+content_sources.add_github_detail	Starred repositories of a GitHub account, via the official API or a subscription address
+content_sources.add_news_detail	A remote news service, via its API or a subscription address
+content_sources.transport_native_api	Native API
+content_sources.transport_rss	RSS
+content_sources.history_incomplete	Older history missing
+content_sources.add_platforms	Platform feeds
+content_sources.add_platform_detail	This platform is read through an RSS feed; choose it to set the address
+content_sources.status.needs_feed	Feed address missing
+content_sources.empty	No sources yet. Tap ＋ to add one.
 content_sources.transport_title	Transport
 content_sources.transport_hint	One logical source keeps one current transport; switching deletes nothing, including the other credential.
 content_sources.status.linked_from	synced by %s

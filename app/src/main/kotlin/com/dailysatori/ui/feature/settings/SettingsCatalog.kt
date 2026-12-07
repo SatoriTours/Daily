@@ -9,6 +9,31 @@ internal enum class SettingsPage {
 
 internal data class SettingsDestination(val page: SettingsPage, val section: String? = null)
 
+/**
+ * The in-page stack of the settings host. A page opened from another child page belongs to that page:
+ * a platform opened from content sources returns there, while a top-level shortcut (hot news from the
+ * home page) keeps the fixed parent. Switching inside one tab group is not nesting.
+ */
+internal data class SettingsPageState(
+    val page: SettingsPage = SettingsPage.MAIN,
+    val section: String? = null,
+    val openedFrom: SettingsPage? = null,
+) {
+    fun open(page: SettingsPage, section: String? = null): SettingsPageState {
+        val nested = this.page != SettingsPage.MAIN &&
+            this.page != page &&
+            (page.groupPages().isEmpty() || this.page.groupPages() != page.groupPages())
+        return SettingsPageState(
+            page = page,
+            section = section,
+            openedFrom = if (nested) this.page else null,
+        )
+    }
+
+    /** Leaving a page returns to its opener, or to its fixed parent when it never had one. */
+    fun back(): SettingsPageState = SettingsPageState(page = openedFrom ?: page.parent())
+}
+
 internal enum class SettingsAction { CHECK_UPDATE, EXPORT_LOGS }
 
 internal data class SettingsEntry(

@@ -59,7 +59,6 @@ class ArticleAiQueueTest {
         remoteConfig = null
         val bodyA = "This English body must survive a device without article AI credentials."
         val bodyB = "Another English body is queued in the same missing-configuration sequence."
-        val upstreamSummary = "这是已经核验的来源摘要。"
         fun retiredJobCount(ids: List<Long>): Int = ids.count { id ->
             val job = jobSnapshot(id)
             job != null && job.state == "failed" && job.code == "configuration" && job.requests == 0L
@@ -70,11 +69,10 @@ class ArticleAiQueueTest {
                 resetQueueTables()
                 requests.clear()
                 val tag = sequence.joinToString("-")
-                val a = save("config-missing-a-" + tag, bodyA, summary = upstreamSummary, title = "English headline A")
+                val a = save("config-missing-a-" + tag, bodyA, title = "English headline A")
                 val b = save("config-missing-b-" + tag, bodyB, title = "English headline B")
                 val ids = listOf(a, b)
                 val originals = ids.associateWith { articles.getById(it)!!.reusableOriginalBody() }
-                assertEquals(upstreamSummary, view(a).summary, "the fixture really stores an upstream summary: " + tag)
 
                 var paused = false
                 val processAt = sequence.indexOf(ConfigEvent.Process)
@@ -124,7 +122,6 @@ class ArticleAiQueueTest {
                     assertNull(view(id).translation, "the original stays untranslated: " + tag)
                     assertEquals(originals.getValue(id), view(id).original, "the saved original body never changes: " + tag)
                 }
-                assertEquals(upstreamSummary, view(a).summary, "the upstream summary survives the pause: " + tag)
                 if (paused) {
                     assertEquals("configuration", repo.blocked(), "late events never un-pause the lane: " + tag)
                     assertTrue(requests.isEmpty(), "late events never start a paid request: " + tag)
@@ -136,14 +133,13 @@ class ArticleAiQueueTest {
         // The pause is reversible: first observe it with configuration still missing, then read the saved body once.
         resetQueueTables()
         requests.clear()
-        val recovered = save("config-missing-recovery", bodyA, summary = upstreamSummary, title = "English headline A")
+        val recovered = save("config-missing-recovery", bodyA, title = "English headline A")
         val recoveredOriginal = articles.getById(recovered)!!.reusableOriginalBody()
         queue.onNewBody(articles.getById(recovered)!!)
         assertTrue(queuedJobCount() > 0, "recovery starts from processable work")
         tick()
         assertEquals("configuration", repo.blocked())
         assertTrue(requests.isEmpty())
-        assertEquals(upstreamSummary, view(recovered).summary, "the upstream summary survives the pause before recovery")
         assertEquals(recoveredOriginal, view(recovered).original)
         remoteConfig = Ai_config(1, "openai", "https://example.com", "fixture", "test", 1, 0, 0)
         queue.resume()
@@ -299,8 +295,12 @@ class ArticleAiQueueTest {
         val cases = listOf(
             Case("chinese-long", chineseLong, ArticleBodyKind.BODY, null, ArticleAiMode.SUMMARY),
             Case("english-long", englishLong, ArticleBodyKind.BODY, null, ArticleAiMode.BOTH),
+            // A published summary is readable content in any language: nothing is generated for it,
+            // including the translation an English body would otherwise get.
             Case("english-long-existing-summary", englishLong + " Second paragraph.", ArticleBodyKind.BODY,
-                "这是已经核验的来源摘要。", ArticleAiMode.TRANSLATION),
+                "这是已经核验的来源摘要。", null),
+            Case("english-long-english-summary", englishLong + " Third paragraph.", ArticleBodyKind.BODY,
+                "The publisher wrote this summary for readers before the article body.", null),
             Case("chinese-long-existing-summary", chineseLong + "补充一句。", ArticleBodyKind.BODY,
                 "这是已经核验的来源摘要。", null),
             Case("chinese-short", "很短的中文。", ArticleBodyKind.BODY, null, null),
@@ -573,7 +573,7 @@ class ArticleAiQueueTest {
     }
 
     @Test fun compatibleRunningIntentCoalescesAndMissingFieldFollowsOnce() = withFixture {
-        val id = save("force-running", "A trusted article in English.", "这是已经核验的来源摘要。")
+        val id = save("force-running", "A trusted article in English.")
         queue.manual(id)
         beforeResponse = {
             queue.manual(id, ArticleAiMode.TRANSLATION, redo = true)
@@ -588,7 +588,7 @@ class ArticleAiQueueTest {
     }
 
     @Test fun intentChangedAfterWorkerSelectedJobButBeforeRequestUsesLatestMode() = withFixture {
-        val id = save("selected", "A trusted article in English.", "这是已经核验的来源摘要。")
+        val id = save("selected", "A trusted article in English.")
         queue.onNewBody(articles.getById(id)!!)
         tick { queue.manual(id, ArticleAiMode.SUMMARY, redo = true) }
         assertEquals(ArticleAiMode.SUMMARY, requests.single().first)
@@ -893,38 +893,67 @@ class ArticleAiQueueTest {
         assertNull(view(articles.getByUrl("https://example.com/another")!!.id).translation)
     }
 
-    @Test fun englishParagraphAfterChineseIntroductionAutomaticallyGetsTranslationOnly() = withFixture {
+    @Test fun bilingualBodyWithAPublishedSummaryStaysUntouchedOnEveryAutomaticEntry() = withFixture {
         val chinese = "这是市立图书馆的简体中文导读，内容概括了馆方长期提供的借阅和阅览服务。".repeat(6)
         val english = "The library reopens on May 13. The children's room is on the second floor."
         val id = save("bilingual", "$chinese\n\n$english", "市立图书馆即将重新开放。")
+
         queue.onNewBody(articles.getById(id)!!)
         tick()
-        assertEquals(ArticleAiMode.TRANSLATION, requests.single().first)
+        queue.startHistory()
+        tick()
+        queue.resume()
+        tick()
+
+        assertTrue(requests.isEmpty(), "a published summary never becomes a paid summary or translation")
+        assertEquals(0L, queuedJobCount())
         assertEquals("市立图书馆即将重新开放。", view(id).summary)
-        assertEquals("中文翻译", view(id).translation)
+        assertTrue(view(id).sourceSummary)
+        assertNull(view(id).translation)
         assertTrue(view(id).original.orEmpty().endsWith(english))
-        queue.onNewBody(articles.getById(id)!!)
-        tick()
-        assertEquals(1, requests.size)
     }
 
-    @Test fun verifiedUpstreamOnlyRequestsTranslationAndFailedRedoKeepsIt() = withFixture {
+    @Test fun aVerifiedUpstreamSummaryNeedsNoRequestAndSurvivesAFailedForcedRedo() = withFixture {
         val id = save("upstream", "A trusted article in English.", "这是已经核验的来源摘要。")
+
         queue.manual(id)
         tick()
-        assertEquals(ArticleAiMode.TRANSLATION, requests.single().first)
+        assertTrue(requests.isEmpty(), "an article with a published summary is already readable")
+        assertEquals(0L, queuedJobCount())
         assertTrue(view(id).sourceSummary)
+        assertNull(view(id).translation)
+
+        queue.manual(id, ArticleAiMode.TRANSLATION)
+        tick()
+        assertEquals(listOf(ArticleAiMode.TRANSLATION), requests.map { it.first })
         val translation = view(id).translation
+        assertNotNull(translation)
+
         beforeResponse = { throw AiHttpFailure(429) }
         queue.manual(id, ArticleAiMode.BOTH, redo = true)
         tick()
         assertEquals("failed", view(id).jobState)
         assertEquals("http_429", view(id).blocked)
-        val next = save("next", "Another English news article.")
-        queue.manual(next)
+        assertEquals(2, requests.size, "the 429 fails the lane, so no further request is started")
+        assertEquals(translation, view(id).translation, "a failed redo never replaces the stored translation")
+        assertEquals("这是已经核验的来源摘要。", view(id).summary)
+    }
+
+    @Test fun aPublisherSummaryArrivingAfterTheJobWasQueuedRetiresItWithoutARequest() = withFixture {
+        val body = "A trusted article in English that would normally be translated for the reader."
+        val id = save("late-summary", body)
+        val article = articles.getById(id)!!
+        queue.onNewBody(article)
+        assertEquals(ArticleAiMode.TRANSLATION, repo.view(article).jobMode, "the source was queued before its summary")
+
+        repo.record(article, RemoteArticle(1, article.title, article.url, "The publisher wrote this summary for readers.",
+            content = body, bodyKind = ArticleBodyKind.BODY))
         tick()
-        assertEquals(2, requests.size)
-        assertEquals(translation, view(id).translation)
+
+        assertTrue(requests.isEmpty(), "a queued job never spends a request once the summary exists")
+        assertEquals(0L, queuedJobCount())
+        assertEquals("obsolete", jobSnapshot(id)?.state, "the stale job is retired, not retried")
+        assertEquals("The publisher wrote this summary for readers.", view(id).summary)
     }
 
     @Test fun neverRetriesAmbiguousTransportFailureButRetries503Once() = withFixture {

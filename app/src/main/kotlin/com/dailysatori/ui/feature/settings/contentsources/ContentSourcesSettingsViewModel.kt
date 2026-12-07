@@ -8,11 +8,14 @@ import com.dailysatori.data.repository.ContentSourceLinkSide
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
+import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.contentsource.ContentSourceKind
 import com.dailysatori.service.contentsource.ContentSourceLinkService
 import com.dailysatori.service.contentsource.ContentSourceRegistry
+import com.dailysatori.service.contentsource.ContentTransportMode
 import com.dailysatori.service.contentsource.LogicalContentSource
+import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.service.contentsource.transportLabel
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.hotnews.HotNewsPlatform
@@ -35,6 +38,8 @@ data class ContentSourcesSettingsState(
     /** Cheap row hints: whether an unlinked counterpart of this kind exists at all. */
     val canLinkAccountRow: Boolean = false,
     val canLinkNewsRow: Boolean = false,
+    /** Platform feeds the user did not add yet; the single add entry offers exactly these. */
+    val platformsToAdd: List<HotNewsPlatform> = emptyList(),
 )
 
 /** A user-facing message as a translation key, so the list stays language-agnostic. */
@@ -55,6 +60,7 @@ class ContentSourcesSettingsViewModel(
     private val remoteArticleRepo: RemoteArticleSyncRepository,
     private val linkRepo: ContentSourceLinkRepository,
     private val linkService: ContentSourceLinkService,
+    private val historyRepo: RemoteFeedHistoryRepository,
     private val hotNewsService: HotNewsService? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
@@ -64,6 +70,7 @@ class ContentSourcesSettingsViewModel(
         remoteSources = remoteNewsSourceRepo,
         remoteItems = remoteArticleRepo,
         links = linkRepo,
+        history = historyRepo,
     )
     private val _state = MutableStateFlow(ContentSourcesSettingsState())
     val state: StateFlow<ContentSourcesSettingsState> = _state.asStateFlow()
@@ -163,6 +170,48 @@ class ContentSourcesSettingsViewModel(
         }
     }
 
+    /**
+     * Platform feeds are configured in the hot-news preferences, not in the article store. Every platform
+     * the user really configured becomes one row; a platform that was never configured stays out of the
+     * list and is added from the same add entry.
+     */
+    private fun platformRows(): List<LogicalContentSource> {
+        val service = hotNewsService ?: return emptyList()
+        val boards = service.boards.value.associateBy { it.platform }
+        return HotNewsPlatform.entries.mapNotNull { platform ->
+            val config = service.preferences.value.sources[platform.key] ?: return@mapNotNull null
+            if (!config.enabled && config.feedUrl.isBlank()) return@mapNotNull null
+            val board = boards[platform]
+            LogicalContentSource(
+                key = "platform-" + platform.key,
+                kind = ContentSourceKind.PLATFORM_FEED,
+                title = platform.displayName,
+                accountLabel = "",
+                externalSourceId = null,
+                remoteSourceId = null,
+                transports = listOf(ContentTransportMode.RSS),
+                activeTransport = ContentTransportMode.RSS,
+                itemCount = board?.items?.size?.toLong() ?: 0L,
+                statusKey = when {
+                    config.feedUrl.isBlank() -> ContentSourceRegistry.STATUS_NEEDS_FEED
+                    config.enabled -> ContentSourceRegistry.STATUS_ENABLED
+                    else -> ContentSourceRegistry.STATUS_DISABLED
+                },
+                needsAttention = config.feedUrl.isBlank() || board?.error != null,
+                platformKey = platform.key,
+            )
+        }
+    }
+
+    /** Platforms that are not in the list yet, so the add entry never offers a duplicate row. */
+    fun platformsToAdd(): List<HotNewsPlatform> {
+        val configured = hotNewsService?.preferences?.value?.sources.orEmpty()
+        return HotNewsPlatform.entries.filter { platform ->
+            val config = configured[platform.key] ?: return@filter true
+            !config.enabled && config.feedUrl.isBlank()
+        }
+    }
+
     fun unlink(row: LogicalContentSource) {
         val linkId = row.linkId ?: return
         viewModelScope.launch {
@@ -173,7 +222,8 @@ class ContentSourcesSettingsViewModel(
     }
 
     private fun buildState(): ContentSourcesSettingsState {
-        val sources = registry.load()
+        val sources = (registry.load() + platformRows())
+            .sortedWith(compareBy({ ContentSourceRegistry.kindOrder(it.kind) }, { it.title.lowercase() }))
         val links = linkRepo.all()
         val linkedExternal = links.map { it.external_source_id }.toSet()
         val linkedRemote = links.map { it.remote_source_id }.toSet()
@@ -188,6 +238,7 @@ class ContentSourcesSettingsViewModel(
             hasExternalFavorites = sources.any { it.externalSourceId != null },
             canLinkAccountRow = unlinkedRemote > 0,
             canLinkNewsRow = unlinkedExternal > 0,
+            platformsToAdd = platformsToAdd(),
         )
     }
 }
@@ -195,6 +246,13 @@ class ContentSourcesSettingsViewModel(
 /** Protocol label of a row, shown as secondary metadata instead of a grouped section title. */
 internal fun LogicalContentSource.protocolLabel(): String =
     transports.joinToString(" / ") { transportLabel(it) }
+
+/** Protocol names worded exactly like the add picker, so both places never disagree. */
+internal fun LogicalContentSource.protocolChoiceText(i18n: I18nService): String =
+    transports.joinToString(" / ") { i18n.t(it.choiceTitleKey) }
+
+internal fun LogicalContentSource.activeTransportText(i18n: I18nService): String =
+    activeTransport?.let { i18n.t(it.choiceTitleKey) } ?: i18n.t("content_sources.status.pick_transport")
 
 /** Rows without a recorded mode must say so instead of claiming a protocol they never used. */
 internal fun LogicalContentSource.activeTransportLabel(): String =
@@ -212,4 +270,5 @@ internal fun LogicalContentSource.kindLabel(): String = when (kind) {
     ContentSourceKind.X_TIMELINE -> "时间线"
     ContentSourceKind.GITHUB_STARS -> "GitHub Stars"
     ContentSourceKind.NEWS_FEED -> "新闻"
+    ContentSourceKind.PLATFORM_FEED -> "平台 RSS"
 }

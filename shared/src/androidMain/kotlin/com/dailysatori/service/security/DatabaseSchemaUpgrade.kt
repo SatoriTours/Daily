@@ -173,10 +173,11 @@ internal class DatabaseSchemaUpgrade(
 
     companion object {
         private const val SPACE_RESERVE = 16L * 1024 * 1024
-        // V56-V58 only rewrote the news transport slots. Keep this opt-in per target: a later schema
-        // must not inherit the shortcut for migrations that rewrite or discard other tables.
-        private const val NEWS_ONLY_TARGET = 59L
-        private val NEWS_ONLY_SOURCES = 56L..58L
+        // V56-V60 only rewrote the news transport slots (including the added capability column). Keep
+        // this opt-in per target: a later schema must not inherit the shortcut for migrations that
+        // rewrite or discard other tables.
+        private const val NEWS_ONLY_TARGET = 60L
+        private val NEWS_ONLY_SOURCES = 56L..59L
         /** The only tables V56-V59 rewrite; their constraints, references and rows are still verified. */
         private val NEWS_TABLES = setOf("remote_news_source", "content_source_link")
         /**

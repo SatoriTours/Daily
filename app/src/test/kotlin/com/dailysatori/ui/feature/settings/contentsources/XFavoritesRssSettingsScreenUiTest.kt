@@ -17,8 +17,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -149,6 +151,8 @@ class XFavoritesRssSettingsScreenUiTest {
         // Minimal V6 elements + accessible >= 48dp touch targets
         composeRule.onNodeWithText("内容来源").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithText("X 收藏").assertIsDisplayed()
+        // A stored API source shows the RSS form only after the user asks for that draft.
+        composeRule.onNodeWithTag("content-transport-rss").performClick()
         composeRule.onNodeWithText("收藏 RSS 地址").assertIsDisplayed()
         composeRule.onNodeWithText("测试订阅").assertIsDisplayed()
 
@@ -254,6 +258,8 @@ class XFavoritesRssSettingsScreenUiTest {
 
         // 1. Enter X route, enter draft URL + preview, then leave without saving
         composeRule.onNodeWithText("旧 X API · 待切换").assertIsDisplayed().performClick()
+        // The RSS form is a draft the user opens explicitly on this stored API source.
+        composeRule.onNodeWithTag("content-transport-rss").performClick()
         composeRule.onNodeWithText("粘贴私有 X 收藏 RSS 的 HTTPS 地址").performTextInput(longSecretUrl)
         composeRule.onNodeWithText("测试订阅").performClick()
         composeRule.onNodeWithText("确认为收藏并切换").assertIsDisplayed()
@@ -267,12 +273,15 @@ class XFavoritesRssSettingsScreenUiTest {
         assertNotSame(createdVms[0], createdVms[1])
         assertEquals("", createdVms[1].state.value.urlInput)
         assertFalse(createdVms[1].state.value.canConfirmSwitch)
-        composeRule.onNodeWithText("测试订阅").assertIsDisplayed()
+        // Re-entering starts without a draft; opening it again shows a clean, empty form.
+        composeRule.onNodeWithText("收藏 RSS 地址").assertDoesNotExist()
+        composeRule.onNodeWithTag("content-transport-rss").performClick()
+        composeRule.onNodeWithText("测试订阅").performScrollTo().assertIsDisplayed()
 
         // 3. Test and confirm switch -> pops once, refreshes parent label to "私有 RSS", no secret in savedStateHandle
-        composeRule.onNodeWithText("粘贴私有 X 收藏 RSS 的 HTTPS 地址").performTextInput(longSecretUrl)
-        composeRule.onNodeWithText("测试订阅").performClick()
-        composeRule.onNodeWithText("确认为收藏并切换").performClick()
+        composeRule.onNodeWithText("粘贴私有 X 收藏 RSS 的 HTTPS 地址").performScrollTo().performTextInput(longSecretUrl)
+        composeRule.onNodeWithText("测试订阅").performScrollTo().performClick()
+        composeRule.onNodeWithText("确认为收藏并切换").performScrollTo().performClick()
         composeRule.onNodeWithText("私有 RSS").assertIsDisplayed()
         assertEquals(1, popCount)
         assertEquals("已切换为私有 RSS", lastSavedNotice)
@@ -286,7 +295,10 @@ class XFavoritesRssSettingsScreenUiTest {
         assertTrue(createdVms[2].state.value.pendingCompletion == null)
         assertEquals("", createdVms[2].state.value.urlInput)
         composeRule.onNodeWithText("X 收藏").assertIsDisplayed()
-        composeRule.onNodeWithText("测试订阅").assertIsDisplayed()
+        // A fresh entry never reopens the previous draft; the user opens it again explicitly.
+        composeRule.onNodeWithText("收藏 RSS 地址").assertDoesNotExist()
+        composeRule.onNodeWithTag("content-transport-rss").performClick()
+        composeRule.onNodeWithText("测试订阅").performScrollTo().assertIsDisplayed()
         assertEquals(1, popCount)
     }
 

@@ -87,6 +87,7 @@ class ContentSourcesSettingsViewModelTest {
                 remoteArticleRepo = remoteItems,
                 linkRepo = links,
                 linkService = service,
+                historyRepo = com.dailysatori.data.repository.RemoteFeedHistoryRepository(db),
                 ioDispatcher = dispatcher,
             ),
         )
@@ -256,12 +257,18 @@ class ContentSourcesSettingsViewModelTest {
             "app/src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourcesSettingsScreen.kt",
         )
         val source = screen.readText()
-        assertTrue(source.contains("content_sources.mode_x_api"))
-        assertTrue(source.contains("content_sources.mode_rss"))
-        assertTrue(source.contains("content_sources.mode_gh_api"))
-        assertTrue(source.contains("content_sources.mode_news_api"))
-        assertTrue(source.contains("onNewsApi"))
-        assertTrue(source.contains("onGitHubRss"))
+        val add = java.io.File(
+            "src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourceAddScreen.kt",
+        ).takeIf { it.exists() } ?: java.io.File(
+            "app/src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourceAddScreen.kt",
+        )
+        val addSource = add.readText()
+        // One entry: the source is chosen first, both real protocols stay reachable per platform.
+        assertTrue(source.contains("ContentSourceAddScreen("))
+        assertTrue(addSource.contains("listOf(ContentTransportMode.API, ContentTransportMode.RSS)"))
+        assertTrue(addSource.contains("listOf(ContentTransportMode.RSS)"), "a custom address only has RSS")
+        assertTrue(source.contains("\"github-rss\""))
+        assertTrue(source.contains("SourceTarget.News(null, if (transport == ContentTransportMode.API) \"api\" else \"rss\")"))
         assertTrue(source.contains("content_sources.menu_link"))
     }
 

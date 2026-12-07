@@ -72,8 +72,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
+import com.dailysatori.service.contentsource.ContentTransportMode
 import com.dailysatori.service.externalfavorites.usesGitHubRssTransport
 import com.dailysatori.service.externalfavorites.usesXRssTransport
+import com.dailysatori.ui.feature.settings.contentsources.ContentTransportPicker
+import com.dailysatori.ui.feature.settings.contentsources.choiceTitleKey
 import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
 import com.dailysatori.ui.component.settings.matchesSettingsQuery
 import com.dailysatori.ui.component.settings.SettingsSearchEmptyState
@@ -314,7 +317,12 @@ private fun ExternalFavoriteAddServicePage(
             }
             if (githubRssMode) {
                 Text("GitHub Stars · RSS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                GitHubRssForm(state = state, viewModel = viewModel, onDone = onGitHubRssConnected)
+                GitHubRssForm(
+                    state = state,
+                    viewModel = viewModel,
+                    sourceId = state.editingSourceId,
+                    onDone = onGitHubRssConnected,
+                )
             } else if (!showX) {
                 Text("GitHub Stars · API", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
@@ -392,6 +400,8 @@ private fun ClaimSameAccountRow(
 private fun GitHubRssForm(
     state: ExternalFavoritesSettingsState,
     viewModel: ExternalFavoritesSettingsViewModel,
+    /** The row this preview/confirmation belongs to; null only when a new subscription is created. */
+    sourceId: Long? = null,
     onDone: () -> Unit,
 ) {
     val i18n: com.dailysatori.service.i18n.I18nService = org.koin.compose.koinInject()
@@ -413,15 +423,15 @@ private fun GitHubRssForm(
     )
     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
-            onClick = viewModel::previewGitHubRss,
+            onClick = { viewModel.previewGitHubRss(sourceId) },
             enabled = !state.switchingTransport,
             modifier = Modifier.weight(1f),
         ) { Text(if (state.switchingTransport) i18n.t("content_sources.gh_rss_reading") else i18n.t("content_sources.gh_rss_preview")) }
         Button(
-            onClick = { viewModel.confirmGitHubRss(onDone) },
+            onClick = { viewModel.confirmGitHubRss(sourceId, onDone) },
             enabled = state.gitHubRssPreview != null && !state.switchingTransport,
             modifier = Modifier.weight(1f),
-        ) { Text(if (state.editingSourceId != null) i18n.t("content_sources.gh_rss_confirm_switch") else i18n.t("content_sources.gh_rss_confirm_create")) }
+        ) { Text(if (sourceId != null) i18n.t("content_sources.gh_rss_confirm_switch") else i18n.t("content_sources.gh_rss_confirm_create")) }
     }
     state.gitHubRssPreview?.let { preview ->
         ExternalFavoriteInlineNotice(
@@ -462,19 +472,40 @@ private fun ExternalFavoriteTransportSection(
                 )
             },
             text = {
-                Text(
-                    if (isLocalRssAccount) {
-                        "这个本地 RSS 来源没有平台账号。订阅里的仓库不能证明订阅者是谁；只有你确认后，才会用本次 Token 验证到的账号认领这一行（保留全部 Star 与历史）并切换为 GitHub API，新协议的分页进度会重新开始。该账号若已属于另一个来源，本次不会修改任何内容。"
-                    } else {
-                        i18n.t("content_sources.gh_rss_confirm_api_body")
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    Text(
+                        if (isLocalRssAccount) {
+                            "这个本地 RSS 来源没有平台账号。订阅里的仓库不能证明订阅者是谁；只有你确认后，才会用本次 Token 验证到的账号认领这一行（保留全部 Star 与历史）并切换为 GitHub API，新协议的分页进度会重新开始。该账号若已属于另一个来源，本次不会修改任何内容。"
+                        } else {
+                            i18n.t("content_sources.gh_rss_confirm_api_body")
+                        },
+                    )
+                    // An RSS subscription never stored a GitHub Token, so it is entered here and only a
+                    // verified token may replace the current pull protocol.
+                    OutlinedTextField(
+                        value = state.gitHubToken,
+                        onValueChange = viewModel::updateGitHubToken,
+                        label = { Text("GitHub Personal Access Token") },
+                        supportingText = { Text("先验证该 Token，通过后才切换；失败保留当前 RSS 接入") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !state.switchingTransport,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmApi = false
-                    viewModel.switchGitHubToApi(source.id, claimLocalAccount = isLocalRssAccount)
-                }) {
+                TextButton(
+                    enabled = state.gitHubToken.isNotBlank() && !state.switchingTransport,
+                    onClick = {
+                        confirmApi = false
+                        viewModel.switchGitHubToApi(
+                            source.id,
+                            claimLocalAccount = isLocalRssAccount,
+                            apiToken = state.gitHubToken.trim(),
+                        )
+                    },
+                ) {
                     Text(if (isLocalRssAccount) "认领并切换" else i18n.t("content_sources.transport_switch"))
                 }
             },
@@ -490,8 +521,30 @@ private fun ExternalFavoriteTransportSection(
             modifier = Modifier.fillMaxWidth().padding(Spacing.m),
             verticalArrangement = Arrangement.spacedBy(Spacing.s),
         ) {
-            Text(i18n.t("content_sources.transport_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-            Text(transportText, style = MaterialTheme.typography.bodyMedium)
+            // The same picker as the add flow. Only protocols this screen can really switch are offered,
+            // and picking one starts its own verification instead of switching silently.
+            ContentTransportPicker(
+                transports = when {
+                    isGitHub -> listOf(ContentTransportMode.API, ContentTransportMode.RSS)
+                    // An X row cannot switch protocol here; the real X switch lives in its own detail.
+                    isXRss -> listOf(ContentTransportMode.RSS)
+                    else -> listOf(ContentTransportMode.API)
+                },
+                selected = if (isGitHubRss || isXRss) ContentTransportMode.RSS else ContentTransportMode.API,
+                title = i18n.t("content_sources.transport_title"),
+                label = { i18n.t(it.choiceTitleKey) },
+                onSelect = { mode ->
+                    when {
+                        mode == ContentTransportMode.RSS && !(isGitHubRss || isXRss) -> {
+                            showRssForm = true
+                            viewModel.updateGitHubRssUrl("")
+                        }
+                        mode == ContentTransportMode.RSS -> showRssForm = true
+                        else -> confirmApi = true
+                    }
+                },
+                enabled = !state.switchingTransport,
+            )
             Text(
                 i18n.t("content_sources.transport_hint"),
                 style = MaterialTheme.typography.bodySmall,
@@ -504,15 +557,18 @@ private fun ExternalFavoriteTransportSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else if (showRssForm) {
-                GitHubRssForm(state = state, viewModel = viewModel, onDone = { showRssForm = false })
-            } else {
-                OutlinedButton(
-                    onClick = { if (isGitHubRss) confirmApi = true else showRssForm = true; if (!isGitHubRss) viewModel.updateGitHubRssUrl("") },
-                    enabled = !state.switchingTransport,
-                ) {
-                    Text(if (isGitHubRss) i18n.t("content_sources.gh_rss_switch_to_api") else i18n.t("content_sources.gh_rss_switch_to_rss"))
-                }
+                GitHubRssForm(
+                    state = state,
+                    viewModel = viewModel,
+                    sourceId = source.id,
+                    onDone = { showRssForm = false },
+                )
             }
+            Text(
+                transportText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

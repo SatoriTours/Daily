@@ -2,6 +2,18 @@ package com.dailysatori.service.remotenews
 
 import com.dailysatori.service.externalfavorites.sha256Hex
 import com.dailysatori.service.articleai.ArticleBodyKind
+import com.dailysatori.service.articleai.PUBLISHER_SUMMARY_INLINE_MAX_CHARS
+import com.dailysatori.service.articleai.PUBLISHER_SUMMARY_SOURCE_ATOM
+import com.dailysatori.service.articleai.PUBLISHER_SUMMARY_SOURCE_IN_BODY
+import com.dailysatori.service.articleai.PUBLISHER_SUMMARY_SOURCE_MARKED_DESCRIPTION
+import com.dailysatori.service.articleai.PUBLISHER_SUMMARY_MAX_CHARS
+import com.dailysatori.service.articleai.PUBLISHER_SUMMARY_SOURCE_ONLY_TEXT
+import com.dailysatori.service.articleai.PublisherSummaryOrigin
+import com.dailysatori.service.articleai.dedicatedPublisherSummary
+import com.dailysatori.service.articleai.markedPublisherSummary
+import com.dailysatori.service.articleai.summaryEndsTruncated
+import com.dailysatori.service.articleai.usablePublisherSummary
+import com.dailysatori.service.articleai.usablePublisherSummary
 import com.dailysatori.service.parser.articleHtmlToMarkdown
 
 /** One raw entry read from an RSS 2.0, Atom or RSS 1.0 document. */
@@ -9,10 +21,13 @@ internal data class RemoteFeedEntry(
     val title: String?,
     val link: String?,
     val guid: String?,
+    /** RSS/Atom description: a lead or teaser by convention, never a summary on its own. */
     val descriptionHtml: String?,
     val contentHtml: String?,
     val publishedAt: String?,
     val summaryLanguage: String? = null,
+    /** Atom `summary` element, whose meaning is exactly "a summary of this entry". */
+    val summaryHtml: String? = null,
 )
 
 /** The configured address answered with something that is not a usable RSS/Atom document. */
@@ -99,10 +114,52 @@ internal fun RemoteFeedEntry.toRemoteArticle(): RemoteArticle? {
     // only the separate AI budget is allowed to choose and label an incomplete prefix.
     val body = markdown(contentHtml)
     val description = markdown(descriptionHtml)
-    val markdown = body ?: description
+    val dedicatedSummary = markdown(summaryHtml)
+    val markdown = body ?: dedicatedSummary ?: description
     val sameText = body != null && feedComparisonText(body) == description?.let(::feedComparisonText)
     val duplicatedTeaser = sameText && isTeaser(requireNotNull(body))
-    val summary = description?.takeIf { body != null && !sameText && it.length <= MAX_SUMMARY_CHARS }
+    // Only text with an explicit meaning can be a summary; an ordinary description or lead never is.
+    // A dedicated summary element is used beside the whole body; a marked section is used inside the
+    // body, or as the entry's only text when it has no separate body.
+    // Each usable text source is judged on its own: a real body never hides a summary the publisher
+    // marked in the description. A marked text still has to survive validation against the body, so a
+    // description that merely repeats the article is rejected like an unmarked lead.
+    val markedInDescription = if (body != null) {
+        // The description is the marked block itself, so it is extracted as the entry's own text and then
+        // validated against the body: a description that merely repeats the article stays rejected.
+        markedPublisherSummary(
+            description.orEmpty(), cleanTitle, PublisherSummaryOrigin.MARKED_ONLY_TEXT,
+            PUBLISHER_SUMMARY_INLINE_MAX_CHARS,
+        )?.let { marked ->
+            usablePublisherSummary(
+                marked, body, cleanTitle, PublisherSummaryOrigin.EXPLICIT_FIELD, PUBLISHER_SUMMARY_MAX_CHARS,
+            )
+        }
+    } else {
+        null
+    }
+    val markedInBody = body?.let {
+        markedPublisherSummary(
+            it, cleanTitle, PublisherSummaryOrigin.MARKED_IN_SECTION, PUBLISHER_SUMMARY_INLINE_MAX_CHARS,
+        )
+    }
+    val summary = when {
+        body != null -> dedicatedPublisherSummary(dedicatedSummary, body, cleanTitle)
+            ?: markedInBody
+            ?: markedInDescription
+        else -> dedicatedPublisherSummary(dedicatedSummary, "", cleanTitle)
+            ?: markdown?.let {
+                markedPublisherSummary(it, cleanTitle, PublisherSummaryOrigin.MARKED_ONLY_TEXT)
+            }
+    }
+    val summarySource = when {
+        summary == null -> null
+        summary == dedicatedSummary -> PUBLISHER_SUMMARY_SOURCE_ATOM
+        summary == markedInBody -> PUBLISHER_SUMMARY_SOURCE_IN_BODY
+        summary == markedInDescription -> PUBLISHER_SUMMARY_SOURCE_MARKED_DESCRIPTION
+        body != null -> PUBLISHER_SUMMARY_SOURCE_IN_BODY
+        else -> PUBLISHER_SUMMARY_SOURCE_ONLY_TEXT
+    }
     if (cleanTitle == null && markdown == null) return null
     return RemoteArticle(
         id = remoteFeedArticleId(guid, url, cleanTitle),
@@ -110,6 +167,7 @@ internal fun RemoteFeedEntry.toRemoteArticle(): RemoteArticle? {
         url = url,
         summary = summary,
         summaryLanguage = summary?.let { summaryLanguage },
+        summarySource = summarySource,
         content = markdown,
         bodyKind = when {
             body != null && !duplicatedTeaser -> ArticleBodyKind.BODY
@@ -120,14 +178,11 @@ internal fun RemoteFeedEntry.toRemoteArticle(): RemoteArticle? {
     )
 }
 
+
+
 private fun feedComparisonText(value: String): String = value.replace(Regex("\\s+"), " ").trim()
 
-private val teaserTail = Regex(
-    """(?i)(?:…+|\.{3,}|(?:\[|\b)(?:read more|continue reading|阅读全文|阅读更多|查看全文)(?:[\]）】»›]|\b).*)\s*$""",
-)
-
 private fun isTeaser(value: String): Boolean =
-    value.length <= 600 && teaserTail.containsMatchIn(feedComparisonText(value))
+    value.length <= 600 && summaryEndsTruncated(feedComparisonText(value))
 
-private const val MAX_SUMMARY_CHARS = 500
 private const val ID_HEX_LENGTH = 15

@@ -160,12 +160,13 @@ class XBookmarksConnector(
         return id
     }
 
-    private suspend fun fetchRssPage(source: External_favorite_source): FavoriteFetchPage {
+    private suspend fun fetchRssPage(source: External_favorite_source, cursor: String?): FavoriteFetchPage {
         val subscription = xFavoritesRssSubscription(source.auth_json)
             ?: throw FavoriteAuthException(401, "X 收藏 RSS 订阅地址缺失，请重新配置")
         val reader = rssReader ?: error("X favorites RSS reader is not configured")
-        // The whole bounded document is the window; maxItems still caps how much the sync may write.
-        return when (val result = reader.read(subscription, limit = X_RSS_MAX_ENTRIES)) {
+        // One document per call, and only the next document the feed itself declared: no page number is
+        // guessed. maxItems still caps how much one run may write, and the service owns the run budget.
+        return when (val result = reader.read(subscription, limit = X_RSS_MAX_ENTRIES, pageUrl = cursor)) {
             is XFavoritesRssReadResult.Failure -> throw when (result.code) {
                 XFavoritesRssErrorCode.auth_failed -> FavoriteAuthException(401, result.message)
                 XFavoritesRssErrorCode.rate_limited -> FavoriteRateLimitException(429, null, result.message)
@@ -173,7 +174,7 @@ class XBookmarksConnector(
             }
             is XFavoritesRssReadResult.Success -> FavoriteFetchPage(
                 items = result.entries.map { it.toDraft() },
-                nextCursor = null,
+                nextCursor = result.nextUrl,
             )
         }
     }
@@ -190,7 +191,7 @@ class XBookmarksConnector(
         // The transport is read from the current row on every run, so a queued/expired X cursor can
         // never reach the official API after the user switched this source to a private feed.
         if (source.usesXRssTransport()) {
-            return fetchRssPage(source)
+            return fetchRssPage(source, cursor)
         }
         val httpClient = client ?: error("XBookmarksConnector requires an HttpClient to fetch remote bookmarks")
         val token = extractXAccessToken(source.auth_json)

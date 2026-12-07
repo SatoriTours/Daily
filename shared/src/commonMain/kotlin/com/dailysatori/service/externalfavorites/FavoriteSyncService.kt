@@ -4,6 +4,7 @@ import com.dailysatori.service.diagnostics.*
 
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
+import com.dailysatori.service.remotenews.REMOTE_FEED_AUTOMATIC_PAGE_BUDGET
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -16,6 +17,9 @@ import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.coroutines.CancellationException
+
+/** Safety stop for one user-triggered walk of a very long declared chain. */
+private const val RSS_WALK_DOCUMENT_CAP = 200
 
 class FavoriteSyncService(
     private val sourceRepo: ExternalFavoriteSourceRepository,
@@ -131,7 +135,11 @@ class FavoriteSyncService(
                 val knownProbeItems = if (isAutomaticX && !source.config_json.contains("\"x_latest_cursor\"")) {
                     automaticXKnownProbeItemCount(sourceId, connector, taskId, onProgress)
                 } else null
-                if (knownProbeItems != null) {
+                if (xRss) {
+                    // The private subscription is read by its own document walk; the API cursor rules below
+                    // never apply to it, and the API paths stay exactly as they are.
+                    result = runPrivateRssWalk(sourceId, connector, automatic, taskId, onProgress)
+                } else if (knownProbeItems != null) {
                     result = SyncRunResult(knownProbeItems, 1, 0, readSyncProgress(source.config_json).historyComplete, existingItems = knownProbeItems, latestComplete = true)
                 } else if (isXLatest) {
                     val latest = XLatestBookmarkSync(sourceRepo, itemRepo, connector, httpLogger, ::shouldFetchRemoteDetail, isAutomaticX)
@@ -569,6 +577,151 @@ class FavoriteSyncService(
             historyComplete = verifiedHistoryComplete(),
             addedItems = addedItems,
             existingItems = itemsSeen - addedItems,
+        )
+    }
+
+    /**
+     * Reads a private subscription one declared document at a time. The walk owns the traversal state;
+     * the user's per-run item count is its budget, and a background run additionally stops after one
+     * RFC 5005 request budget of documents and remembers the pending document for the next run.
+     */
+    private suspend fun runPrivateRssWalk(
+        sourceId: Long,
+        connector: FavoriteConnector,
+        automatic: Boolean,
+        taskId: Long?,
+        onProgress: suspend (FavoriteSyncProgress) -> Unit,
+    ): SyncRunResult {
+        val capabilities = connector.capabilities
+        val config = sourceRepo.getById(sourceId)?.config_json.orEmpty()
+        val maxItems = configuredMaxItemsPerSync(config)
+            ?.coerceIn(1, capabilities.maxItemsPerRun.coerceAtLeast(1))
+            ?: capabilities.maxItemsPerRun.coerceAtLeast(1)
+        val entryUrl = xFavoritesRssSubscription(sourceRepo.getById(sourceId)?.auth_json.orEmpty())?.url
+            ?: throw FavoriteAuthException(401, "X 收藏 RSS 订阅地址缺失，请重新配置")
+        val walk = PrivateRssWalk(
+            reader = { document ->
+                val page = connector.fetchPage(
+                    source = sourceRepo.getById(sourceId)
+                        ?: error("External favorite source $sourceId was not found"),
+                    cursor = document,
+                    pageSize = capabilities.maxPageSize.coerceAtLeast(1),
+                    httpLogger = httpLogger,
+                    taskId = taskId,
+                    shouldFetchDetail = { draft -> shouldFetchRemoteDetail(sourceId, draft) },
+                    sinceExternalId = null,
+                )
+                RssDocumentPage(items = page.items, nextDocument = page.nextCursor)
+            },
+            entryUrl = entryUrl,
+            maxItems = maxItems,
+            maxDocuments = if (automatic) REMOTE_FEED_AUTOMATIC_PAGE_BUDGET else RSS_WALK_DOCUMENT_CAP,
+            checkpoints = object : RssWalkCheckpointStore {
+                override fun read(): RssWalkCheckpoint? = readRssWalkCheckpoint(
+                    sourceRepo.getById(sourceId)?.config_json.orEmpty(),
+                    sha256Hex(entryUrl),
+                )
+
+                override fun write(checkpoint: RssWalkCheckpoint) {
+                    val latest = sourceRepo.getById(sourceId) ?: return
+                    sourceRepo.updateConfigJson(
+                        sourceId,
+                        renderRssWalkCheckpoint(latest.config_json, checkpoint),
+                    )
+                }
+            },
+            store = { document, items, limit ->
+                val placement = if (sha256Hex(document) == sha256Hex(entryUrl)) {
+                    RemoteFavoriteOrderPlacement.latest
+                } else {
+                    RemoteFavoriteOrderPlacement.history
+                }
+                storeRssDocument(sourceId, items, placement, limit)
+            },
+        )
+        val outcome = walk.run { progress ->
+            onProgress(
+                FavoriteSyncProgress(
+                    phase = "latest",
+                    pagesSeen = progress.documents,
+                    // No fixed total: the feed declares its own further documents.
+                    maxPages = 0,
+                    itemsSeen = progress.items,
+                    historyComplete = progress.complete,
+                    addedItems = progress.added,
+                    existingItems = progress.items - progress.added,
+                    latestComplete = progress.complete,
+                ),
+            )
+        }
+        return SyncRunResult(
+            itemsSeen = outcome.itemsSeen,
+            pagesSeen = outcome.documentsRead,
+            changedItems = outcome.itemsChanged,
+            historyComplete = outcome.complete,
+            addedItems = outcome.itemsAdded,
+            existingItems = outcome.itemsSeen - outcome.itemsAdded,
+            latestComplete = outcome.complete,
+        )
+    }
+
+    /**
+     * Stores the still-missing items of one document. The order sequence follows the document position:
+     * the entry document extends the newest end, an older document continues below the oldest item.
+     */
+    private suspend fun storeRssDocument(
+        sourceId: Long,
+        items: List<ExternalFavoriteItemDraft>,
+        placement: RemoteFavoriteOrderPlacement,
+        limit: Int,
+    ): RssStoredItems {
+        val state = itemRepo.favoriteOrderStateBySource(sourceId)
+        val allocator = RemoteFavoriteOrderAllocator(
+            nextValue = when (placement) {
+                RemoteFavoriteOrderPlacement.latest ->
+                    maxOf(Clock.System.now().toEpochMilliseconds(), state.newest ?: Long.MIN_VALUE) + items.size + 1L
+                RemoteFavoriteOrderPlacement.history ->
+                    (state.oldest ?: Clock.System.now().toEpochMilliseconds()) - 1L
+            },
+            direction = -1L,
+        )
+        var written = 0
+        var added = 0
+        var changed = 0
+        var lastWrittenId: String? = null
+        var stoppedAtLimit = false
+        items.forEach { rawDraft ->
+            // The page is always read from its start; items already stored here cost nothing and are
+            // skipped, so the user's item budget only covers items that really had to be written.
+            val known = itemRepo.getBySourceExternalId(sourceId, rawDraft.externalId)
+            if (known != null && !known.shouldFetchRemoteDetail() && rawDraft.contentHash == known.content_hash) {
+                itemRepo.markSeen(known.id, rawDraft.favoritedAt)
+                return@forEach
+            }
+            if (written >= limit) {
+                stoppedAtLimit = true
+                return@forEach
+            }
+            // One stored article stays one item even when the transport identifies it differently.
+            val shared = itemRepo.findByCanonicalUrl(sourceId, rawDraft.canonicalUrl)
+            val draft = if (shared != null && shared.external_id != rawDraft.externalId) {
+                rawDraft.copy(externalId = shared.external_id)
+            } else {
+                rawDraft
+            }
+            val ordered = if (draft.favoritedAt != null) draft else draft.copy(favoritedAt = allocator.next())
+            if (known == null) added++
+            val (_, didChange) = itemRepo.upsertDraft(sourceId, ordered, preserveExistingBody = true)
+            written++
+            if (didChange) changed++
+            lastWrittenId = ordered.externalId
+        }
+        return RssStoredItems(
+            written = written,
+            added = added,
+            changed = changed,
+            stoppedAtLimit = stoppedAtLimit,
+            lastWrittenId = lastWrittenId,
         )
     }
 

@@ -9,6 +9,11 @@ import com.dailysatori.core.worker.AsyncTaskScheduler
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
 import com.dailysatori.data.repository.RemoteFeedHistoryRepository
+import com.dailysatori.data.repository.ContentSourceLinkRepository
+import com.dailysatori.data.repository.ContentSourceLinkSide
+import com.dailysatori.data.repository.RemoteFeedSyncStateRepository
+import com.dailysatori.data.repository.RemoteNewsTransportCapability
+import com.dailysatori.data.repository.transportCapability
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskStatus
 import com.dailysatori.service.asynctask.AsyncTaskType
@@ -17,6 +22,7 @@ import com.dailysatori.service.remotenews.RemoteFeedHistoryPolicy
 import com.dailysatori.service.remotenews.RemoteFeedHistoryState
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStrategy
+import com.dailysatori.service.remotenews.RemoteNewsApiSyncService
 import com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API
 import com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS
 import com.dailysatori.service.remotenews.RemoteNewsConfigValues
@@ -44,6 +50,9 @@ data class RemoteNewsDraft(
     val historyStrategy: RemoteFeedHistoryStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
 )
 
+/** Add-entry marker of a plain custom feed: RSS/Atom only, never the documented JSON API. */
+internal const val CUSTOM_FEED_TRANSPORT = "custom-rss"
+
 data class RemoteNewsSettingsState(
     val sources: List<Remote_news_source> = emptyList(),
     val syncedArticleCount: Long = 0,
@@ -67,6 +76,8 @@ data class RemoteNewsSettingsState(
     val historyStrategy: RemoteFeedHistoryStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
     /** Progress of the older-document walk, keyed by subscription. */
     val historyBySourceId: Map<Long, RemoteNewsHistoryUi> = emptyMap(),
+    /** Stored incremental gap of each subscription; a different fact from the first-import walk. */
+    val incrementalBySourceId: Map<Long, RemoteNewsIncrementalUi> = emptyMap(),
     /** Pull protocol of this subscription: RSS/Atom document or the documented JSON API. */
     val transport: String = REMOTE_NEWS_TRANSPORT_RSS,
     val savedTransport: String = REMOTE_NEWS_TRANSPORT_RSS,
@@ -76,6 +87,8 @@ data class RemoteNewsSettingsState(
     val rssToken: String = "",
     val savedModeAddress: String = "",
     val savedModeToken: String = "",
+    /** False for a plain custom feed address, which has no documented JSON API of its own. */
+    val apiOptionAvailable: Boolean = true,
 ) {
     val busy: Boolean get() = isSaving || isTesting || isDeleting
     val draft: RemoteNewsDraft get() = RemoteNewsDraft(name, baseUrl, enabled, historyStrategy)
@@ -84,6 +97,21 @@ data class RemoteNewsSettingsState(
         draft != savedDraft || transport != savedTransport || activeModeToken != savedModeToken
         )
     val apiTransport: Boolean get() = transport == REMOTE_NEWS_TRANSPORT_API
+}
+
+/**
+ * Stored incremental catch-up of one subscription: the bounded RFC 5005 gap that continues across runs.
+ * [pending] can always be continued by another sync, [blocked] needs the publisher or the user first.
+ */
+data class RemoteNewsIncrementalUi(
+    val pending: Boolean = false,
+    val blocked: Boolean = false,
+    val pagesRead: Int = 0,
+    val reason: String = "",
+    /** The same rule the view model enforces when a round is really started. */
+    val canContinue: Boolean = false,
+) {
+    val visible: Boolean get() = pending || blocked
 }
 
 data class RemoteNewsSyncWorkUi(
@@ -107,6 +135,9 @@ class RemoteNewsSettingsViewModel(
     private val asyncTaskScheduler: AsyncTaskScheduler,
     private val remoteNewsService: RemoteNewsService,
     private val historyRepo: RemoteFeedHistoryRepository,
+    private val syncStateRepo: RemoteFeedSyncStateRepository,
+    /** Link knowledge for the current pull side; null in tests that do not model a link. */
+    private val linkRepo: ContentSourceLinkRepository? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(RemoteNewsSettingsState())
     val state: StateFlow<RemoteNewsSettingsState> = _state.asStateFlow()
@@ -124,11 +155,13 @@ class RemoteNewsSettingsViewModel(
     fun updateEnabled(value: Boolean) = _state.update { if (it.busy) it else it.copy(enabled = value, message = null, isError = false) }
 
     fun openAdd(transport: String? = null) = _state.update {
+        // A plain custom feed address is read as RSS only: it must not claim a documented JSON API.
+        val customFeed = transport == CUSTOM_FEED_TRANSPORT
         val chosen = if (transport == REMOTE_NEWS_TRANSPORT_API) REMOTE_NEWS_TRANSPORT_API else REMOTE_NEWS_TRANSPORT_RSS
         it.copy(isEditing = true, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true,
             historyStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
             transport = chosen, savedTransport = chosen, apiToken = "",
-            savedModeAddress = "", savedModeToken = "",
+            savedModeAddress = "", savedModeToken = "", apiOptionAvailable = !customFeed,
             message = null, isError = false, savedDraft = RemoteNewsDraft())
     }
 
@@ -139,6 +172,8 @@ class RemoteNewsSettingsViewModel(
      */
     fun updateTransport(value: String) = _state.update {
         if (it.busy) return@update it
+        // A custom feed address has no documented API form, so the unsupported choice is never taken.
+        if (!it.apiOptionAvailable && value == REMOTE_NEWS_TRANSPORT_API) return@update it
         val mode = if (value == REMOTE_NEWS_TRANSPORT_API) {
             com.dailysatori.service.contentsource.ContentTransportMode.API
         } else {
@@ -192,6 +227,8 @@ class RemoteNewsSettingsViewModel(
             enabled = source.enabled == 1L,
             transport = source.transport,
             savedTransport = source.transport,
+            // The stored source owns this fact: a plain custom feed stays RSS-only across view models.
+            apiOptionAvailable = source.transportCapability() != RemoteNewsTransportCapability.RSS_ONLY,
             apiToken = if (source.transport == REMOTE_NEWS_TRANSPORT_API) source.activeNewsConfig().token else "",
             rssToken = if (source.transport != REMOTE_NEWS_TRANSPORT_API) source.activeNewsConfig().token else "",
             savedModeAddress = source.activeNewsConfig().baseUrl,
@@ -292,6 +329,12 @@ class RemoteNewsSettingsViewModel(
                     token = modeToken,
                     enabled = enabled,
                     historyPolicy = form.historyStrategy.dbValue,
+                    // A new plain custom feed is RSS/Atom only; edits keep whatever the row stores.
+                    capability = if (editingId == null && !form.apiOptionAvailable) {
+                        RemoteNewsTransportCapability.RSS_ONLY
+                    } else {
+                        null
+                    },
                 )
                 _state.update {
                     it.copyRemoteNewsSyncCounts().copy(
@@ -368,11 +411,35 @@ class RemoteNewsSettingsViewModel(
     fun clearMessage() = _state.update { it.copy(message = null) }
 
     fun syncSource(id: Long) {
+        if (!legitimateContinuation(id)) return
         if (remoteNewsHasActiveSync(_state.value)) {
             _state.update { it.copy(message = remoteNewsDuplicateSyncMessage()) }
             return
         }
         viewModelScope.launch(Dispatchers.IO) { enqueueSourceSync(id) }
+    }
+
+    /**
+     * A manual round is only legal for a source that really pulls right now: a disabled subscription or
+     * the paused side of one link must be refused here instead of starting a round that cannot progress.
+     */
+    private fun legitimateContinuation(id: Long): Boolean {
+        val source = _state.value.sources.firstOrNull { it.id == id } ?: return false
+        if (source.enabled != 1L) {
+            _state.update { it.copy(message = "来源已停用，先启用后再继续", isError = true) }
+            return false
+        }
+        if (!isCurrentSyncSide(id)) {
+            _state.update { it.copy(message = "当前由关联的收藏账号同步，先切换同步侧", isError = true) }
+            return false
+        }
+        return true
+    }
+
+    /** The linked favorites side owns the pull: this subscription is paused and cannot continue by itself. */
+    private fun isCurrentSyncSide(id: Long): Boolean {
+        val linked = linkRepo?.all()?.firstOrNull { it.remote_source_id == id } ?: return true
+        return linked.active_side == ContentSourceLinkSide.REMOTE.value
     }
 
     /**
@@ -385,6 +452,14 @@ class RemoteNewsSettingsViewModel(
     fun resumeHistory(id: Long) = launchHistoryWalk(id, restart = false)
 
     private fun launchHistoryWalk(id: Long, restart: Boolean) {
+        // A JSON API subscription has no feed documents to walk; offering the action would only write a
+        // walk its transport can never advance.
+        val source = _state.value.sources.firstOrNull { it.id == id }
+        if (source != null && RemoteNewsApiSyncService.isApiTransport(source.transport)) {
+            _state.update { it.copy(message = "API 接入没有可补全的订阅文档", isError = true) }
+            return
+        }
+        if (!legitimateContinuation(id)) return
         if (remoteNewsHasActiveSync(_state.value)) {
             _state.update { it.copy(message = remoteNewsDuplicateSyncMessage()) }
             return
@@ -551,6 +626,15 @@ class RemoteNewsSettingsViewModel(
             sources = loadedSources,
             syncedArticleCount = syncRepo.count(),
             syncedArticleCountBySourceId = remoteNewsSyncedArticleCountBySourceId(loadedSources, syncRepo),
+            incrementalBySourceId = loadedSources
+                .filterNot { RemoteNewsApiSyncService.isApiTransport(it.transport) }
+                .associate { source ->
+                    source.id to remoteNewsIncrementalUi(
+                        state = syncStateRepo.find(source.id),
+                        sourceEnabled = source.enabled == 1L,
+                        currentSide = isCurrentSyncSide(source.id),
+                    )
+                },
         )
     }
 
@@ -850,6 +934,8 @@ fun remoteNewsHistoryStatusText(ui: RemoteNewsHistoryUi?): String = when (ui?.st
     RemoteFeedHistoryStatus.RUNNING -> "补全中"
     RemoteFeedHistoryStatus.PAUSED -> "已暂停"
     RemoteFeedHistoryStatus.BLOCKED -> "补全受阻"
+    // One document is above the single-document ceiling: nothing this app can do continues it.
+    RemoteFeedHistoryStatus.OVERSIZE -> "单页超出上限"
     // A single-window subscription never claims full history.
     RemoteFeedHistoryStatus.COMPLETE_WINDOW -> "仅近期窗口"
     RemoteFeedHistoryStatus.COMPLETE -> when (ui?.strategy ?: RemoteFeedHistoryStrategy.ALL_HISTORY) {
@@ -858,13 +944,49 @@ fun remoteNewsHistoryStatusText(ui: RemoteNewsHistoryUi?): String = when (ui?.st
     }
 }
 
+/**
+ * Stored incremental gap mapped for the detail card. [canContinue] carries the same condition the view
+ * model enforces when a round is started, so the card never offers an action the source cannot run.
+ */
+internal fun remoteNewsIncrementalUi(
+    state: com.dailysatori.service.remotenews.RemoteFeedSyncState?,
+    sourceEnabled: Boolean = true,
+    currentSide: Boolean = true,
+): RemoteNewsIncrementalUi =
+    if (state == null) {
+        RemoteNewsIncrementalUi()
+    } else {
+        val pending = state.gapOpen && !state.blocked
+        RemoteNewsIncrementalUi(
+            pending = pending,
+            blocked = state.blocked,
+            pagesRead = state.scanPages,
+            reason = state.blockedReason,
+            canContinue = pending && sourceEnabled && currentSide,
+        )
+    }
+
+/**
+ * Whether the stored incremental gap may be continued from the UI right now. The stored cursor is kept
+ * for a disabled or non-pulling source; only the action is withheld.
+ */
+internal fun remoteNewsIncrementalContinuable(
+    ui: RemoteNewsIncrementalUi?,
+    sourceEnabled: Boolean,
+    currentSide: Boolean,
+): Boolean = ui != null && ui.pending && !ui.blocked && sourceEnabled && currentSide
+
 fun remoteNewsHistoryProgressText(ui: RemoteNewsHistoryUi?): String {
     if (ui == null || ui.status == RemoteFeedHistoryStatus.OFF) return ""
     val imported = ui.importedCount.coerceAtLeast(0)
     if (imported <= 0 && ui.pagesRead <= 0) return ""
     // Factual wording: the counter is what this walk stored (a restart resets it), never a total.
-    val count = ui.target?.let { "本次新增 $imported/$it 篇" } ?: "本次新增 $imported 篇"
-    return if (ui.pagesRead > 0) "$count · 已读取 ${ui.pagesRead} 页" else count
+    // The walk's counter spans every bounded round, so it is labelled as a running total, not "this run".
+    val count = ui.target?.let { "累计已新增 $imported/$it 篇" } ?: "累计已新增 $imported 篇"
+    val pages = if (ui.pagesRead > 0) " · 已读 ${ui.pagesRead} 页" else ""
+    // An unfinished walk says so on the same line, so the counts are never read as the whole history.
+    val incomplete = if (ui.status.finished) "" else " · 历史未补全"
+    return count + pages + incomplete
 }
 
 fun remoteNewsHistoryErrorText(ui: RemoteNewsHistoryUi?): String? =
@@ -879,6 +1001,8 @@ fun remoteNewsHistoryAction(ui: RemoteNewsHistoryUi?, sourceEnabled: Boolean): R
     if (!sourceEnabled) return RemoteNewsHistoryAction.NONE
     return when (status) {
         RemoteFeedHistoryStatus.PAUSED, RemoteFeedHistoryStatus.BLOCKED -> RemoteNewsHistoryAction.RESUME
+        // An unreadable document would fail the same way again, so no continuation is offered.
+        RemoteFeedHistoryStatus.OVERSIZE -> RemoteNewsHistoryAction.NONE
         RemoteFeedHistoryStatus.OFF,
         RemoteFeedHistoryStatus.COMPLETE,
         RemoteFeedHistoryStatus.COMPLETE_WINDOW,
@@ -889,13 +1013,14 @@ fun remoteNewsHistoryAction(ui: RemoteNewsHistoryUi?, sourceEnabled: Boolean): R
 
 fun remoteNewsHistoryActionLabel(action: RemoteNewsHistoryAction, ui: RemoteNewsHistoryUi?): String = when (action) {
     RemoteNewsHistoryAction.NONE -> ""
-    RemoteNewsHistoryAction.START -> if (ui?.status?.finished == true) "重新补全" else "补全历史"
-    RemoteNewsHistoryAction.PAUSE -> "暂停"
-    RemoteNewsHistoryAction.RESUME -> "继续"
+    RemoteNewsHistoryAction.START -> if (ui?.status?.finished == true) "重新补全历史" else "补全历史"
+    RemoteNewsHistoryAction.PAUSE -> "暂停补全"
+    // Resuming a stored walk is a different action from fetching new articles.
+    RemoteNewsHistoryAction.RESUME -> "继续补全历史"
 }
 
 fun remoteNewsSyncActionLabel(work: RemoteNewsSyncWorkUi?): String =
-    if (work?.active == true) "取消同步" else "同步"
+    if (work?.active == true) "取消同步" else "同步最新"
 
 fun remoteNewsSyncActionEnabled(source: Remote_news_source, work: RemoteNewsSyncWorkUi?): Boolean =
     work?.active == true || source.enabled == 1L

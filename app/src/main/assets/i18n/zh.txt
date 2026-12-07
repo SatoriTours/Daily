@@ -1640,8 +1640,7 @@ content_sources.hot_news	平台 RSS
 content_sources.enabled_count	已启用 %s/%s
 content_sources.all_articles	全部历史文章与 AI 处理
 content_sources.all_articles_detail	查看全库文章任务，不在打开来源时自动加载
-content_sources.linked_suffix	已关联
-content_sources.other_side_count	另一侧 %s 条
+content_sources.menu_linked_with	已关联「%s」
 content_sources.count	%s 条
 content_sources.current_prefix	当前 %s
 content_sources.menu_open	打开并操作
@@ -1650,6 +1649,7 @@ content_sources.menu_switch	切换当前接入
 content_sources.menu_unlink	解除关联
 content_sources.unlink_title	解除关联？
 content_sources.unlink_body	解除后两侧来源会各自恢复同步，已保存的内容与历史都保留。
+content_sources.unlink_body_named	解除与「%s」的关联？解除后两侧来源会各自恢复同步，已保存的内容与历史都保留。
 content_sources.unlink_confirm	解除关联
 content_sources.cancel	取消
 content_sources.link_title	关联到同一来源
@@ -1663,7 +1663,7 @@ content_sources.link_by_news	由新闻来源同步
 content_sources.recommended	推荐
 content_sources.add_x	X 收藏
 content_sources.add_github	GitHub Stars
-content_sources.add_news	新闻
+content_sources.add_news	远程新闻服务
 content_sources.mode_x_api	使用 X API
 content_sources.mode_x_api_detail	官方收藏接口授权；需要可用的 X OAuth 凭据
 content_sources.mode_rss	使用 RSS
@@ -1675,6 +1675,20 @@ content_sources.mode_news_rss_detail	媒体、博客或自定义 RSS / Atom 订�
 content_sources.mode_news_api	使用 API
 content_sources.mode_news_api_detail	远程新闻 JSON 接口（Base URL + Token）
 content_sources.add_hint	同一平台的不同账号会各占一行；协议只是该来源的接入方式，随时可以切换，已保存内容与历史都会保留。
+content_sources.add_pick_source	选择来源
+content_sources.add_next	下一步
+content_sources.add_custom	自定义订阅地址
+content_sources.add_custom_detail	任意 RSS / Atom 地址，不需要平台账号
+content_sources.add_x_detail	X 账号的收藏，可直连官方接口或使用订阅地址
+content_sources.add_github_detail	GitHub 账号的 Star 列表，可直连官方接口或使用订阅地址
+content_sources.add_news_detail	远程新闻服务，可直连接口或使用订阅地址
+content_sources.transport_native_api	原生 API
+content_sources.transport_rss	RSS
+content_sources.history_incomplete	历史未补全
+content_sources.add_platforms	平台 RSS
+content_sources.add_platform_detail	该平台只提供 RSS 订阅，选择后配置订阅地址
+content_sources.status.needs_feed	缺少订阅地址
+content_sources.empty	还没有来源，点右上角 ＋ 添加。
 content_sources.transport_title	接入方式
 content_sources.transport_hint	同一来源只保留一个当前接入，切换不会删除内容、历史或另一套凭据。
 content_sources.status.linked_from	由%s同步

@@ -18,6 +18,27 @@ data class RemoteNewsModeConfig(val address: String, val token: String)
 const val REMOTE_NEWS_TRANSPORT_RSS = "rss"
 const val REMOTE_NEWS_TRANSPORT_API = "api"
 
+/**
+ * Which protocols the stored source can really use. It is a property of the source itself, not of the
+ * add route or the open form: a plain custom feed address has no documented JSON API, while a
+ * documented news service keeps both protocols even when it was created over RSS.
+ */
+enum class RemoteNewsTransportCapability(val dbValue: String) {
+    BOTH("both"),
+    RSS_ONLY("rss_only"),
+    ;
+
+    companion object {
+        /** Unknown or older values keep both protocols: stored data is never narrowed by a guess. */
+        fun ofDbValue(value: String?): RemoteNewsTransportCapability =
+            entries.firstOrNull { it.dbValue.equals(value?.trim(), ignoreCase = true) } ?: BOTH
+    }
+}
+
+/** The capability really stored for this row (old databases read as [RemoteNewsTransportCapability.BOTH]). */
+fun Remote_news_source.transportCapability(): RemoteNewsTransportCapability =
+    RemoteNewsTransportCapability.ofDbValue(transport_capability)
+
 class RemoteNewsSourceRepository(
     private val db: DailySatoriDatabase,
 ) {
@@ -53,6 +74,8 @@ class RemoteNewsSourceRepository(
         historyPolicy: String = RemoteFeedHistoryStrategy.ALL_HISTORY.dbValue,
         /** Null keeps the stored transport of an existing source; a new source defaults to RSS. */
         transport: String? = null,
+        /** Only a plain custom feed is RSS-only; everything else keeps both protocols. */
+        capability: RemoteNewsTransportCapability = RemoteNewsTransportCapability.BOTH,
     ) {
         val now = Clock.System.now().toEpochMilliseconds()
         val enabledValue = if (enabled) 1L else 0L
@@ -62,6 +85,11 @@ class RemoteNewsSourceRepository(
                 name.trim(), baseUrl.trim(), token, enabledValue, historyPolicy,
                 transport ?: REMOTE_NEWS_TRANSPORT_RSS, now, now,
             )
+            if (capability != RemoteNewsTransportCapability.BOTH) {
+                q.selectRemoteNewsSources().executeAsList().maxByOrNull { it.id }?.let { created ->
+                    q.setRemoteNewsSourceCapability(capability.dbValue, created.id)
+                }
+            }
             return
         }
         val resolved = transport ?: getById(id)?.transport ?: REMOTE_NEWS_TRANSPORT_RSS
@@ -103,6 +131,8 @@ class RemoteNewsSourceRepository(
         token: String,
         enabled: Boolean,
         historyPolicy: String = RemoteFeedHistoryStrategy.ALL_HISTORY.dbValue,
+        /** Null keeps the stored capability of an existing source. */
+        capability: RemoteNewsTransportCapability? = null,
     ): Long {
         val now = Clock.System.now().toEpochMilliseconds()
         val apiMode = mode == com.dailysatori.service.contentsource.ContentTransportMode.API
@@ -121,7 +151,9 @@ class RemoteNewsSourceRepository(
                 name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, historyPolicy, transport,
                 rssUrl, rssToken, apiBase, now, now,
             )
-            return getAll().maxByOrNull { it.id }!!.id
+            val createdId = getAll().maxByOrNull { it.id }!!.id
+            if (capability != null) q.setRemoteNewsSourceCapability(capability.dbValue, createdId)
+            return createdId
         }
         q.updateRemoteNewsSourceMode(
             name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, transport,

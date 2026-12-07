@@ -4,6 +4,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
+import com.dailysatori.service.remotenews.REMOTE_FEED_AUTOMATIC_PAGE_BUDGET
 import com.dailysatori.service.diagnostics.DiagnosticLog
 import com.dailysatori.service.diagnostics.DiagnosticTrace
 import com.dailysatori.service.diagnostics.TaskHttpCapture
@@ -34,6 +35,9 @@ import kotlinx.io.Source
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.yield
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -1147,6 +1151,242 @@ class XFavoritesRssTransportTest {
         }
     }
 
+    /** Saves an X source already switched to the private RSS transport, exactly like the manual entry. */
+    private fun rssSource(fixture: RssFixture): Long = fixture.saveSource(
+        authJson = xFavoritesRssAuthJson(OAUTH_JSON, FEED_URL, TOKEN),
+        configJson = xFavoritesRssConfigJson("", 1L),
+    )
+
+    @Test
+    fun manualSyncFollowsEveryDeclaredPageUntilTheFeedDeclaresItsEnd() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            // Nine declared documents: the run has to cross two batch boundaries and lose nothing.
+            val pages = (1..9).map { index ->
+                val url = if (index == 1) FEED_URL else pageUrl(index)
+                url to pagedFeed(
+                    listOf((100 + index).toString(), (200 + index).toString()),
+                    next = if (index < 9) pageUrl(index + 1) else null,
+                )
+            }
+            pages.forEach { (url, body) -> fixture.pageBodies[url] = body }
+            val sourceId = rssSource(fixture)
+
+            fixture.sync(sourceId)
+
+            assertEquals(pages.map { it.first }, fixture.requestUrls, "each declared document is read once, in order")
+            assertEquals(
+                (1..9).flatMap { listOf((100 + it).toString(), (200 + it).toString()) }.sorted(),
+                fixture.items.getBySource(sourceId).map { it.external_id }.sorted(),
+                "every declared page is stored, including pages after the first batch boundary",
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun aCycleDeclaredAcrossBatchesStillEndsTheChain() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            // The cycle closes on the fifth document, i.e. after the first batch already ended.
+            (1..5).forEach { index ->
+                val url = if (index == 1) FEED_URL else pageUrl(index)
+                fixture.pageBodies[url] = pagedFeed(listOf((300 + index).toString()), next = if (index < 5) pageUrl(index + 1) else pageUrl(2))
+            }
+            val sourceId = rssSource(fixture)
+
+            fixture.sync(sourceId)
+
+            // Five documents are read once each; the relation back to page 2 closes the cycle there.
+            assertEquals((1..5).map { if (it == 1) FEED_URL else pageUrl(it) }, fixture.requestUrls)
+            assertEquals(5, fixture.items.getBySource(sourceId).size, "every document before the cycle is stored")
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun aLaterBatchThatIsRateLimitedKeepsThePagesAlreadyStored() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            (1..6).forEach { index ->
+                val url = if (index == 1) FEED_URL else pageUrl(index)
+                fixture.pageBodies[url] = pagedFeed(listOf((400 + index).toString()), next = if (index < 6) pageUrl(index + 1) else null)
+            }
+            // Document 6 sits in the second batch, after four documents of the first batch.
+            fixture.pageStatuses[pageUrl(6)] = HttpStatusCode.TooManyRequests
+            val sourceId = rssSource(fixture)
+
+            assertFailsWith<FavoriteRateLimitException> { fixture.sync(sourceId) }
+
+            assertTrue(fixture.requestUrls.size <= 6, "the limited document is never retried inside the run")
+            assertEquals(5, fixture.items.getBySource(sourceId).size, "the pages read before the limit stay stored")
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun cancellingBetweenBatchesKeepsStoredPagesAndTheNextRunContinues() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            (1..7).forEach { index ->
+                val url = if (index == 1) FEED_URL else pageUrl(index)
+                fixture.pageBodies[url] = pagedFeed(listOf((600 + index).toString()), next = if (index < 7) pageUrl(index + 1) else null)
+            }
+            val sourceId = rssSource(fixture)
+
+            val job = async { fixture.sync(sourceId) }
+            while (fixture.requestUrls.size < 4) yield()
+            job.cancelAndJoin()
+
+            assertTrue(job.isCancelled)
+            assertTrue(fixture.items.getBySource(sourceId).size >= 3, "completed pages stay stored after cancellation")
+
+            val alreadyStored = fixture.items.getBySource(sourceId).size
+            fixture.pageBodies[FEED_URL] = pagedFeed(listOf("599"), next = pageUrl(2))
+            fixture.sync(sourceId)
+
+            assertTrue(fixture.items.getBySource(sourceId).size >= alreadyStored + 3, "a later run keeps following the chain")
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun aUserItemBudgetIsAHardLimitRememberedByASecretFreeCheckpoint() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            (1..3).forEach { index ->
+                val url = if (index == 1) FEED_URL else pageUrl(index)
+                fixture.pageBodies[url] = pagedFeed(
+                    listOf((700 + index * 2).toString(), (701 + index * 2).toString()),
+                    next = if (index < 3) pageUrl(index + 1) else null,
+                )
+            }
+            val sourceId = fixture.saveSource(
+                authJson = xFavoritesRssAuthJson(OAUTH_JSON, FEED_URL, TOKEN),
+                configJson = xFavoritesRssConfigJson("""{"max_items_per_sync":3}""", 1L),
+            )
+
+            fixture.sync(sourceId)
+
+            assertEquals(3, fixture.items.getBySource(sourceId).size, "the user's per-run item limit is a hard limit")
+            val config = fixture.sources.getById(sourceId)!!.config_json
+            assertTrue(config.contains("rss_walk"), "the pending document is remembered")
+            assertFalse(config.contains(TOKEN), "the private token never reaches the configuration")
+            assertFalse(config.contains("private.example"), "the private address never reaches the configuration")
+
+            fixture.sync(sourceId)
+
+            assertEquals(6, fixture.items.getBySource(sourceId).size, "the next run completes without duplicates")
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun aDeclaredQueryReplacesTheSubscriptionQueryOnTheWire() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            // The entry address carries a synthetic credential in its query; the feed declares "?page=2".
+            fixture.pageBodies[FEED_URL] = pagedFeed(listOf("801"), next = "?page=2")
+            fixture.pageBodies["https://private.example/feeds/x.xml?page=2"] = pagedFeed(listOf("802"), next = null)
+            val sourceId = rssSource(fixture)
+
+            fixture.sync(sourceId)
+
+            assertEquals(
+                listOf(FEED_URL, "https://private.example/feeds/x.xml?page=2"),
+                fixture.requestUrls,
+                "the declared query replaces the subscription query instead of appending to it",
+            )
+            assertFalse(
+                fixture.requestUrls.any { it.contains(TOKEN) },
+                "the credential never leaks into a declared page address",
+            )
+            assertEquals(2, fixture.items.getBySource(sourceId).size)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun aFeedWithoutADeclaredNextDocumentIsReadOnlyOnce() = runBlocking {
+        val fixture = RssFixture { pagedFeed(listOf("201", "202"), next = null) }
+        try {
+            val sourceId = rssSource(fixture)
+
+            fixture.sync(sourceId)
+
+            assertEquals(listOf(FEED_URL), fixture.requestUrls, "no page address is ever guessed")
+            assertEquals(2, fixture.items.getBySource(sourceId).size)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun aDeclaredCycleEndsTheChainInsteadOfRepeatingTheSameDocuments() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            fixture.pageBodies[FEED_URL] = pagedFeed(listOf("301"), next = pageUrl(2))
+            fixture.pageBodies[pageUrl(2)] = pagedFeed(listOf("302"), next = FEED_URL)
+            val sourceId = rssSource(fixture)
+
+            fixture.sync(sourceId)
+
+            // The entry is visited from the start, so the relation back to it ends the walk unread.
+            assertEquals(listOf(FEED_URL, pageUrl(2)), fixture.requestUrls)
+            assertEquals(
+                listOf("301", "302").sorted(),
+                fixture.items.getBySource(sourceId).map { it.external_id }.sorted(),
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun aFollowUpDocumentThatIsRateLimitedStopsTheRun() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            fixture.pageBodies[FEED_URL] = pagedFeed(listOf("401"), next = pageUrl(2))
+            fixture.pageStatuses[pageUrl(2)] = HttpStatusCode.TooManyRequests
+            val sourceId = rssSource(fixture)
+
+            assertFailsWith<FavoriteRateLimitException> { fixture.sync(sourceId) }
+
+            assertTrue(fixture.requestUrls.size <= 2, "the limited document is not retried inside the run")
+            assertEquals(1, fixture.items.getBySource(sourceId).size, "already stored content is kept")
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun anAutomaticRunKeepsTheSmallBudgetInsteadOfWalkingTheWholeChain() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            (1..8).forEach { index ->
+                fixture.pageBodies[if (index == 1) FEED_URL else pageUrl(index)] =
+                    pagedFeed(listOf((500 + index).toString()), next = if (index < 8) pageUrl(index + 1) else null)
+            }
+            val sourceId = rssSource(fixture)
+
+            fixture.sync(sourceId, automatic = true)
+
+            assertEquals(
+                REMOTE_FEED_AUTOMATIC_PAGE_BUDGET,
+                fixture.requestUrls.size,
+                "a background run stops at the documented request budget: " + fixture.requestUrls,
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
     @OptIn(InternalAPI::class)
     private class NeverReadByteChannel : ByteReadChannel {
         var readAttempted = false
@@ -1174,6 +1414,10 @@ class XFavoritesRssTransportTest {
     ) {
         val requestUrls = mutableListOf<String>()
         val authorizations = mutableListOf<String?>()
+
+        /** Per-address documents and statuses, for a subscription that declares its own pages. */
+        val pageBodies = mutableMapOf<String, String>()
+        val pageStatuses = mutableMapOf<String, HttpStatusCode>()
         var now = 1_700_000_000_000L
         val http = HttpClient(MockEngine { request ->
             requestUrls += request.url.toString()
@@ -1182,8 +1426,10 @@ class XFavoritesRssTransportTest {
                 append(HttpHeaders.ContentType, "application/rss+xml")
                 extraHeaders.forEach { (name, value) -> append(name, value) }
             }
+            val url = request.url.toString()
+            val status = pageStatuses[url] ?: status
             if (contentChannel != null) respond(contentChannel, status, responseHeaders)
-            else respond(body(), status, responseHeaders)
+            else respond(pageBodies[url] ?: body(), status, responseHeaders)
         }) {
             followRedirects = false
         }
@@ -1281,6 +1527,17 @@ class XFavoritesRssTransportTest {
             """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>X Favorites</title>""" +
                 items.joinToString(separator = "") +
                 """</channel></rss>"""
+
+        /** RFC 5005 paged document: the head declares the next (older) document, never a page number. */
+        fun pagedFeed(statusIds: List<String>, next: String?): String {
+            val head = next?.let { "<atom:link rel=\"next\" href=\"" + it + "\"/>" }.orEmpty()
+            return """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">""" +
+                "<channel><title>X Favorites</title>" + head +
+                statusIds.joinToString(separator = "") { item(it) } +
+                "</channel></rss>"
+        }
+
+        fun pageUrl(index: Int): String = FEED_URL + "&page=" + index
 
         fun item(
             statusId: String,

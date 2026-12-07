@@ -22,7 +22,7 @@ internal object CanonicalV55Upgrade {
         ORDER BY type COLLATE BINARY,name COLLATE BINARY"""
 
     fun matches(d: SqlDriver): Boolean {
-        if (DatabaseConfig.currentSchemaVersion != 59L) return false
+        if (DatabaseConfig.currentSchemaVersion != 60L) return false
         if (sqlStrings(d, "PRAGMA main.user_version") != listOf("1") ||
             sqlStrings(d, "PRAGMA main.journal_mode").singleOrNull() !in setOf("delete","truncate","persist","wal") ||
             sqlStrings(d, "PRAGMA main.synchronous").singleOrNull() !in setOf("1","2","3") ||
@@ -58,8 +58,9 @@ internal object CanonicalV55Upgrade {
             migration.migrateV56ToV57()
             migration.migrateV57ToV58()
             migration.migrateV58ToV59()
+            migration.migrateV59ToV60()
             // UPDATE, never REPLACE: do not delete/reinsert the metadata row.
-            d.execute(null, "UPDATE main.setting SET value='59' WHERE key='schema_version' AND value='55'", 0)
+            d.execute(null, "UPDATE main.setting SET value='60' WHERE key='schema_version' AND value='55'", 0)
             verify(d)
         }
     }

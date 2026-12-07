@@ -97,11 +97,18 @@ class ArticleAiQueue(
             AsyncTaskExecutionResult.Yield((next - now()).coerceAtLeast(500))
     }
 
+    /**
+     * The job's article and the body snapshot it was queued for, or null when the work is no longer the
+     * right thing to do. The paid boundary itself refuses to spend a request on readable published
+     * content: only a job whose mode the user chose explicitly may still run after a summary arrived,
+     * so a default request, a history batch and a retry are all retired instead.
+     */
     private fun current(job: Article_ai_job): Pair<Article, ArticleBody>? =
         repo.candidates(job).asSequence().mapNotNull { id -> articles.getById(id)?.let { it to repo.input(it) } }
             .firstOrNull { (article, body) ->
                 body.hash == job.body_hash && articleTitleKey(article.title) == job.title_key &&
                     body.manualProcessable() &&
+                    (job.priority >= ArticleAiRepository.EXPLICIT || !repo.hasUpstreamSummary(article.id, body.hash)) &&
                     (body.kind == ArticleBodyKind.BODY || body.autoTranslatable() ||
                         job.priority == ArticleAiRepository.MANUAL)
             }
@@ -129,6 +136,8 @@ class ArticleAiQueue(
             val job = repo.pick(now()) ?: return@fenced null
             val source = current(job)
             if (source == null) {
+                // Includes an article whose publisher summary arrived after this job was queued: the
+                // job is retired without a request instead of being retried.
                 repo.finish(job, "obsolete")
                 return@fenced null
             }

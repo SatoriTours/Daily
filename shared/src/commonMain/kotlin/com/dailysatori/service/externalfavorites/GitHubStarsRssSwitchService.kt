@@ -321,6 +321,11 @@ class GitHubStarsRssSwitchService(
         /** Must be true only when the user confirmed a local RSS row is the same account. */
         claimLocalAccount: Boolean = false,
         verifiedAccountName: String? = null,
+        /**
+         * Token typed for this switch. An RSS subscription never stored one, so the user must be able to
+         * supply it here; it is verified before the switch and never persisted on failure.
+         */
+        apiToken: String? = null,
     ): GitHubTransportSwitchResult {
         if (!confirmed) {
             return GitHubTransportSwitchResult.Failure(
@@ -346,7 +351,7 @@ class GitHubStarsRssSwitchService(
                     "该来源当前已是 GitHub API",
                 )
             }
-            val token = githubAccessToken(source.auth_json)
+            val token = apiToken?.trim()?.takeIf { it.isNotEmpty() } ?: githubAccessToken(source.auth_json)
             if (token.isNullOrBlank()) {
                 return@withLock GitHubTransportSwitchResult.Failure(
                     GitHubStarsRssErrorCode.credential_missing,

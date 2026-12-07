@@ -47,7 +47,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +58,8 @@ import org.koin.compose.koinInject
 import com.dailysatori.core.diagnostics.performanceContent
 import com.dailysatori.data.repository.ContentSourceLinkSide
 import com.dailysatori.service.contentsource.ContentSourceKind
+import com.dailysatori.service.contentsource.ContentSourceRegistry
+import com.dailysatori.service.contentsource.ContentTransportMode
 import com.dailysatori.service.contentsource.LogicalContentSource
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.ui.component.appbar.PageAction
@@ -74,10 +75,47 @@ private enum class ContentSourceDestination {
 }
 
 /** Where a row sends the user: the subscription that currently pulls the content. */
-private sealed interface SourceTarget {
+internal sealed interface SourceTarget {
     data class XSource(val sourceId: Long?) : SourceTarget
     data class External(val sourceId: Long?, val addPlatform: String? = null) : SourceTarget
     data class News(val sourceId: Long?, val addTransport: String? = null) : SourceTarget
+    data class Platform(val platformKey: String) : SourceTarget
+}
+
+/**
+ * Where one row leads: a platform row opens that platform's own settings, a linked pair opens the side
+ * that currently pulls, and every other row opens its own subscription.
+ */
+internal fun sourceTargetOf(row: LogicalContentSource): SourceTarget {
+    val platformKey = row.platformKey
+    val remoteSourceId = row.remoteSourceId
+    return when {
+        platformKey != null -> SourceTarget.Platform(platformKey)
+        // An X row opens its own detail in both directions: that page is where the stored protocol and
+        // the two real actions (authorize API / preview RSS) live.
+        row.kind == ContentSourceKind.X_FAVORITES || row.kind == ContentSourceKind.X_TIMELINE ->
+            SourceTarget.XSource(row.externalSourceId)
+        row.opensExternalDetail() -> SourceTarget.External(row.externalSourceId)
+        remoteSourceId != null -> SourceTarget.News(remoteSourceId)
+        else -> SourceTarget.External(row.externalSourceId)
+    }
+}
+
+/** One preset plus the protocol the user picked is exactly one create screen. */
+private fun createTarget(preset: ContentSourcePreset, transport: ContentTransportMode): SourceTarget = when (preset) {
+    ContentSourcePreset.X_FAVORITES -> when (transport) {
+        ContentTransportMode.API -> SourceTarget.External(null, "x")
+        ContentTransportMode.RSS -> SourceTarget.XSource(null)
+    }
+
+    ContentSourcePreset.GITHUB_STARS -> SourceTarget.External(
+        null,
+        if (transport == ContentTransportMode.API) "github" else "github-rss",
+    )
+
+    ContentSourcePreset.NEWS_SERVICE -> SourceTarget.News(null, if (transport == ContentTransportMode.API) "api" else "rss")
+    // A custom address is a plain RSS/Atom subscription, never the JSON API form.
+    ContentSourcePreset.CUSTOM_FEED -> SourceTarget.News(null, "custom-rss")
 }
 
 @Composable
@@ -87,7 +125,8 @@ fun ContentSourcesSettingsScreen(
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     onOpenExternalSource: ((Long?, String?) -> Unit)? = null,
     onOpenNewsSource: ((Long?, String?) -> Unit)? = null,
-    onOpenHotNews: (() -> Unit)? = null,
+    onOpenHotNews: ((String?) -> Unit)? = null,
+    onAddPlatformSource: ((String) -> Unit)? = null,
     viewModel: ContentSourcesSettingsViewModel = koinViewModel(),
 ) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
@@ -116,6 +155,7 @@ fun ContentSourcesSettingsScreen(
             is SourceTarget.XSource -> onOpenXFavoritesRss?.invoke(target.sourceId)
             is SourceTarget.External -> onOpenExternalSource?.invoke(target.sourceId, target.addPlatform)
             is SourceTarget.News -> onOpenNewsSource?.invoke(target.sourceId, target.addTransport)
+            is SourceTarget.Platform -> onOpenHotNews?.invoke(target.platformKey)
         }
     }
 
@@ -125,33 +165,27 @@ fun ContentSourcesSettingsScreen(
             onBack = onBack,
             onConsumeNotice = viewModel::consumeNotice,
             onAddSource = { destination = ContentSourceDestination.ADD_SOURCE },
-            onOpen = { row ->
-                if (row.opensExternalDetail()) {
-                    SourceTarget.External(row.externalSourceId)
-                } else if (row.remoteSourceId != null) {
-                    SourceTarget.News(row.remoteSourceId)
-                } else {
-                    SourceTarget.XSource(row.externalSourceId)
-                }
-            },
+            onOpen = ::sourceTargetOf,
             openTarget = openTarget,
             linkCandidates = viewModel::linkCandidates,
             onLink = viewModel::link,
             linkSideCounts = viewModel::linkSideCounts,
             onSetActiveSide = viewModel::setActiveSide,
             onUnlink = viewModel::unlink,
-            onOpenHotNews = onOpenHotNews ?: {},
             onOpenArticleAiTasks = onOpenArticleAiTasks,
         )
 
-        ContentSourceDestination.ADD_SOURCE -> AddContentSourceScreen(
+        ContentSourceDestination.ADD_SOURCE -> ContentSourceAddScreen(
             onBack = returnToList,
-            onXApi = { returnToList(); openTarget(SourceTarget.External(null, "x")) },
-            onXRss = { returnToList(); openTarget(SourceTarget.XSource(null)) },
-            onGitHubApi = { returnToList(); openTarget(SourceTarget.External(null, "github")) },
-            onGitHubRss = { returnToList(); openTarget(SourceTarget.External(null, "github-rss")) },
-            onNewsRss = { returnToList(); openTarget(SourceTarget.News(null, "rss")) },
-            onNewsApi = { returnToList(); openTarget(SourceTarget.News(null, "api")) },
+            onConfirm = { preset, transport ->
+                returnToList()
+                openTarget(createTarget(preset, transport))
+            },
+            platformsToAdd = state.platformsToAdd,
+            onPickPlatform = { platformKey ->
+                returnToList()
+                onAddPlatformSource?.invoke(platformKey)
+            },
         )
     }
 }
@@ -169,7 +203,6 @@ private fun ContentSourcesListPage(
     linkSideCounts: (LinkCandidateUi) -> Pair<Long, Long>,
     onSetActiveSide: (LogicalContentSource, ContentSourceLinkSide) -> Unit,
     onUnlink: (LogicalContentSource) -> Unit,
-    onOpenHotNews: () -> Unit,
     onOpenArticleAiTasks: (() -> Unit)?,
 ) {
     val i18n: I18nService = koinInject()
@@ -200,36 +233,35 @@ private fun ContentSourcesListPage(
                 .performanceContent(),
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
-            ContentSourceGroup(
-                icon = Icons.Outlined.RssFeed,
-                title = i18n.t("content_sources.group_accounts"),
-                rows = state.sources.filter { it.externalSourceId != null || it.kind != ContentSourceKind.NEWS_FEED },
-                onOpen = { openTarget(onOpen(it)) },
-                linkCandidates = linkCandidates,
-                canLink = { state.canLinkAccountRow },
-                onStartLink = { linkingRow = it },
-                onSetActiveSide = onSetActiveSide,
-                onStartUnlink = { unlinkRow = it },
-            )
+            // One row per logical source: accounts and feeds share one list, and a linked pair stays
+            // one row because the registry never emits its second side.
+            if (state.sources.isEmpty()) {
+                Text(
+                    i18n.t("content_sources.empty"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.xs),
+                )
+            } else {
+                SettingsCard {
+                    state.sources.forEachIndexed { index, row ->
+                        ContentSourceRow(
+                            row = row,
+                            showDivider = index < state.sources.lastIndex,
+                            onOpen = { openTarget(onOpen(row)) },
+                            canLink = row.platformKey == null &&
+                                (if (row.externalSourceId != null) state.canLinkAccountRow else state.canLinkNewsRow),
+                            onStartLink = { linkingRow = row },
+                            onSetActiveSide = { side -> onSetActiveSide(row, side) },
+                            onStartUnlink = { unlinkRow = row },
+                        )
+                    }
+                }
+            }
 
-            ContentSourceGroup(
-                icon = Icons.Outlined.RssFeed,
-                title = i18n.t("content_sources.group_news"),
-                rows = state.sources.filter { it.externalSourceId == null && it.kind == ContentSourceKind.NEWS_FEED },
-                onOpen = { openTarget(onOpen(it)) },
-                linkCandidates = linkCandidates,
-                canLink = { state.canLinkNewsRow },
-                onStartLink = { linkingRow = it },
-                onSetActiveSide = onSetActiveSide,
-                onStartUnlink = { unlinkRow = it },
-            )
-
-            ContentSourceManageSection(
-                hotNewsEnabledCount = state.hotNewsEnabledCount,
-                hotNewsTotalCount = state.hotNewsTotalCount,
-                onOpenHotNews = onOpenHotNews,
-                onOpenArticleAiTasks = onOpenArticleAiTasks,
-            )
+            // No separate "platform RSS" entry any more: each configured platform is a row above, and an
+            // unused platform is added from the same ＋ entry. The article/AI management entry stays.
+            ContentSourceManageSection(onOpenArticleAiTasks = onOpenArticleAiTasks)
 
             Spacer(Modifier.height(Spacing.s))
         }
@@ -267,7 +299,13 @@ private fun ContentSourcesListPage(
             containerColor = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
             title = { Text(i18n.t("content_sources.unlink_title"), style = MaterialTheme.typography.titleMedium) },
-            text = { Text(i18n.t("content_sources.unlink_body")) },
+            text = {
+                Text(
+                    row.linkedLabel?.takeIf { it.isNotBlank() }
+                        ?.let { counterpart -> i18n.t("content_sources.unlink_body_named", counterpart) }
+                        ?: i18n.t("content_sources.unlink_body"),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = { unlinkRow = null; onUnlink(row) }) {
                     Text(i18n.t("content_sources.unlink_confirm"), color = MaterialTheme.colorScheme.error)
@@ -372,49 +410,6 @@ private fun LinkSideDialog(
 }
 
 @Composable
-private fun ContentSourceGroup(
-    icon: ImageVector,
-    title: String,
-    rows: List<LogicalContentSource>,
-    onOpen: (LogicalContentSource) -> Unit,
-    linkCandidates: (LogicalContentSource) -> List<LinkCandidateUi>,
-    canLink: () -> Boolean,
-    onStartLink: (LogicalContentSource) -> Unit,
-    onSetActiveSide: (LogicalContentSource, ContentSourceLinkSide) -> Unit,
-    onStartUnlink: (LogicalContentSource) -> Unit,
-) {
-    if (rows.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        Row(
-            modifier = Modifier.padding(horizontal = Spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(IconSize.xs))
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        SettingsCard {
-            rows.forEachIndexed { index, row ->
-                ContentSourceRow(
-                    row = row,
-                    showDivider = index < rows.lastIndex,
-                    onOpen = { onOpen(row) },
-                    canLink = canLink(),
-                    onStartLink = { onStartLink(row) },
-                    onSetActiveSide = { side -> onSetActiveSide(row, side) },
-                    onStartUnlink = { onStartUnlink(row) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ContentSourceRow(
     row: LogicalContentSource,
     showDivider: Boolean,
@@ -447,32 +442,45 @@ private fun ContentSourceRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = buildString {
-                            if (row.accountLabel.isNotBlank()) append(row.accountLabel).append(" · ")
-                            append(
-                                if (linked) i18n.t("content_sources.current_prefix", row.activeTransportLabel())
-                                else row.protocolLabel(),
+                    // Method, saved count and the one status that matters, on a single compact line.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
+                    ) {
+                        Text(
+                            text = contentSourceDetailText(
+                                row = row,
+                                activeTransportText = row.activeTransportText(i18n),
+                                protocolText = row.protocolChoiceText(i18n),
+                                countText = { i18n.t("content_sources.count", it) },
+                                currentText = { i18n.t("content_sources.current_prefix", it) },
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (row.historyIncomplete) {
+                            Text(
+                                text = "· " + i18n.t("content_sources.history_incomplete"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 1,
                             )
-                            if (row.itemCount > 0) append(" · ").append(i18n.t("content_sources.count", row.itemCount))
-                            row.otherSideItemCount?.takeIf { it > 0 }?.let {
-                                append(" · ").append(i18n.t("content_sources.other_side_count", it))
-                            }
-                            if (linked) append(" · ").append(i18n.t("content_sources.linked_suffix"))
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        }
+                    }
+                }
+                // A source that simply works needs no second label; only a real anomaly is spelled out.
+                if (row.statusKey !in ContentSourceRegistry.NORMAL_STATUSES) {
+                    Text(
+                        text = row.statusArg?.let { i18n.t(row.statusKey, it) } ?: i18n.t(row.statusKey),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (row.needsAttention) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (row.needsAttention) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                     )
                 }
-                Text(
-                    text = row.statusArg?.let { i18n.t(row.statusKey, it) } ?: i18n.t(row.statusKey),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (row.needsAttention) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (row.needsAttention) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -491,6 +499,19 @@ private fun ContentSourceRow(
                             )
                         }
                         if (linked) {
+                            row.linkedLabel?.takeIf { it.isNotBlank() }?.let { counterpart ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = i18n.t("content_sources.menu_linked_with", counterpart),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    enabled = false,
+                                    onClick = {},
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(i18n.t("content_sources.menu_switch")) },
                                 leadingIcon = { Icon(Icons.Outlined.Hub, contentDescription = null) },
@@ -543,7 +564,7 @@ private fun ContentSourceBadge(kind: ContentSourceKind) {
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(IconSize.s),
                 )
-                ContentSourceKind.NEWS_FEED -> Icon(
+                ContentSourceKind.NEWS_FEED, ContentSourceKind.PLATFORM_FEED -> Icon(
                     Icons.Outlined.RssFeed,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
@@ -554,97 +575,9 @@ private fun ContentSourceBadge(kind: ContentSourceKind) {
     }
 }
 
-@Composable
-private fun AddContentSourceScreen(
-    onBack: () -> Unit,
-    onXApi: () -> Unit,
-    onXRss: () -> Unit,
-    onGitHubApi: () -> Unit,
-    onGitHubRss: () -> Unit,
-    onNewsRss: () -> Unit,
-    onNewsApi: () -> Unit,
-) {
-    val i18n: I18nService = koinInject()
-    SettingsScaffold(title = i18n.t("content_sources.add"), onBack = onBack) { modifier ->
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.m, vertical = Spacing.m)
-                .performanceContent(),
-            verticalArrangement = Arrangement.spacedBy(Spacing.l),
-        ) {
-            AddSourceSection(title = i18n.t("content_sources.add_x")) {
-                SettingsActionRow(
-                    title = i18n.t("content_sources.mode_x_api"),
-                    description = i18n.t("content_sources.mode_x_api_detail"),
-                    onClick = onXApi,
-                )
-                SettingsActionRow(
-                    title = i18n.t("content_sources.mode_rss"),
-                    description = i18n.t("content_sources.mode_rss_detail"),
-                    onClick = onXRss,
-                    showDivider = false,
-                )
-            }
-            AddSourceSection(title = i18n.t("content_sources.add_github")) {
-                SettingsActionRow(
-                    title = i18n.t("content_sources.mode_gh_api"),
-                    description = i18n.t("content_sources.mode_gh_api_detail"),
-                    onClick = onGitHubApi,
-                )
-                SettingsActionRow(
-                    title = i18n.t("content_sources.mode_rss"),
-                    description = i18n.t("content_sources.mode_gh_rss_detail"),
-                    onClick = onGitHubRss,
-                    showDivider = false,
-                )
-            }
-            AddSourceSection(title = i18n.t("content_sources.add_news")) {
-                SettingsActionRow(
-                    title = i18n.t("content_sources.mode_rss"),
-                    description = i18n.t("content_sources.mode_news_rss_detail"),
-                    onClick = onNewsRss,
-                )
-                SettingsActionRow(
-                    title = i18n.t("content_sources.mode_news_api"),
-                    description = i18n.t("content_sources.mode_news_api_detail"),
-                    onClick = onNewsApi,
-                    showDivider = false,
-                )
-            }
-            Text(
-                i18n.t("content_sources.add_hint"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = Spacing.xs),
-            )
-        }
-    }
-}
 
 @Composable
-private fun AddSourceSection(title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        Text(
-            title,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = Spacing.xs),
-        )
-        SettingsCard { content() }
-    }
-}
-
-@Composable
-private fun ContentSourceManageSection(
-    hotNewsEnabledCount: Int,
-    hotNewsTotalCount: Int,
-    onOpenHotNews: () -> Unit,
-    onOpenArticleAiTasks: (() -> Unit)?,
-) {
+private fun ContentSourceManageSection(onOpenArticleAiTasks: (() -> Unit)?) {
     val i18n: I18nService = koinInject()
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
         Row(
@@ -661,12 +594,6 @@ private fun ContentSourceManageSection(
             )
         }
         SettingsCard {
-            SettingsActionRow(
-                title = i18n.t("content_sources.hot_news"),
-                description = i18n.t("content_sources.enabled_count", hotNewsEnabledCount, hotNewsTotalCount),
-                onClick = onOpenHotNews,
-                showDivider = onOpenArticleAiTasks != null,
-            )
             if (onOpenArticleAiTasks != null) {
                 SettingsActionRow(
                     title = i18n.t("content_sources.all_articles"),

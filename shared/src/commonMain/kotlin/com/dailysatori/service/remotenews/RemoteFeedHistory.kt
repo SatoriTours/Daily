@@ -11,6 +11,9 @@ import kotlin.time.TimeSource
  */
 const val REMOTE_FEED_HISTORY_SOURCE_DATE = "history"
 
+/** Result code of the fetch layer for a document above the limit it was given. */
+internal const val REMOTE_FEED_TOO_LARGE = "too_large"
+
 /** How much of a subscription's first import is stored: the whole published history or the newest 500. */
 enum class RemoteFeedHistoryStrategy(val targetCount: Int?) {
     ALL_HISTORY(null),
@@ -46,7 +49,13 @@ enum class RemoteFeedHistoryStatus {
     PAUSED,
     COMPLETE,
     COMPLETE_WINDOW,
-    BLOCKED;
+    BLOCKED,
+
+    /**
+     * One document is larger than the single-document ceiling. No later round can read it either, so the
+     * walk stops here instead of offering a continuation that would fail the same way forever.
+     */
+    OVERSIZE;
 
     val dbValue: String get() = name.lowercase()
     val open: Boolean get() = this == PENDING || this == RUNNING
@@ -94,6 +103,11 @@ data class RemoteFeedHistoryBudget(
     val maxRequests: Int = 9,
     val maxBytes: Int = 4_000_000,
     val maxDurationMillis: Long = 20_000,
+    /**
+     * Largest single document the fetch layer accepts. A page above this ceiling is unreadable in every
+     * later round too, which is what separates it from a round that merely ran out of bytes.
+     */
+    val maxDocumentBytes: Int = 4_000_000,
 )
 
 data class RemoteFeedHistoryOutcome(
@@ -137,11 +151,9 @@ class RemoteFeedHistoryImportService(
         // Reconcile address/layout/auto-start in one transaction; a user pause is returned untouched.
         var state = historyRepo.prepareWalk(remoteSourceId, entryUrl, mode, autoStrategy, now)
             ?: return RemoteFeedHistoryOutcome()
-        if (state.status == RemoteFeedHistoryStatus.PAUSED ||
-            state.status.finished ||
-            state.status == RemoteFeedHistoryStatus.BLOCKED ||
-            state.status == RemoteFeedHistoryStatus.OFF
-        ) {
+        // Only a walk that is waiting or already running may advance: paused, finished, blocked and
+        // oversize walks are terminal until the user starts them again.
+        if (!state.status.open && state.status != RemoteFeedHistoryStatus.PENDING) {
             return outcomeOf(state)
         }
         val epoch = state.controlEpoch
@@ -217,6 +229,16 @@ class RemoteFeedHistoryImportService(
                 is HistoryRead.Exhausted -> {
                     return outcomeOf(state, message = "本轮历史预算已用尽，稍后继续", pending = false)
                 }
+                is HistoryRead.Oversized -> {
+                    val stopped = oversizedState(state, check)
+                    persist(stopped)
+                    return outcomeOf(
+                        historyRepo.find(remoteSourceId),
+                        importedThisRound, pages, requests,
+                        message = check.message,
+                        failed = true,
+                    )
+                }
                 is HistoryRead.Failed -> {
                     // A failed page is never skipped; the cursor stays and the same page is retried later.
                     state = failureState(state, check)
@@ -271,6 +293,16 @@ class RemoteFeedHistoryImportService(
                 is HistoryRead.Exhausted -> {
                     message = "本轮历史预算已用尽，稍后继续"
                     break
+                }
+                is HistoryRead.Oversized -> {
+                    val stopped = oversizedState(state, read)
+                    persist(stopped)
+                    return outcomeOf(
+                        historyRepo.find(remoteSourceId),
+                        importedThisRound, pages, requests,
+                        message = read.message,
+                        failed = true,
+                    )
                 }
                 is HistoryRead.Failed -> {
                     state = failureState(state, read)
@@ -401,6 +433,17 @@ class RemoteFeedHistoryImportService(
      * retry, while a permanent one (credentials, permission, format) blocks the walk with its real reason
      * and waits for an explicit user resume.
      */
+    /**
+     * A document above the single-document ceiling is unreadable in every round, so the walk records the
+     * real reason and stops. Stored pages, the cursor and the counters stay, so nothing is lost or repeated.
+     */
+    private fun oversizedState(state: RemoteFeedHistoryState, read: HistoryRead.Oversized): RemoteFeedHistoryState =
+        state.copy(
+            status = RemoteFeedHistoryStatus.OVERSIZE,
+            blockedReason = read.message,
+            lastError = "",
+        )
+
     private fun failureState(state: RemoteFeedHistoryState, read: HistoryRead.Failed): RemoteFeedHistoryState =
         if (read.transient) {
             state.copy(lastError = read.message)
@@ -411,6 +454,11 @@ class RemoteFeedHistoryImportService(
     private sealed interface HistoryRead {
         class Page(val page: RemoteFeedPage) : HistoryRead
         class Failed(val message: String, val transient: Boolean) : HistoryRead
+
+        /** One page above the single-document ceiling: no later round can read it either. */
+        class Oversized(val message: String) : HistoryRead
+
+        /** The round's own byte/time/request budget is gone; the same page stays readable next round. */
         data object Exhausted : HistoryRead
     }
 
@@ -425,9 +473,19 @@ class RemoteFeedHistoryImportService(
         val remainingMillis = budget.maxDurationMillis - startedAt.elapsedNow().inWholeMilliseconds
         val remainingBytes = budget.maxBytes - consumedBytes
         if (requests >= budget.maxRequests || remainingMillis <= 0 || remainingBytes <= 0) return HistoryRead.Exhausted
-        return when (val result = remoteNews.fetchFeedPage(config, url, remainingMillis, remainingBytes)) {
+        // The fetch layer can only be told how much of this round is left, so a too-large answer is not yet
+        // a verdict on the document: at the single-document ceiling it is unreadable for good, below it the
+        // round simply had too few bytes left and the next round reads the same page.
+        val limit = minOf(remainingBytes, budget.maxDocumentBytes)
+        return when (val result = remoteNews.fetchFeedPage(config, url, remainingMillis, limit)) {
             is RemoteNewsResult.Success -> HistoryRead.Page(result.value)
-            is RemoteNewsResult.Failure -> HistoryRead.Failed(result.message, result.transient)
+            is RemoteNewsResult.Failure -> when {
+                result.code != REMOTE_FEED_TOO_LARGE -> HistoryRead.Failed(result.message, result.transient)
+                limit < budget.maxDocumentBytes -> HistoryRead.Exhausted
+                else -> HistoryRead.Oversized(
+                    "该文档超过单页读取上限（" + budget.maxDocumentBytes + " 字节），无法继续补全",
+                )
+            }
         }
     }
 

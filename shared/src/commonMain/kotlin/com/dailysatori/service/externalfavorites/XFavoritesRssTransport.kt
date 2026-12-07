@@ -1,9 +1,14 @@
 package com.dailysatori.service.externalfavorites
 
+import com.dailysatori.service.remotenews.RemoteFeedPage
 import com.dailysatori.service.remotenews.RemoteFeedPreview
 import com.dailysatori.service.remotenews.RemoteNewsConfigValues
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
+import com.dailysatori.service.remotenews.remoteFeedFollowableUrl
+import com.dailysatori.service.remotenews.remoteFeedOlderDocumentUrl
+import com.dailysatori.service.remotenews.remoteFeedPagingMode
+import com.dailysatori.service.remotenews.remoteFeedSameOrigin
 import com.dailysatori.shared.db.External_favorite_source
 import kotlinx.datetime.Instant
 import kotlinx.serialization.json.Json
@@ -57,12 +62,18 @@ enum class XFavoritesRssErrorCode {
 }
 
 sealed interface XFavoritesRssReadResult {
+    /**
+     * [nextUrl] is the older document the feed itself declared (RFC 5005 "next" or "prev-archive"),
+     * already resolved and origin-checked; null means this document ends the chain. The reader never
+     * invents a page address, so a feed without relations is a single document per run.
+     */
     data class Success(
         val entries: List<XFavoritesRssEntry>,
         val entryCount: Int,
         val inspectedEntries: Int,
         val unverifiedEntries: Int,
         val duplicateEntries: Int,
+        val nextUrl: String? = null,
     ) : XFavoritesRssReadResult
 
     data class Failure(val code: XFavoritesRssErrorCode, val message: String) : XFavoritesRssReadResult
@@ -103,11 +114,17 @@ data class XFavoritesRssEntry(
  * invents history, never writes, and suppresses the raw response body from task HTTP capture.
  */
 class XFavoritesRssReader(private val remoteNews: RemoteNewsService) {
+    /**
+     * Reads one document of the private subscription. [pageUrl] must be a link this feed declared
+     * earlier; the returned [XFavoritesRssReadResult.Success.nextUrl] is the next declared document, so
+     * the caller walks the chain the feed defines instead of guessing page numbers.
+     */
     suspend fun read(
         subscription: XFavoritesRssSubscription,
         limit: Int = X_RSS_MAX_ENTRIES,
         timeoutMillis: Long = X_RSS_TIMEOUT_MS,
         maxBytes: Int = X_RSS_MAX_BYTES,
+        pageUrl: String? = null,
     ): XFavoritesRssReadResult {
         val url = subscription.url.trim()
         if (url.isBlank() || url.any(Char::isWhitespace)) {
@@ -117,13 +134,14 @@ class XFavoritesRssReader(private val remoteNews: RemoteNewsService) {
             return XFavoritesRssReadResult.Failure(XFavoritesRssErrorCode.insecure_url, "私有收藏订阅必须使用 HTTPS 地址")
         }
         val boundedLimit = limit.coerceIn(1, X_RSS_MAX_ENTRIES)
-        return when (val result = remoteNews.fetchSourceFeedPreview(
+        return when (val result = remoteNews.fetchPrivateFeedPage(
             config = RemoteNewsConfigValues(url, subscription.token.trim()),
+            pageUrl = pageUrl,
             limit = boundedLimit,
             timeoutMillis = timeoutMillis,
             maxBytes = maxBytes,
         )) {
-            is RemoteNewsResult.Success -> fromPreview(result.value)
+            is RemoteNewsResult.Success -> fromPreview(result.value, entryUrl = url)
             is RemoteNewsResult.Failure -> XFavoritesRssReadResult.Failure(
                 code = result.code.toRssErrorCode(),
                 message = result.code.toRssErrorMessage(),
@@ -131,7 +149,7 @@ class XFavoritesRssReader(private val remoteNews: RemoteNewsService) {
         }
     }
 
-    private fun fromPreview(preview: RemoteFeedPreview): XFavoritesRssReadResult {
+    private fun fromPreview(preview: RemoteFeedPreview, entryUrl: String): XFavoritesRssReadResult {
         val seen = HashSet<String>()
         val entries = ArrayList<XFavoritesRssEntry>()
         var unverified = 0
@@ -171,7 +189,28 @@ class XFavoritesRssReader(private val remoteNews: RemoteNewsService) {
             inspectedEntries = preview.entries.size,
             unverifiedEntries = unverified,
             duplicateEntries = duplicates,
+            nextUrl = nextDocumentUrl(preview, entryUrl),
         )
+    }
+
+    /**
+     * The older document this feed declares, or null when it declares none, when the reference is not a
+     * usable http(s) address, when following it would downgrade the transport, or when it leaves the
+     * subscription origin: the private credential is only ever sent to the address the user configured.
+     */
+    private fun nextDocumentUrl(preview: RemoteFeedPreview, entryUrl: String): String? {
+        val page = RemoteFeedPage(
+            url = entryUrl,
+            articles = emptyList(),
+            links = preview.links,
+            isArchive = preview.isArchive,
+            isComplete = preview.isComplete,
+        )
+        val declared = remoteFeedOlderDocumentUrl(page, remoteFeedPagingMode(page)) ?: return null
+        val followable = remoteFeedFollowableUrl(declared, entryUrl) ?: return null
+        // The private subscription is always https, so a followed document must be https and stay on
+        // the entry origin: the token is only ever sent there.
+        return followable.takeIf { it.startsWith("https://") && remoteFeedSameOrigin(it, entryUrl) }
     }
 }
 
@@ -298,6 +337,8 @@ internal val X_RSS_OLD_CURSOR_KEYS = setOf(
     "history_complete",
     "history_complete_anchor_cursor",
     "x_article_repair_cursor",
+    // A plaintext address field of an unreleased build: dropped on every config write.
+    "rss_resume_url",
 )
 
 internal val X_RSS_OLD_SYNC_KEYS = X_RSS_OLD_CURSOR_KEYS + setOf(

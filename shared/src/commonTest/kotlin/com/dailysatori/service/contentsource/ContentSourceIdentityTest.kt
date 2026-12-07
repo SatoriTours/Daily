@@ -99,6 +99,10 @@ class ContentSourceIdentityTest {
                 " twin=" + merged.remoteSourceId + " transports=" + merged.transports,
         )
         assertEquals(2L, merged.otherSideItemCount, "the other side keeps its own count, not a merged total")
+        // The counterpart's name belongs to the menu and the detail page, not to the row status line.
+        assertNull(merged.statusArg, "the news owner reports its own state instead of 'synced by …'")
+        assertEquals(ContentSourceRegistry.STATUS_ENABLED, merged.statusKey)
+        assertEquals("x收藏", merged.linkedLabel)
         assertEquals(2, env.items.countBySource(account))
         assertEquals(1, env.remoteItems.countBySource(news))
 
@@ -110,6 +114,8 @@ class ContentSourceIdentityTest {
         assertFalse(switched.syncSuppressed)
         assertEquals(2L, switched.itemCount)
         assertEquals(1L, switched.otherSideItemCount)
+        assertNull(switched.statusArg, "the account owner reports its own health, not the news source name")
+        assertEquals("x收藏", switched.linkedLabel)
         assertTrue(env.linkService.suppressesRemoteSync(news))
         assertFalse(env.linkService.suppressesExternalSync(account))
 
@@ -129,15 +135,19 @@ class ContentSourceIdentityTest {
         env.linkService.link(account, news, ContentSourceLinkSide.REMOTE)
 
         val row = env.registry.load().single()
-        assertEquals(ContentSourceRegistry.STATUS_LINKED_FROM, row.statusKey, "a paused account must not hide that the news side pulls")
-        assertEquals("x收藏", row.statusArg)
+        // The row reports its own state ("enabled"); which side pulls is visible from the menu and the
+        // detail page, so the list never repeats "synced by <name>".
+        assertEquals(ContentSourceRegistry.STATUS_ENABLED, row.statusKey)
+        assertNull(row.statusArg)
         assertFalse(row.needsAttention)
         assertEquals(ContentTransportMode.RSS, row.activeTransport)
+        assertEquals("x收藏", row.linkedLabel)
 
         // The news side being disabled is the state that actually blocks pulling.
         env.remoteSources.save(news, "x收藏", "https://news.example.com/feed", "", enabled = false)
         val disabled = env.registry.load().single()
-        assertEquals(ContentSourceRegistry.STATUS_LINK_DISABLED, disabled.statusKey)
+        assertEquals(ContentSourceRegistry.STATUS_DISABLED, disabled.statusKey)
+        assertNull(disabled.statusArg)
         assertTrue(disabled.needsAttention)
     }
 

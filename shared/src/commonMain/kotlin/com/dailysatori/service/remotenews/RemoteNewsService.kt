@@ -89,22 +89,45 @@ class RemoteNewsService(private val client: HttpClient) {
         limit: Int = REMOTE_FEED_DISPLAY_LIMIT,
         timeoutMillis: Long = DEFAULT_FETCH_TIMEOUT_MS,
         maxBytes: Int = DEFAULT_MAX_DOCUMENT_BYTES,
+    ): RemoteNewsResult<RemoteFeedPreview> =
+        fetchPrivateFeedPage(config, pageUrl = null, limit, timeoutMillis, maxBytes)
+
+    /**
+     * One read of a private subscription document plus the RFC 5005 relations its head declares.
+     * [pageUrl] must be an address the feed itself declared; null reads the configured entry address.
+     * Nothing is guessed, a redirect or a transport downgrade is refused, and the body is never captured.
+     */
+    suspend fun fetchPrivateFeedPage(
+        config: RemoteNewsConfigValues,
+        pageUrl: String?,
+        limit: Int = REMOTE_FEED_DISPLAY_LIMIT,
+        timeoutMillis: Long = DEFAULT_FETCH_TIMEOUT_MS,
+        maxBytes: Int = DEFAULT_MAX_DOCUMENT_BYTES,
     ): RemoteNewsResult<RemoteFeedPreview> = requestFeed(captureBody = false) {
-        val feedUrl = entryUrl(config)
+        val entry = entryUrl(config)
+        val target = pageUrl?.trim()?.takeIf(String::isNotEmpty) ?: entry
+        if (!isRemoteFeedHttpUrl(target)) throw RemoteFeedFormatException("分页或归档链接不是有效的 http(s) 地址")
+        if (remoteFeedDowngradesTransport(target, entry)) {
+            throw RemoteFeedFormatException("分页或归档链接会降级到非加密地址，已停止")
+        }
         val document = fetchFeedDocument(
             config = config,
-            url = feedUrl,
-            entryUrl = feedUrl,
+            url = target,
+            entryUrl = entry,
             timeoutMillis = timeoutMillis,
             maxBytes = maxBytes,
             captureBody = false,
             privateRead = true,
         )
-        val entries = parseRemoteFeedEntries(document.body, document.finalUrl)
-        val bounded = entries.take(limit.coerceAtLeast(0))
+        val parsed = parseRemoteFeedDocument(document.body, document.finalUrl)
+        val bounded = parsed.entries.take(limit.coerceAtLeast(0))
         RemoteFeedPreview(
             entries = bounded.map { RemoteFeedPreviewEntry(link = it.link, article = it.toRemoteArticle()) },
-            entryCount = entries.size,
+            entryCount = parsed.entries.size,
+            links = parsed.links,
+            isArchive = parsed.isArchive,
+            isComplete = parsed.isComplete,
+            bytes = document.bytes,
         )
     }
 

@@ -154,6 +154,182 @@ private val HIGH_SURROGATE = 0xD800..0xDBFF
 private val LOW_SURROGATE = 0xDC00..0xDFFF
 
 /**
+ * Bounds of a publisher-written summary the reader may show instead of a paid local summary. The lower
+ * bound only rejects fragments; a one-line summary of a few words is still a summary.
+ */
+const val PUBLISHER_SUMMARY_MIN_CHARS = 6
+const val PUBLISHER_SUMMARY_MAX_CHARS = 500
+
+/** An explicitly marked section may be longer than a description; it is read as it was written. */
+const val PUBLISHER_SUMMARY_INLINE_MAX_CHARS = 1200
+
+/**
+ * Provenance of a summary. Only text with an explicit meaning is ever treated as one: a dedicated
+ * summary element, a trusted upstream summary field, or a section the publisher marked as a summary.
+ * An ordinary description or lead has no origin here and is never inferred into a summary.
+ */
+enum class PublisherSummaryOrigin {
+    /** A dedicated summary element or an upstream summary field; it must not quote the article body. */
+    EXPLICIT_FIELD,
+
+    /** A section the publisher marked inside the body: it may quote the body as a small part of it. */
+    MARKED_IN_SECTION,
+
+    /** A marked summary that is the entry's only text, so quoting it is expected. */
+    MARKED_ONLY_TEXT,
+}
+
+/** Stored provenance values of [RemoteArticle.summarySource]. */
+const val PUBLISHER_SUMMARY_SOURCE_ATOM = "atom_summary"
+const val PUBLISHER_SUMMARY_SOURCE_IN_BODY = "marked_in_body"
+const val PUBLISHER_SUMMARY_SOURCE_ONLY_TEXT = "marked_only"
+
+/** The publisher marked the summary inside the description while a separate body also exists. */
+const val PUBLISHER_SUMMARY_SOURCE_MARKED_DESCRIPTION = "marked_in_description"
+
+/**
+ * A verbatim excerpt stays a summary only while it stays a minority of the article it summarises.
+ * Short briefs can quote a large part of themselves, but a marked block that covers most of the text
+ * is that text, not a summary of it.
+ */
+private const val PUBLISHER_SUMMARY_MAX_BODY_SHARE = 60
+
+/** Tail markers of a teaser: an ellipsis, or a "read more" call to action the publisher cut off. */
+private val publisherSummaryTeaserTail = Regex(
+    """(?i)(?:…+|\.{3,}|(?:\[|\b)(?:read more|continue reading|阅读全文|阅读更多|查看全文)(?:[\]）】»›]|\b).*)\s*$""",
+)
+
+/** Whitespace-normalized form used for every comparison, so line wrapping never changes a decision. */
+fun publisherSummaryPlain(value: String): String =
+    value.replace('\uFEFF', ' ').replace(whitespace, " ").trim()
+
+/** True when the text ends in an ellipsis or a "read more" call to action, i.e. it was cut off. */
+internal fun summaryEndsTruncated(text: String): Boolean = publisherSummaryTeaserTail.containsMatchIn(text)
+
+/**
+ * A summary the publisher wrote and marked in the text itself: "TL;DR", "摘要", "总结", "Summary",
+ * either inline after the marker or in the section right below it. Only a marker that owns its own
+ * line (or introduces the summary with a separator) counts, so prose that merely mentions a summary
+ * product never matches. [origin] decides whether quoting the surrounding text is acceptable: an
+ * explicitly marked section may, an ordinary description may not.
+ */
+internal fun markedPublisherSummary(
+    text: String,
+    title: String?,
+    origin: PublisherSummaryOrigin,
+    maxChars: Int = PUBLISHER_SUMMARY_MAX_CHARS,
+): String? {
+    val lines = text.replace("\r\n", "\n").split('\n')
+    for ((index, raw) in lines.withIndex()) {
+        val marker = markedSummaryMarker.find(raw.trimEnd()) ?: continue
+        val separator = marker.groupValues[1]
+        val tail = marker.groupValues[2].trim().trim('*', '_', ' ', '\t')
+        // A summary may follow the marker on the same line, but only behind a separator; a tail that is
+        // really a generation parameter ("Size: 320 words", "字数：320") introduces the section below.
+        if (tail.isNotEmpty() && separator.isNotEmpty()) {
+            usablePublisherSummary(tail, text, title, origin, maxChars)?.let { return it }
+        }
+        if (tail.isNotEmpty() && separator.isEmpty() && !summaryParameterLine.matches(tail)) continue
+        val section = markedSummarySection(lines, index + 1, maxChars) ?: continue
+        usablePublisherSummary(section, text, title, origin, maxChars)?.let { return it }
+    }
+    return null
+}
+
+/**
+ * "TL;DR", "TL;DR:", "**摘要**", "Summary — …". The marker must be its own word at the start of a
+ * line; a line that keeps talking after it is prose and is rejected before any text is taken.
+ */
+private val markedSummaryMarker = Regex(
+    """(?i)^[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:[*_]{1,2})?[ \t]*""" +
+        """(?:tl[ \t]*[;:]?[ \t]*dr\b|内容摘要|摘要要点|摘要|总结|summary)""" +
+        """[ \t]*(?:[*_]{1,2})?[ \t]*([:：\-–—|])?[ \t]*(.*)$""",
+)
+
+/**
+ * Lines that state how the summary itself was produced ("Size: 3 sentences", "字数：320"). They are
+ * generation parameters, not summary text, and are only skipped while they are the first line under
+ * the marker, never inside the summary.
+ */
+private val summaryParameterLine = Regex(
+    """(?i)^\**(?:size|length|words?|word count|reading time|tokens?|max(?:imum)? (?:words?|tokens?)|字数|长度|全文|篇幅)\**\s*[:：].{0,32}$""",
+)
+
+private val markedSummaryHeading = Regex("""^#{1,6}\s""")
+
+/**
+ * The run of lines directly under the marker, stopped by a blank line or by the next heading. A
+ * section that keeps growing past [maxChars] is refused instead of being silently cut, so no valid
+ * summary content is ever deleted to fit a bound.
+ */
+private fun markedSummarySection(lines: List<String>, from: Int, maxChars: Int): String? {
+    val collected = StringBuilder()
+    for (index in from until lines.size) {
+        val line = lines[index].trim()
+        if (line.isEmpty() || markedSummaryHeading.containsMatchIn(line)) {
+            if (collected.isNotEmpty()) break else continue
+        }
+        if (collected.isEmpty() && summaryParameterLine.matches(line)) continue
+        if (collected.isNotEmpty()) collected.append('\n')
+        collected.append(line)
+        if (collected.length > maxChars) return null
+    }
+    return collected.toString().trim().takeIf(String::isNotEmpty)
+}
+
+/**
+ * The summary this device may show without a paid request, or null when the text is not a summary.
+ *
+ * No language is required or preferred: a Chinese or an English published summary is reading material
+ * exactly the same way, and neither costs a local request. The publisher language marker is never
+ * trusted, and the text itself must be bounded in length, free of truncation markers, and must not be
+ * the article itself. A description that repeats the article's own opening is a lead, not a summary;
+ * only an excerpt the publisher marked inline survives that test, because it is a small part of the body.
+ */
+fun usablePublisherSummary(
+    summary: String?,
+    body: String,
+    title: String? = null,
+    origin: PublisherSummaryOrigin = PublisherSummaryOrigin.EXPLICIT_FIELD,
+    maxChars: Int = PUBLISHER_SUMMARY_MAX_CHARS,
+): String? {
+    val candidate = summary?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val plain = publisherSummaryPlain(candidate)
+    if (plain.length !in PUBLISHER_SUMMARY_MIN_CHARS..maxChars) return null
+    val plainBody = publisherSummaryPlain(body)
+    // A dedicated summary element may be the entry's only text; a body section cannot be.
+    if (plainBody.isEmpty()) return candidate.takeIf {
+        origin == PublisherSummaryOrigin.EXPLICIT_FIELD && !summaryEndsTruncated(plain)
+    }
+    if (plain.equals(plainBody, ignoreCase = true)) return null
+    if (summaryEndsTruncated(plain)) return null
+    val plainTitle = publisherSummaryPlain(title.orEmpty())
+    if (plainTitle.isNotEmpty() && plain.startsWith(plainTitle) && plain.length <= plainTitle.length + 8) return null
+    val copiedFromBody = plainBody.contains(plain, ignoreCase = true)
+    // A description that repeats the article's own opening is a lead, not a summary of it. Only a
+    // section the publisher marked may quote the body; inside a longer body it must stay a small part
+    // of it and must not be its opening, so the article can never be relabelled as its own summary.
+    if (copiedFromBody && origin == PublisherSummaryOrigin.EXPLICIT_FIELD) return null
+    if (copiedFromBody && origin == PublisherSummaryOrigin.MARKED_IN_SECTION) {
+        if (plainBody.startsWith(plain, ignoreCase = true)) return null
+        if (plain.length * 100 >= plainBody.length * PUBLISHER_SUMMARY_MAX_BODY_SHARE) return null
+    }
+    if (plain.none(Char::isLetterOrDigit)) return null
+    return candidate
+}
+
+/** A dedicated summary element or upstream summary field: explicit meaning, never a copy of the body. */
+fun dedicatedPublisherSummary(summary: String?, body: String, title: String? = null): String? =
+    usablePublisherSummary(summary, body, title, PublisherSummaryOrigin.EXPLICIT_FIELD, PUBLISHER_SUMMARY_MAX_CHARS)
+
+/** Upper bound that belongs to one provenance: marked sections may be longer than a summary field. */
+fun publisherSummaryMaxChars(origin: PublisherSummaryOrigin): Int = when (origin) {
+    PublisherSummaryOrigin.EXPLICIT_FIELD -> PUBLISHER_SUMMARY_MAX_CHARS
+    PublisherSummaryOrigin.MARKED_IN_SECTION -> PUBLISHER_SUMMARY_INLINE_MAX_CHARS
+    PublisherSummaryOrigin.MARKED_ONLY_TEXT -> PUBLISHER_SUMMARY_MAX_CHARS
+}
+
+/**
  * Only a title with actual foreign prose needs a translated line. A short product or brand name reads
  * the same in Chinese, and forcing a translation for it would reject a perfectly good translation.
  */

@@ -460,7 +460,7 @@ private fun AiPurposeSelectionDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(i18n.t("button.cancel", "取消"))
+                Text(i18n.tOrDefault("button.cancel", "取消"))
             }
         },
     )

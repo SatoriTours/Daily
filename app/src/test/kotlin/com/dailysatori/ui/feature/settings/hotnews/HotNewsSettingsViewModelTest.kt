@@ -46,8 +46,27 @@ class HotNewsSettingsViewModelTest {
         model.test(HotNewsPlatform.X)
         val result = withTimeout(5_000) { model.state.first { it.testing == null && it.message != null } }
         assertEquals("X：成功获取 1 条内容", result.message)
-        assertEquals(listOf("https://feeds.example/x?channel=tech"), requests)
+        // Saving pre-reads the candidate address and the explicit test reads it once more; nothing else
+        // is touched and no translation or board write happens.
+        assertEquals(
+            listOf("https://feeds.example/x?channel=tech", "https://feeds.example/x?channel=tech"),
+            requests,
+        )
+        assertEquals(listOf("https://feeds.example/x?channel=tech"), requests.distinct())
         assertTrue(service.boards.value.all { it.items.isEmpty() })
+    }
+
+    @Test fun anHtmlAnswerIsNeverStoredAsThePlatformFeed() = withModel(body = "<html><body>not a feed</body></html>") { model, service, _ ->
+        val before = service.preferences.value.source(HotNewsPlatform.XIAOHONGSHU).feedUrl
+        model.edit(HotNewsPlatform.XIAOHONGSHU)
+        model.updateFeedUrl("https://feeds.example/html")
+        model.saveFeedUrl()
+
+        val result = withTimeout(5_000) { model.state.first { !it.saving && it.editorError != null } }
+
+        assertTrue(result.editorError.orEmpty().contains("失败"), result.editorError)
+        assertEquals(before, service.preferences.value.source(HotNewsPlatform.XIAOHONGSHU).feedUrl,
+            "a candidate that does not read as a feed leaves the stored address untouched")
     }
 
     @Test fun testingXWithoutAFeedPromptsConfigurationWithoutARequest() = withModel { model, _, requests ->
@@ -58,6 +77,7 @@ class HotNewsSettingsViewModelTest {
     }
 
     private fun withModel(
+        body: String = """<rss version="2.0"><channel><item><title>测试新闻</title><link>https://x.com/sample/status/123</link></item></channel></rss>""",
         block: suspend (HotNewsSettingsViewModel, HotNewsService, List<String>) -> Unit,
     ) = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -72,7 +92,7 @@ class HotNewsSettingsViewModelTest {
                 val requests = mutableListOf<String>()
                 HttpClient(MockEngine { request ->
                     requests += request.url.toString()
-                    respond("""<rss version="2.0"><channel><item><title>测试新闻</title><link>https://x.com/sample/status/123</link></item></channel></rss>""")
+                    respond(body)
                 }).use { http ->
                     val client = HotNewsClient(http)
                     val service = HotNewsService(client, HotNewsStore(settings), { error("Must not call AI") })

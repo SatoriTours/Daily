@@ -67,7 +67,7 @@ class HotNewsXNavigationChainTest {
                             DailySatoriTheme(darkTheme = false) {
                             NavHost(nav, startDestination = TestHotNewsFeedRoute) {
                                 composable<TestHotNewsFeedRoute> {
-                                    Text("配置热点来源", Modifier.clickable { nav.navigate(HotNewsSettingsRoute) })
+                                    Text("配置热点来源", Modifier.clickable { nav.navigate(HotNewsSettingsRoute()) })
                                 }
                                 composable<HotNewsSettingsRoute> {
                                     HotNewsSettingsScreen(onBack = { nav.popBackStack() }, viewModel = model)
@@ -99,9 +99,9 @@ class HotNewsXNavigationChainTest {
         val hotNewsContent = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/HotNewsContent.kt").readText()
         val homeScreen = File("src/main/kotlin/com/dailysatori/ui/feature/home/HomeScreen.kt").readText()
 
-        assertTrue(routes.contains("data object HotNewsSettingsRoute"))
+        assertTrue(routes.contains("data class HotNewsSettingsRoute(val platform: String? = null, val adding: Boolean = false)"))
         assertTrue(navHost.contains("measuredDestination<HotNewsSettingsRoute>"))
-        assertTrue(navHost.contains("onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute) }"))
+        assertTrue(navHost.contains("onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute()) }"))
         assertFalse(hotNewsContent.contains("HotNewsSettingsScreen("))
         assertEquals(2, Regex("""onOpenHotNewsSettings\s*=""").findAll(homeScreen).count())
     }
