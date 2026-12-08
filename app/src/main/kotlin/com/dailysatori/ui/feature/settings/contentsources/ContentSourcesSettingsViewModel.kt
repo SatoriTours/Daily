@@ -13,12 +13,13 @@ import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.contentsource.ContentSourceKind
 import com.dailysatori.service.contentsource.ContentSourceLinkService
 import com.dailysatori.service.contentsource.ContentSourceRegistry
-import com.dailysatori.service.contentsource.ContentTransportMode
 import com.dailysatori.service.contentsource.LogicalContentSource
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.service.contentsource.transportLabel
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
+import com.dailysatori.service.hotnews.HotNewsBoard
 import com.dailysatori.service.hotnews.HotNewsPlatform
+import com.dailysatori.service.hotnews.HotNewsSourcePreferences
 import com.dailysatori.service.hotnews.HotNewsService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -30,16 +31,32 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class ContentSourcesSettingsState(
+    /** News subscriptions and favorite accounts; platform feeds live in [platforms]. */
     val sources: List<LogicalContentSource> = emptyList(),
+    /** Every hot-list platform, including ones never configured, so the menu needs no search. */
+    val platforms: List<PlatformSourceUi> = emptyList(),
     val hotNewsEnabledCount: Int = 0,
     val hotNewsTotalCount: Int = HotNewsPlatform.entries.size,
     val hasExternalFavorites: Boolean = false,
     val notice: ContentSourceNotice? = null,
+    /** Platform whose inline switch is being saved, so the row can show real progress. */
+    val togglingPlatformKey: String? = null,
     /** Cheap row hints: whether an unlinked counterpart of this kind exists at all. */
     val canLinkAccountRow: Boolean = false,
     val canLinkNewsRow: Boolean = false,
     /** Platform feeds the user did not add yet; the single add entry offers exactly these. */
     val platformsToAdd: List<HotNewsPlatform> = emptyList(),
+)
+
+/** One hot-list platform row: its real configuration, never a placeholder for an unread board. */
+data class PlatformSourceUi(
+    val platformKey: String,
+    val title: String,
+    val enabled: Boolean,
+    val hasFeed: Boolean,
+    val itemCount: Long,
+    val statusKey: String,
+    val needsAttention: Boolean,
 )
 
 /** A user-facing message as a translation key, so the list stays language-agnostic. */
@@ -172,34 +189,47 @@ class ContentSourcesSettingsViewModel(
 
     /**
      * Platform feeds are configured in the hot-news preferences, not in the article store. Every platform
-     * the user really configured becomes one row; a platform that was never configured stays out of the
-     * list and is added from the same add entry.
+     * stays visible, configured or not, so the content menu can find and open it without searching; a
+     * row only claims a saved feed when one really exists.
      */
-    private fun platformRows(): List<LogicalContentSource> {
-        val service = hotNewsService ?: return emptyList()
-        val boards = service.boards.value.associateBy { it.platform }
-        return HotNewsPlatform.entries.mapNotNull { platform ->
-            val config = service.preferences.value.sources[platform.key] ?: return@mapNotNull null
-            if (!config.enabled && config.feedUrl.isBlank()) return@mapNotNull null
-            val board = boards[platform]
-            LogicalContentSource(
-                key = "platform-" + platform.key,
-                kind = ContentSourceKind.PLATFORM_FEED,
-                title = platform.displayName,
-                accountLabel = "",
-                externalSourceId = null,
-                remoteSourceId = null,
-                transports = listOf(ContentTransportMode.RSS),
-                activeTransport = ContentTransportMode.RSS,
-                itemCount = board?.items?.size?.toLong() ?: 0L,
-                statusKey = when {
-                    config.feedUrl.isBlank() -> ContentSourceRegistry.STATUS_NEEDS_FEED
-                    config.enabled -> ContentSourceRegistry.STATUS_ENABLED
-                    else -> ContentSourceRegistry.STATUS_DISABLED
-                },
-                needsAttention = config.feedUrl.isBlank() || board?.error != null,
-                platformKey = platform.key,
-            )
+    private fun platformRows(): List<PlatformSourceUi> = platformSourceRows(
+        platforms = HotNewsPlatform.entries,
+        preferences = hotNewsService?.preferences?.value ?: HotNewsSourcePreferences(),
+        boards = hotNewsService?.boards?.value.orEmpty(),
+    )
+
+    /**
+     * Enables or disables one platform in place. The saved feed address is never rewritten, and the
+     * result is reported only after the preference really changed.
+     */
+    fun setPlatformEnabled(platformKey: String, enabled: Boolean) {
+        val service = hotNewsService ?: return
+        val platform = HotNewsPlatform.entries.firstOrNull { it.key == platformKey } ?: return
+        val config = service.preferences.value.source(platform)
+        if (config.feedUrl.isBlank()) {
+            showNotice("content_sources.status.needs_feed")
+            return
+        }
+        if (_state.value.togglingPlatformKey != null) return
+        _state.update { it.copy(togglingPlatformKey = platformKey) }
+        viewModelScope.launch {
+            val saved = runCatching {
+                withContext(ioDispatcher) { service.configure(platform, enabled, config.feedUrl) }
+            }.isSuccess
+            _state.update {
+                it.copy(
+                    togglingPlatformKey = null,
+                    notice = ContentSourceNotice(
+                        when {
+                            !saved -> "content_sources.notice.platform_failed"
+                            enabled -> "content_sources.notice.platform_enabled"
+                            else -> "content_sources.notice.platform_disabled"
+                        },
+                        platform.displayName.takeIf { saved },
+                    ),
+                )
+            }
+            load()
         }
     }
 
@@ -222,8 +252,9 @@ class ContentSourcesSettingsViewModel(
     }
 
     private fun buildState(): ContentSourcesSettingsState {
-        val sources = (registry.load() + platformRows())
+        val sources = registry.load()
             .sortedWith(compareBy({ ContentSourceRegistry.kindOrder(it.kind) }, { it.title.lowercase() }))
+        val platforms = platformRows()
         val links = linkRepo.all()
         val linkedExternal = links.map { it.external_source_id }.toSet()
         val linkedRemote = links.map { it.remote_source_id }.toSet()
@@ -233,12 +264,44 @@ class ContentSourcesSettingsViewModel(
         val enabledHotNews = prefs?.let { p -> HotNewsPlatform.entries.count { p.source(it).enabled } } ?: 0
         return ContentSourcesSettingsState(
             sources = sources,
+            platforms = platforms,
             hotNewsEnabledCount = enabledHotNews,
             hotNewsTotalCount = HotNewsPlatform.entries.size,
             hasExternalFavorites = sources.any { it.externalSourceId != null },
             canLinkAccountRow = unlinkedRemote > 0,
             canLinkNewsRow = unlinkedExternal > 0,
             platformsToAdd = platformsToAdd(),
+            togglingPlatformKey = _state.value.togglingPlatformKey,
+        )
+    }
+}
+
+/**
+ * Every platform becomes a row, whatever its configuration state, so the content menu can find and open
+ * an unused or disabled board without + or search. A feed counts only when a real address exists, either
+ * the stored one or the platform's built-in default.
+ */
+internal fun platformSourceRows(
+    platforms: List<HotNewsPlatform>,
+    preferences: HotNewsSourcePreferences,
+    boards: List<HotNewsBoard>,
+): List<PlatformSourceUi> {
+    val byPlatform = boards.associateBy { it.platform }
+    return platforms.map { platform ->
+        val config = preferences.source(platform)
+        val board = byPlatform[platform]
+        PlatformSourceUi(
+            platformKey = platform.key,
+            title = platform.displayName,
+            enabled = config.enabled,
+            hasFeed = config.feedUrl.isNotBlank(),
+            itemCount = board?.items?.size?.toLong() ?: 0L,
+            statusKey = when {
+                config.feedUrl.isBlank() -> ContentSourceRegistry.STATUS_NEEDS_FEED
+                config.enabled -> ContentSourceRegistry.STATUS_ENABLED
+                else -> ContentSourceRegistry.STATUS_DISABLED
+            },
+            needsAttention = config.feedUrl.isBlank() || board?.error != null,
         )
     }
 }

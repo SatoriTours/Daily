@@ -41,7 +41,15 @@ class HotNewsSettingsViewModel(
 
     fun edit(platform: HotNewsPlatform) {
         mutableState.update {
-            it.copy(editor = platform, feedUrlDraft = it.preferences.source(platform).feedUrl, editorError = null, enableOnSave = false)
+            val current = it.preferences.source(platform)
+            // A platform that never stored a feed is being set up, not merely inspected: saving its first
+            // address also enables it, exactly like the add entry.
+            it.copy(
+                editor = platform,
+                feedUrlDraft = current.feedUrl,
+                editorError = null,
+                enableOnSave = current.feedUrl.isBlank(),
+            )
         }
     }
 

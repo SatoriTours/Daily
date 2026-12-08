@@ -38,13 +38,14 @@ class ContentSourceAddFlowTest {
     }
 
     @Test
-    fun theListKeepsOneRowPerSourceWithoutAccountOrNewsGroups() {
+    fun theListShowsHotListsNewsAndFavoritesAsThreeCompactGroups() {
         val screen = screenSource()
 
-        assertFalse(screen.contains("content_sources.group_accounts"), "the account group is gone")
-        assertFalse(screen.contains("content_sources.group_news"), "the news group is gone")
-        assertFalse(screen.contains("ContentSourceGroup("), "no per-group composable remains")
-        assertTrue(screen.contains("state.sources.forEachIndexed"), "every logical source is one row")
+        assertTrue(screen.contains("content_sources.group_hot"), "hot lists are their own group")
+        assertTrue(screen.contains("content_sources.group_news"), "news subscriptions are their own group")
+        assertTrue(screen.contains("content_sources.group_favorites"), "favorites are their own group")
+        assertTrue(screen.contains("PlatformSourceGroup("), "platforms use their own compact rows")
+        assertTrue(screen.contains("SourceRowGroup("), "subscriptions and favorites share one row shape")
         assertTrue(screen.contains("row.historyIncomplete"), "an unfinished history is shown on the row")
         assertTrue(screen.contains("ContentSourceAddScreen("), "the single add entry is used")
         assertTrue(screen.contains("onConfirm = { preset, transport ->"), "the picker returns source and protocol")

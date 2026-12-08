@@ -143,6 +143,36 @@ class AsyncTaskRepositoryTest {
     }
 
     @Test
+    fun articleAiCancellationOnlyTargetsTheReadingQueueAndKeepsOtherTasks() = withDatabase { db ->
+        val repository = AsyncTaskRepository(db)
+        val wake = repository.enqueueArticleAiWakeup()
+        val other = repository.enqueue("save_article", "{}")
+
+        val snapshot = repository.articleAiCancellationSnapshot()
+        assertEquals(listOf(wake), snapshot.tasks.map { it.id }, "the preview never includes other task types")
+        val cancelled = repository.cancelActiveSnapshot(snapshot, 1_000)
+        assertEquals(listOf(wake), cancelled.map { it.id })
+        assertEquals("cancelled", repository.getById(wake)?.status)
+        assertEquals("queued", repository.getById(other)?.status, "other tasks keep running")
+    }
+
+    @Test
+    fun aNewerArticleRequestInvalidatesThePreviewWithoutCancellingItOrOtherTasks() = withDatabase { db ->
+        val repository = AsyncTaskRepository(db)
+        val wake = repository.enqueueArticleAiWakeup()
+        val other = repository.enqueue("save_article", "{}")
+        val snapshot = repository.articleAiCancellationSnapshot()
+
+        // A newer article request adopts the shared wake and bumps the revision after the preview.
+        assertEquals(wake, repository.enqueueArticleAiWakeup())
+        val cancelled = repository.cancelActiveSnapshot(snapshot, 1_000)
+
+        assertTrue(cancelled.isEmpty(), "a wake reused by a newer request must not be cancelled")
+        assertTrue(repository.getById(wake)?.status in setOf("queued", "retrying"))
+        assertEquals("queued", repository.getById(other)?.status)
+    }
+
+    @Test
     fun overviewAndRecentFailureEntryAreNotLimitedByUnrelatedTaskPages() = withDatabase { db ->
         val repository = AsyncTaskRepository(db)
         repeat(60) { repository.enqueue("save_article", "{}") }

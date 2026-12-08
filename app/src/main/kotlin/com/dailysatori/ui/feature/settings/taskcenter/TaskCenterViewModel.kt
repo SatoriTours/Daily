@@ -4,7 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dailysatori.core.task.AsyncTaskLogStore
 import com.dailysatori.data.repository.AsyncTaskCancellationSnapshot
+import com.dailysatori.data.repository.AsyncTaskCancellationTarget
 import com.dailysatori.data.repository.AsyncTaskCenterPage
+import com.dailysatori.data.repository.ArticleAiActivity
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.data.repository.REDUNDANT_ARTICLE_AI_WAKEUP
@@ -36,8 +38,25 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import com.dailysatori.service.asynctask.AsyncTaskStatus
+
+internal sealed interface TaskCenterArticleAiCancelState {
+    data object Idle : TaskCenterArticleAiCancelState
+    data object Loading : TaskCenterArticleAiCancelState
+    data object Cancelling : TaskCenterArticleAiCancelState
+    /** Nothing active in the article queue; this is a no-op, never a success. */
+    data object Empty : TaskCenterArticleAiCancelState
+    /** The previewed queue changed (for example a newer request reused the wake); nothing was cancelled. */
+    data object Noop : TaskCenterArticleAiCancelState
+    data object Failed : TaskCenterArticleAiCancelState
+    data class Confirm(
+        val snapshot: AsyncTaskCancellationSnapshot,
+        val activeCount: Int,
+        val retainedQueued: Int,
+    ) : TaskCenterArticleAiCancelState
+}
 
 internal sealed interface TaskCenterBulkCancelState {
     data object Idle : TaskCenterBulkCancelState
@@ -74,8 +93,19 @@ data class TaskCenterState(
     val httpLog: String = "",
     val captureState: TaskHttpCaptureState = TaskHttpCaptureState.Off,
     val tab: TaskCenterTab = TaskCenterTab.Current,
-    /** Real repository totals; null means "unknown", never the size of the loaded page. */
+    /** Count of the same filtered, user-visible items the list can show. */
     val activeTotal: Long? = null,
+    /** One real reading-queue item, only while it has queued or running work and matches the filter. */
+    val articleQueue: ArticleQueueItem? = null,
+    val articleFailures: List<ArticleAiFailureUi> = emptyList(),
+    /** Current-tab rows after the queue and the page limit are applied. */
+    val currentItems: List<TaskCenterCurrentItem> = emptyList(),
+    /** Pending-tab rows after filters and the page limit are applied. */
+    val pendingItems: List<TaskCenterPendingItem> = emptyList(),
+    /** History rows: real per-article jobs merged with task records, already filtered and paged. */
+    val historyItems: List<TaskCenterHistoryItem> = emptyList(),
+    /** Real reading-queue state; null while the queue is idle, so the activity leaves the screen. */
+    val articleAiActivity: ArticleAiActivity? = null,
     val pendingTotal: Long? = null,
     val filtersExpanded: Boolean = false,
 )
@@ -119,6 +149,34 @@ internal fun taskCenterCanRetry(task: Async_task, failureSuperseded: Boolean): B
         task.status in setOf(AsyncTaskStatus.failed.name, AsyncTaskStatus.cancelled.name) &&
         task.type in taskCenterRetryableTypes
 
+private data class TaskCenterQueryResult(
+    val page: AsyncTaskCenterPage,
+    val attentionTasks: List<AsyncTaskListItem>,
+    val currentCount: Long,
+    val articleAiActivity: ArticleAiActivity?,
+    val articleFailures: List<com.dailysatori.data.repository.ArticleAiFailure>,
+    val articleHistory: List<com.dailysatori.data.repository.ArticleAiHistoryRecord>,
+    val articleHistoryCount: Long,
+    val historyTaskCount: Long,
+)
+
+private data class TaskCenterCoreFacts(
+    val page: AsyncTaskCenterPage,
+    val attention: List<AsyncTaskListItem>,
+    val currentCount: Long,
+)
+
+private data class TaskCenterQueueFacts(
+    val activity: ArticleAiActivity?,
+    val failures: List<com.dailysatori.data.repository.ArticleAiFailure>,
+)
+
+private data class TaskCenterHistoryFacts(
+    val articles: List<com.dailysatori.data.repository.ArticleAiHistoryRecord>,
+    val articleCount: Long,
+    val taskCount: Long,
+)
+
 private data class TaskCenterQuery(
     val effectiveFilter: AsyncTaskFilter,
     val userFilter: AsyncTaskFilter,
@@ -135,9 +193,13 @@ class TaskCenterViewModel(
     remoteSourceRepository: RemoteNewsSourceRepository,
     favoriteSourceRepository: ExternalFavoriteSourceRepository,
     private val articleAiQueue: ArticleAiQueue? = null,
+    /** The scheduler's real stop path; tests replace it to prove the UI never writes cancellation itself. */
+    private val cancelSnapshot: (AsyncTaskCancellationSnapshot) -> List<AsyncTaskCancellationTarget> = scheduler::cancelSnapshot,
 ) : ViewModel() {
     private val bulkCancelState = MutableStateFlow<TaskCenterBulkCancelState>(TaskCenterBulkCancelState.Idle)
     internal val bulkCancel = bulkCancelState.asStateFlow()
+    private val articleAiCancelState = MutableStateFlow<TaskCenterArticleAiCancelState>(TaskCenterArticleAiCancelState.Idle)
+    internal val articleAiCancel = articleAiCancelState.asStateFlow()
 
     private val sourceNames = remoteSourceRepository.observeAll()
         .combine(favoriteSourceRepository.observeAll()) { remote, favorites ->
@@ -186,15 +248,9 @@ class TaskCenterViewModel(
      * overriding it, so switching tabs can never silently show statuses the tab excludes.
      */
     private val effectiveFilter = combine(filter, tab, recentTaskFailureCutoffs()) { current, currentTab, cutoff ->
-        val tabStatuses = taskCenterTabStatuses(currentTab)
-        val statuses = if (current.statuses.isEmpty()) {
-            tabStatuses
-        } else {
-            current.statuses.intersect(tabStatuses).ifEmpty { setOf(TASK_CENTER_NO_MATCH_STATUS) }
-        }
         AsyncTaskFilter(
             types = current.types,
-            statuses = statuses,
+            statuses = taskCenterEffectiveStatuses(current.statuses, currentTab),
             showTerminal = true,
             updatedSince = current.updatedSince?.let { cutoff },
         )
@@ -210,44 +266,89 @@ class TaskCenterViewModel(
         TaskCenterQuery(effective, user, limit, currentTab, expanded)
     }
         .flatMapLatest { query ->
-            val attention = recentTaskFailureCutoffs().flatMapLatest(repository::observeTasksNeedingAttention)
-            val overview = recentTaskFailureCutoffs().flatMapLatest(repository::observeTaskOverview)
-            val page = if (query.tab == TaskCenterTab.Pending) {
-                attention.map { tasks ->
-                    AsyncTaskCenterPage(tasks.take(query.limit), tasks.take(query.limit).size, query.limit)
-                }
-            } else {
-                repository.observeTaskCenter(query.effectiveFilter, query.limit)
+            val isHistory = query.tab == TaskCenterTab.History
+            val attention = recentTaskFailureCutoffs().flatMapLatest { cutoff ->
+                repository.observeTasksNeedingAttention(cutoff, excludeArticleAiWakes = true)
             }
-            combine(page, attention, overview) { taskPage, attentionTasks, overviewCounts ->
-                Triple(taskPage, attentionTasks, overviewCounts)
-            }.combine(selected) { (taskPage, attentionTasks, overviewCounts), selectedTask ->
-                TaskCenterState(
-                    types = query.userFilter.types,
-                    statuses = query.userFilter.statuses,
-                    showTerminal = true,
-                    updatedSince = query.userFilter.updatedSince,
-                    tasks = taskPage.tasks,
-                    hasMore = if (query.tab == TaskCenterTab.Pending) {
-                        attentionTasks.size > query.limit
-                    } else {
-                        taskPage.hasMore
-                    },
-                    loadedCount = taskPage.tasks.size,
-                    tasksLoaded = true,
-                    requestedLimit = taskPage.requestedLimit,
-                    selectedTask = selectedTask.task,
-                    taskLog = selectedTask.log,
-                    httpLog = selectedTask.httpLog,
-                    captureState = selectedTask.captureState,
-                    selectedFailureSuperseded = selectedTask.failureSuperseded,
-                    attentionTasks = attentionTasks,
-                    attentionOnly = query.tab == TaskCenterTab.Pending,
-                    tab = query.tab,
-                    activeTotal = overviewCounts.activeCount,
-                    pendingTotal = attentionTasks.size.toLong(),
-                    filtersExpanded = query.filtersExpanded,
+            // Pending rows come from the attention query so acknowledged/superseded failures stay hidden.
+            val page = if (query.tab == TaskCenterTab.Pending) {
+                flowOf(AsyncTaskCenterPage(emptyList(), 0, query.limit))
+            } else {
+                repository.observeTaskCenter(
+                    query.effectiveFilter,
+                    query.limit,
+                    excludeArticleAiWakes = true,
                 )
+            }
+            // The Current badge uses the same filtered rows as its list, never a global unfiltered total.
+            val currentCount = repository.observeTaskCenterCount(
+                AsyncTaskFilter(
+                    types = query.userFilter.types,
+                    statuses = taskCenterEffectiveStatuses(query.userFilter.statuses, TaskCenterTab.Current),
+                    showTerminal = true,
+                    updatedSince = query.effectiveFilter.updatedSince,
+                ),
+                excludeArticleAiWakes = true,
+            )
+            // The queue and per-article failures are observed directly, so a new job or a pause flag
+            // refreshes the card without waiting for an unrelated task row to change.
+            val activity = articleAiQueue?.observeActivity() ?: flowOf(null)
+            val failures = articleAiQueue?.observeFailures(TASK_CENTER_ARTICLE_FAILURE_CAP) ?: flowOf(emptyList())
+
+            // History merges real per-article job records with task records; the queue wake itself never
+            // stands in for a finished article.
+            val historyTypesAllow = query.userFilter.types.isEmpty() ||
+                AsyncTaskType.article_ai.name in query.userFilter.types
+            val articleStates = if (isHistory) {
+                taskCenterArticleHistoryStates(query.effectiveFilter.statuses)
+            } else {
+                null
+            }
+            val articleHistoryEnabledForFilters = isHistory &&
+                historyTypesAllow &&
+                (articleStates == null || articleStates.isNotEmpty())
+            val articleHistory = if (articleHistoryEnabledForFilters) {
+                articleAiQueue?.observeJobHistory(
+                    articleStates,
+                    query.effectiveFilter.updatedSince,
+                    query.limit + 1,
+                ) ?: flowOf(emptyList())
+            } else {
+                flowOf(emptyList())
+            }
+            val articleHistoryCount = if (articleHistoryEnabledForFilters) {
+                articleAiQueue?.observeJobHistoryCount(articleStates, query.effectiveFilter.updatedSince)
+                    ?: flowOf(0L)
+            } else {
+                flowOf(0L)
+            }
+            val historyTaskCount = if (isHistory) {
+                repository.observeTaskCenterCount(query.effectiveFilter, excludeArticleAiWakes = true)
+            } else {
+                flowOf(0L)
+            }
+            val core = combine(page, attention, currentCount) { taskPage, attentionTasks, count ->
+                TaskCenterCoreFacts(taskPage, attentionTasks, count)
+            }
+            val queue = combine(activity, failures) { queueActivity, failureRows ->
+                TaskCenterQueueFacts(queueActivity, failureRows)
+            }
+            val history = combine(articleHistory, articleHistoryCount, historyTaskCount) { articles, articleCount, taskCount ->
+                TaskCenterHistoryFacts(articles, articleCount, taskCount)
+            }
+            combine(core, queue, history) { coreFacts, queueFacts, historyFacts ->
+                TaskCenterQueryResult(
+                    page = coreFacts.page,
+                    attentionTasks = coreFacts.attention,
+                    currentCount = coreFacts.currentCount,
+                    articleAiActivity = queueFacts.activity,
+                    articleFailures = queueFacts.failures,
+                    articleHistory = historyFacts.articles,
+                    articleHistoryCount = historyFacts.articleCount,
+                    historyTaskCount = historyFacts.taskCount,
+                )
+            }.combine(selected) { result, selectedTask ->
+                buildTaskCenterState(query, result, selectedTask)
             }
         }
         .combine(sourceNames) { state, names -> state.copy(sourceNames = names) }
@@ -258,6 +359,83 @@ class TaskCenterViewModel(
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskCenterState())
+
+    private fun buildTaskCenterState(
+        query: TaskCenterQuery,
+        result: TaskCenterQueryResult,
+        selectedTask: SelectedTaskState,
+    ): TaskCenterState {
+        val now = Clock.System.now().toEpochMilliseconds()
+        val failures = result.articleFailures.map { it.toUi() }
+        val queue = articleQueueItem(
+            activity = result.articleAiActivity,
+            types = query.userFilter.types,
+            userStatuses = query.userFilter.statuses,
+            updatedSince = query.effectiveFilter.updatedSince,
+            nowMs = now,
+        )
+        // The Pending badge is real even while another tab is open, so it is always computed from the
+        // same filtered sources; only the visible page depends on the active tab.
+        val pending = taskCenterPendingPage(
+            attention = result.attentionTasks,
+            failures = failures,
+            types = query.userFilter.types,
+            effectiveStatuses = taskCenterEffectiveStatuses(query.userFilter.statuses, TaskCenterTab.Pending),
+            updatedSince = query.effectiveFilter.updatedSince,
+            limit = if (query.tab == TaskCenterTab.Pending) query.limit else 1,
+        )
+        val currentTotal = result.currentCount + if (queue != null) 1 else 0
+        val currentItems = if (query.tab == TaskCenterTab.Current) {
+            taskCenterCurrentItems(queue, result.page.tasks, query.limit)
+        } else {
+            emptyList()
+        }
+        val pendingItems = if (query.tab == TaskCenterTab.Pending) pending.items else emptyList()
+        val historyItems = if (query.tab == TaskCenterTab.History) {
+            taskCenterHistoryPage(result.page.tasks, result.articleHistory, query.limit)
+        } else {
+            emptyList()
+        }
+        val loaded = when (query.tab) {
+            TaskCenterTab.Current -> currentItems.size
+            TaskCenterTab.Pending -> pendingItems.size
+            TaskCenterTab.History -> historyItems.size
+        }
+        val historyTotal = result.historyTaskCount + result.articleHistoryCount
+        val total: Long? = when (query.tab) {
+            TaskCenterTab.Current -> currentTotal
+            TaskCenterTab.Pending -> pending.total.toLong()
+            TaskCenterTab.History -> historyTotal
+        }
+        return TaskCenterState(
+            types = query.userFilter.types,
+            statuses = query.userFilter.statuses,
+            showTerminal = true,
+            updatedSince = query.userFilter.updatedSince,
+            tasks = result.page.tasks,
+            hasMore = if (total != null) total > loaded else result.page.hasMore,
+            loadedCount = loaded,
+            tasksLoaded = true,
+            requestedLimit = if (query.tab == TaskCenterTab.History) result.page.requestedLimit else query.limit,
+            selectedTask = selectedTask.task,
+            taskLog = selectedTask.log,
+            httpLog = selectedTask.httpLog,
+            captureState = selectedTask.captureState,
+            selectedFailureSuperseded = selectedTask.failureSuperseded,
+            attentionTasks = result.attentionTasks,
+            attentionOnly = query.tab == TaskCenterTab.Pending,
+            tab = query.tab,
+            activeTotal = currentTotal,
+            articleQueue = if (query.tab == TaskCenterTab.Current) queue else null,
+            articleFailures = failures,
+            currentItems = currentItems,
+            pendingItems = pendingItems,
+            historyItems = historyItems,
+            articleAiActivity = result.articleAiActivity,
+            pendingTotal = pending.total.toLong(),
+            filtersExpanded = query.filtersExpanded,
+        )
+    }
 
     fun applyEntryFilter(recentFailures: Boolean, initialType: String? = null) {
         if (entryFilterApplied) return
@@ -371,6 +549,62 @@ class TaskCenterViewModel(
         }
     }
 
+    /**
+     * Dedicated preview for the article reading queue only. The confirmation shows what is cancelled and
+     * what is kept; an empty or raced preview reports a no-op instead of success.
+     */
+    fun requestArticleAiCancel() {
+        if (!articleAiCancelState.compareAndSet(TaskCenterArticleAiCancelState.Idle, TaskCenterArticleAiCancelState.Loading)) return
+        runArticleAiCancelAction {
+            val snapshot = repository.articleAiCancellationSnapshot()
+            val active = snapshot.tasks.size
+            if (active == 0) {
+                TaskCenterArticleAiCancelState.Empty
+            } else {
+                TaskCenterArticleAiCancelState.Confirm(
+                    snapshot = snapshot,
+                    activeCount = active,
+                    retainedQueued = state.value.articleAiActivity?.retainedQueued ?: 0,
+                )
+            }
+        }
+    }
+
+    fun dismissArticleAiCancel() {
+        val current = articleAiCancelState.value
+        when (current) {
+            is TaskCenterArticleAiCancelState.Confirm,
+            TaskCenterArticleAiCancelState.Empty,
+            TaskCenterArticleAiCancelState.Noop,
+            TaskCenterArticleAiCancelState.Failed,
+            -> articleAiCancelState.compareAndSet(current, TaskCenterArticleAiCancelState.Idle)
+            else -> Unit
+        }
+    }
+
+    fun confirmArticleAiCancel() {
+        val preview = articleAiCancelState.value as? TaskCenterArticleAiCancelState.Confirm ?: return
+        if (!articleAiCancelState.compareAndSet(preview, TaskCenterArticleAiCancelState.Cancelling)) return
+        runArticleAiCancelAction {
+            // Reuse the scheduler path so execution is really stopped; the scheduler also returns the
+            // targets it cancelled, which decides no-op versus success. No second cancellation write.
+            val cancelled = cancelSnapshot(preview.snapshot)
+            if (cancelled.isEmpty()) TaskCenterArticleAiCancelState.Noop else TaskCenterArticleAiCancelState.Idle
+        }
+    }
+
+    private fun runArticleAiCancelAction(action: () -> TaskCenterArticleAiCancelState) {
+        viewModelScope.launch(Dispatchers.IO) {
+            articleAiCancelState.value = try {
+                action()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                TaskCenterArticleAiCancelState.Failed
+            }
+        }
+    }
+
     private fun runBulkCancelAction(action: () -> TaskCenterBulkCancelState) {
         viewModelScope.launch(Dispatchers.IO) {
             bulkCancelState.value = try {
@@ -461,3 +695,6 @@ class TaskCenterViewModel(
 }
 
 internal const val DEFAULT_TASK_CENTER_PAGE_SIZE = 50
+
+/** Bound for per-article failure rows read in one page; the badge uses the same real list. */
+internal const val TASK_CENTER_ARTICLE_FAILURE_CAP = 500

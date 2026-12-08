@@ -1,14 +1,18 @@
 package com.dailysatori.data.repository
 
 import app.cash.sqldelight.coroutines.asFlow
+import app.cash.sqldelight.coroutines.mapToList
+import app.cash.sqldelight.coroutines.mapToOne
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.dailysatori.service.articleai.*
 import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.shared.db.Article
+import com.dailysatori.shared.db.ArticleAiJobHistory
 import com.dailysatori.shared.db.Article_ai_job
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
 class ArticleAiRepository(private val db: DailySatoriDatabase, private val settings: SettingRepository) {
@@ -209,6 +213,177 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     fun recover() = q.interruptArticleAiJobs()
     fun pick(now: Long) = q.pickArticleAiJob(if (historyEnabled()) 1 else 0, now).executeAsOneOrNull()
     fun nextTime() = q.articleAiNextTime(if (historyEnabled()) 1 else 0).executeAsOne().MIN
+
+    /**
+     * One real business snapshot. [retainedQueued] is every queued job still kept on disk;
+     * [schedulableQueued] only counts jobs the current history switch allows and whose stored article
+     * input still exists. The pause flag and history switch are read inside the query, so a new
+     * subscription always agrees with [activity] and with a long-lived one.
+     */
+    fun activity(): ArticleAiActivity? {
+        val snapshot = q.articleAiQueueSnapshot().executeAsOne()
+        val blocked = q.articleAiBlockedValue().executeAsOneOrNull()?.value_.orEmpty()
+        val nextAt = q.articleAiNextSchedulable().executeAsOne().next_at
+        val running = q.articleAiRunningJobWithTitle().executeAsOneOrNull()
+        if (running == null && snapshot.retained == 0L) return null
+        val schedulable = if (blocked.isBlank()) snapshot.schedulable.toInt() else 0
+        return ArticleAiActivity(
+            runningArticleId = running?.article_id,
+            runningTitle = running?.title,
+            retainedQueued = snapshot.retained.toInt(),
+            schedulableQueued = schedulable,
+            retrying = if (blocked.isBlank()) snapshot.retrying.toInt() else 0,
+            nextAtMs = if (schedulable > 0) nextAt else null,
+            blocked = blocked,
+            historyQueued = snapshot.history_queued.toInt(),
+            failedCount = q.articleAiFailedCount().executeAsOne().toInt(),
+            latestAtMs = q.articleAiLatestAttempt().executeAsOne().at,
+        )
+    }
+
+    /**
+     * Same snapshot, re-read whenever jobs, inputs, attempts, the history switch or the pause flag
+     * change. No switch value is captured when the flow is built.
+     */
+    fun observeActivity(): Flow<ArticleAiActivity?> {
+        val running = q.articleAiRunningJobWithTitle().asFlow().mapToOneOrNull(Dispatchers.IO)
+        val snapshot = q.articleAiQueueSnapshot().asFlow().mapToOne(Dispatchers.IO)
+        val next = q.articleAiNextSchedulable().asFlow().mapToOne(Dispatchers.IO)
+        val blocked = q.articleAiBlockedValue().asFlow().mapToOneOrNull(Dispatchers.IO)
+        val failed = q.articleAiFailedCount().asFlow().mapToOne(Dispatchers.IO)
+        val latest = q.articleAiLatestAttempt().asFlow().mapToOne(Dispatchers.IO)
+        val queue = combine(snapshot, next, blocked) { queue, nextAt, blockedValue ->
+            QueueSnapshot(queue, nextAt.next_at, blockedValue?.value_.orEmpty())
+        }
+        val facts = combine(running, failed, latest) { job, failedCount, attempt ->
+            QueueFacts(job, failedCount.toInt(), attempt.at)
+        }
+        return combine(queue, facts) { queue, facts ->
+            if (facts.running == null && queue.counts.retained == 0L) {
+                null
+            } else {
+                val schedulable = if (queue.blocked.isBlank()) queue.counts.schedulable.toInt() else 0
+                ArticleAiActivity(
+                    runningArticleId = facts.running?.article_id,
+                    runningTitle = facts.running?.title,
+                    retainedQueued = queue.counts.retained.toInt(),
+                    schedulableQueued = schedulable,
+                    retrying = if (queue.blocked.isBlank()) queue.counts.retrying.toInt() else 0,
+                    nextAtMs = if (schedulable > 0) queue.nextAt else null,
+                    blocked = queue.blocked,
+                    historyQueued = queue.counts.history_queued.toInt(),
+                    failedCount = facts.failed,
+                    latestAtMs = facts.latestAtMs,
+                )
+            }
+        }
+    }
+
+    private data class QueueSnapshot(
+        val counts: com.dailysatori.shared.db.ArticleAiQueueSnapshot,
+        val nextAt: Long?,
+        val blocked: String,
+    )
+
+    private data class QueueFacts(
+        val running: com.dailysatori.shared.db.ArticleAiRunningJobWithTitle?,
+        val failed: Int,
+        val latestAtMs: Long?,
+    )
+
+    /** One unresolved failure per article identity; a newer job for the same identity supersedes it. */
+    fun failures(limit: Int): List<ArticleAiFailure> =
+        q.articleAiFailedJobs(limit.coerceAtLeast(1).toLong()).executeAsList().map {
+            ArticleAiFailure(
+                jobId = it.id,
+                articleId = it.article_id,
+                articleTitle = it.title,
+                code = it.code,
+                attemptedAtMs = it.attempted_at,
+            )
+        }
+
+    fun observeFailures(limit: Int): Flow<List<ArticleAiFailure>> =
+        q.articleAiFailedJobs(limit.coerceAtLeast(1).toLong()).asFlow()
+            .mapToList(Dispatchers.IO)
+            .map { rows ->
+                rows.map {
+                    ArticleAiFailure(
+                        jobId = it.id,
+                        articleId = it.article_id,
+                        articleTitle = it.title,
+                        code = it.code,
+                        attemptedAtMs = it.attempted_at,
+                    )
+                }
+            }
+
+    fun failureCount(): Long = q.articleAiFailedCount().executeAsOne()
+
+    /**
+     * Real per-article job history. A succeeded wake is never used here: the job state and its attempt
+     * time are the only source for whether the article itself finished.
+     */
+    fun jobHistory(states: Set<String>?, updatedSince: Long?, limit: Int): List<ArticleAiHistoryRecord> =
+        q.articleAiJobHistory(
+            includeAllStates = if (states == null) 1 else 0,
+            states = states?.ifEmpty { setOf(HISTORY_NONE) } ?: setOf(HISTORY_NONE),
+            includeAllTime = if (updatedSince == null) 1 else 0,
+            updatedSince = updatedSince ?: 0L,
+            limit = limit.coerceAtLeast(1).toLong(),
+        ).executeAsList().map(::toHistoryRecord)
+
+    fun observeJobHistory(
+        states: Set<String>?,
+        updatedSince: Long?,
+        limit: Int,
+    ): Flow<List<ArticleAiHistoryRecord>> =
+        q.articleAiJobHistory(
+            includeAllStates = if (states == null) 1 else 0,
+            states = states?.ifEmpty { setOf(HISTORY_NONE) } ?: setOf(HISTORY_NONE),
+            includeAllTime = if (updatedSince == null) 1 else 0,
+            updatedSince = updatedSince ?: 0L,
+            limit = limit.coerceAtLeast(1).toLong(),
+        ).asFlow().mapToList(Dispatchers.IO).map { rows -> rows.map(::toHistoryRecord) }
+
+    fun observeJobHistoryCount(states: Set<String>?, updatedSince: Long?): Flow<Long> =
+        q.articleAiJobHistoryCount(
+            includeAllStates = if (states == null) 1 else 0,
+            states = states?.ifEmpty { setOf(HISTORY_NONE) } ?: setOf(HISTORY_NONE),
+            includeAllTime = if (updatedSince == null) 1 else 0,
+            updatedSince = updatedSince ?: 0L,
+        ).asFlow().mapToOne(Dispatchers.IO)
+
+    fun jobHistoryCount(states: Set<String>?, updatedSince: Long?): Long =
+        q.articleAiJobHistoryCount(
+            includeAllStates = if (states == null) 1 else 0,
+            states = states?.ifEmpty { setOf(HISTORY_NONE) } ?: setOf(HISTORY_NONE),
+            includeAllTime = if (updatedSince == null) 1 else 0,
+            updatedSince = updatedSince ?: 0L,
+        ).executeAsOne()
+
+    private fun toHistoryRecord(row: ArticleAiJobHistory): ArticleAiHistoryRecord = ArticleAiHistoryRecord(
+        jobId = row.id,
+        articleId = row.article_id,
+        articleTitle = row.title,
+        state = row.state,
+        code = row.code,
+        requests = row.requests,
+        atMs = row.at,
+    )
+
+    private fun historyFlag(): Long = if (historyEnabled()) 1 else 0
+
+    private data class ActivityCore(
+        val runningArticleId: Long?,
+        val runningTitle: String?,
+        val queued: Int,
+        val retrying: Int,
+        val nextAtMs: Long?,
+    )
+
+    private data class ActivityExtra(val blocked: String, val failed: Int, val latest: Long?)
+
     fun candidates(job: Article_ai_job) = (listOf(job.article_id) +
         q.articleAiCandidateIds(job.body_hash).executeAsList()).distinct()
 
@@ -294,6 +469,7 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         const val EXPLICIT = 4L
         /** Rows per history walk page: bounds the body text one status or start request holds at once. */
         internal const val HISTORY_PAGE = 32
+        internal const val HISTORY_NONE = "__no_article_history_state__"
         /** Fingerprints are fixed-length hex, so a colon cannot make two identities collide. */
         private const val HISTORY_IDENTITY_SEPARATOR = ':'
         private const val SUMMARY = "summary"
@@ -330,4 +506,46 @@ data class ArticleAiView(
     val translatedTitle: String? = null,
     /** The body translation is complete but this source title still needs its own translated line. */
     val titleMissing: Boolean = false,
+)
+
+/** Live reading-queue state; [queued] counts jobs that still need work, [retrying] the paid retries. */
+data class ArticleAiActivity(
+    val runningArticleId: Long? = null,
+    val runningTitle: String? = null,
+    /** Every queued job kept on disk, including history work that the switch currently parks. */
+    val retainedQueued: Int = 0,
+    /** Queued jobs the current switch allows and whose stored input still exists, ignoring pause. */
+    val schedulableQueued: Int = 0,
+    val retrying: Int = 0,
+    val nextAtMs: Long? = null,
+    val blocked: String = "",
+    /** Queued history-priority jobs, used to tell "history paused" from a paused normal queue. */
+    val historyQueued: Int = 0,
+    /** Unresolved per-article failures; a succeeded wake never hides these. */
+    val failedCount: Int = 0,
+    /** Latest real attempt time, used for time filters and to keep an idle queue out of the list. */
+    val latestAtMs: Long? = null,
+) {
+    val hasWork: Boolean get() = runningArticleId != null || retainedQueued > 0
+    val historyOnly: Boolean get() = retainedQueued > 0 && historyQueued == retainedQueued
+}
+
+/** One real article job record for the task-center history page. */
+data class ArticleAiHistoryRecord(
+    val jobId: Long,
+    val articleId: Long,
+    val articleTitle: String?,
+    val state: String,
+    val code: String,
+    val requests: Long,
+    val atMs: Long?,
+)
+
+/** One article that really failed; the queue list links it back to the article and its reason. */
+data class ArticleAiFailure(
+    val jobId: Long,
+    val articleId: Long,
+    val articleTitle: String?,
+    val code: String,
+    val attemptedAtMs: Long?,
 )

@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -125,6 +126,8 @@ fun XFavoritesRssSettingsScreen(
         onSwitchToApi = viewModel::switchToApi,
         onAuthorizeApi = viewModel::startApiAuthorization,
         onClearDraft = viewModel::clearSession,
+        onSync = viewModel::syncNow,
+        onCancelSync = viewModel::cancelSync,
     )
 }
 
@@ -139,6 +142,8 @@ internal fun XFavoritesRssSettingsContent(
     onAuthorizeApi: (Boolean) -> com.dailysatori.service.externalfavorites.XOAuthStart? = { null },
     /** Drops the unconfirmed RSS draft (address, preview, errors) without touching stored configuration. */
     onClearDraft: () -> Unit = {},
+    onSync: () -> Unit = {},
+    onCancelSync: () -> Unit = {},
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var confirmApiSwitch by remember { mutableStateOf(false) }
@@ -230,6 +235,17 @@ internal fun XFavoritesRssSettingsContent(
                 XSettingsHero(title = state.displayName.ifBlank { "X 收藏" })
 
                 Spacer(Modifier.height(Spacing.l))
+
+                // A saved account syncs here, before anything about its configuration. Only an existing
+                // source can be synced: there is nothing stored to sync while this page creates one.
+                if (state.sourceId != null) {
+                    XFavoritesSyncSection(
+                        state = state,
+                        onSync = onSync,
+                        onCancelSync = onCancelSync,
+                    )
+                    Spacer(Modifier.height(Spacing.l))
+                }
 
                 // The same protocol picker as the add flow and the news detail. Nothing switches by itself:
                 // the API option opens its authorization/confirm step and the RSS option keeps this form.
@@ -386,6 +402,96 @@ internal fun XFavoritesRssSettingsContent(
         }
     }
 }
+
+/**
+ * Direct sync of the saved account. It shows the real task row of the shared sync queue, so a run in
+ * progress, its last result and a failure are all readable here without another screen.
+ */
+@Composable
+private fun XFavoritesSyncSection(
+    state: XFavoritesRssSettingsState,
+    onSync: () -> Unit,
+    onCancelSync: () -> Unit,
+) {
+    val active = state.isSyncActive
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "同步收藏",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            // Only a run the queue already reports as active can be cancelled; a submission cannot.
+            if (active) {
+                TextButton(
+                    onClick = onCancelSync,
+                    enabled = state.canCancelSync,
+                    modifier = Modifier.heightIn(min = Height.touchTarget),
+                ) { Text(if (state.cancelRequested) "取消中…" else "取消同步") }
+            }
+        }
+        Text(
+            text = xFavoritesSyncStatusText(state),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (state.syncErrorMessage != null || state.cancelError != null) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        // The draft address is never synced, so say it plainly instead of letting the button imply it.
+        if (!active && state.urlInput.isNotBlank() && state.previewSummary == null) {
+            Text(
+                text = "未测试的新地址不会参与同步，同步仍使用已保存的订阅",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Button(
+            onClick = onSync,
+            enabled = state.canSync,
+            shape = RoundedCornerShape(Radius.m),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = Height.touchTarget)
+                .testTag(SYNC_ACTION_TAG),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                if (active) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(IconSize.xs),
+                        strokeWidth = BorderWidth.m,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = if (active) "同步中…" else "立即同步",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+internal const val SYNC_ACTION_TAG = "x-favorites-sync-action"
 
 @Composable
 private fun XSettingsTopNav(

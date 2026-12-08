@@ -139,10 +139,17 @@ class AsyncTaskScheduler(private val context: Context) {
         notifyTerminal(taskId)
     }
 
-    fun cancelSnapshot(snapshot: AsyncTaskCancellationSnapshot) {
+    /**
+     * The single cancellation path for a previewed snapshot: persist the real targets, stop their
+     * execution and wake successors. Returns what was actually cancelled so callers can tell a no-op
+     * from success without writing a second cancellation themselves.
+     */
+    fun cancelSnapshot(snapshot: AsyncTaskCancellationSnapshot): List<AsyncTaskCancellationTarget> {
         val repo = GlobalContext.get().get<AsyncTaskRepository>()
         val finishedAt = Clock.System.now().toEpochMilliseconds()
-        completeCancellation(repo, repo.cancelActiveSnapshot(snapshot, finishedAt), finishedAt)
+        val cancelled = repo.cancelActiveSnapshot(snapshot, finishedAt)
+        completeCancellation(repo, cancelled, finishedAt)
+        return cancelled
     }
 
     private fun stopExecution(taskId: Long) {

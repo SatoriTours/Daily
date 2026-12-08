@@ -132,3 +132,79 @@ UPDATE article_ai_attempt SET outcome = ?, input_tokens = ?, output_tokens = ?, 
 
 interruptArticleAiJobs:
 UPDATE article_ai_job SET state = 'failed', code = 'interrupted' WHERE state = 'running';
+
+-- Real activity of the reading queue: the job being processed, how many are waiting, and how many
+-- queued jobs already spent a request and are only waiting for their retry time.
+articleAiQueueSnapshot:
+SELECT
+  (SELECT count(*) FROM article_ai_job WHERE state = 'queued') AS retained,
+  (SELECT count(*) FROM article_ai_job j WHERE j.state = 'queued'
+    AND (j.priority > 1 OR COALESCE((SELECT value FROM setting WHERE key = 'article_ai_history_enabled'), '0') = '1')
+    AND EXISTS (SELECT 1 FROM article a WHERE a.id = j.article_id)
+    AND EXISTS (SELECT 1 FROM article_ai_source s
+      WHERE s.article_id = j.article_id AND s.body_hash = j.body_hash)) AS schedulable,
+  (SELECT count(*) FROM article_ai_job j WHERE j.state = 'queued'
+    AND (j.priority > 1 OR COALESCE((SELECT value FROM setting WHERE key = 'article_ai_history_enabled'), '0') = '1')
+    AND j.requests > 0
+    AND EXISTS (SELECT 1 FROM article a WHERE a.id = j.article_id)
+    AND EXISTS (SELECT 1 FROM article_ai_source s
+      WHERE s.article_id = j.article_id AND s.body_hash = j.body_hash)) AS retrying,
+  (SELECT count(*) FROM article_ai_job WHERE state = 'queued' AND priority <= 1) AS history_queued;
+
+articleAiNextSchedulable:
+SELECT MIN(j.not_before) AS next_at FROM article_ai_job j
+WHERE j.state = 'queued'
+  AND (j.priority > 1 OR COALESCE((SELECT value FROM setting WHERE key = 'article_ai_history_enabled'), '0') = '1')
+  AND EXISTS (SELECT 1 FROM article a WHERE a.id = j.article_id)
+  AND EXISTS (SELECT 1 FROM article_ai_source s
+    WHERE s.article_id = j.article_id AND s.body_hash = j.body_hash);
+
+articleAiRunningJobWithTitle:
+SELECT j.article_id, a.title
+FROM article_ai_job j LEFT JOIN article a ON a.id = j.article_id
+WHERE j.state = 'running'
+ORDER BY j.id DESC LIMIT 1;
+
+articleAiBlockedValue:
+SELECT value FROM setting WHERE key = 'article_ai_blocked';
+
+articleAiJobHistory:
+SELECT j.id, j.article_id, a.title, j.state, j.code, j.requests,
+       (SELECT MAX(t.started_at) FROM article_ai_attempt t WHERE t.job_id = j.id) AS at
+FROM article_ai_job j LEFT JOIN article a ON a.id = j.article_id
+WHERE j.state IN ('succeeded', 'failed', 'obsolete')
+  AND (:includeAllStates = 1 OR j.state IN :states)
+  AND (:includeAllTime = 1
+       OR COALESCE((SELECT MAX(t.started_at) FROM article_ai_attempt t WHERE t.job_id = j.id), 0) >= :updatedSince)
+ORDER BY at DESC, j.id DESC
+LIMIT :limit;
+
+articleAiJobHistoryCount:
+SELECT count(*) AS count
+FROM article_ai_job j
+WHERE j.state IN ('succeeded', 'failed', 'obsolete')
+  AND (:includeAllStates = 1 OR j.state IN :states)
+  AND (:includeAllTime = 1
+       OR COALESCE((SELECT MAX(t.started_at) FROM article_ai_attempt t WHERE t.job_id = j.id), 0) >= :updatedSince);
+
+articleAiFailedCount:
+SELECT count(*) FROM article_ai_job j WHERE j.state = 'failed' AND NOT EXISTS (
+    SELECT 1 FROM article_ai_job newer WHERE newer.id > j.id
+      AND newer.body_hash = j.body_hash AND newer.title_key = j.title_key
+      AND newer.version = j.version AND newer.target = j.target);
+
+articleAiLatestAttempt:
+SELECT MAX(started_at) AS at FROM article_ai_attempt;
+
+articleAiFailedJobs:
+SELECT j.id, j.article_id, a.title, j.code,
+       (SELECT MAX(t.started_at) FROM article_ai_attempt t WHERE t.job_id = j.id) AS attempted_at
+FROM article_ai_job j LEFT JOIN article a ON a.id = j.article_id
+WHERE j.state = 'failed' AND NOT EXISTS (
+    SELECT 1 FROM article_ai_job newer WHERE newer.id > j.id
+      AND newer.body_hash = j.body_hash AND newer.title_key = j.title_key
+      AND newer.version = j.version AND newer.target = j.target)
+ORDER BY j.id DESC LIMIT :limit;
+
+articleAiArticleTitle:
+SELECT title FROM article WHERE id = ?;

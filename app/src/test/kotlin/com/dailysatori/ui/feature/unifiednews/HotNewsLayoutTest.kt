@@ -43,6 +43,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
@@ -107,8 +108,7 @@ class HotNewsLayoutTest {
                 query = "",
                 favoriteUrls = emptySet(),
                 onOpen = { opened = it },
-                onRetry = {},
-                onConfigure = {},
+                onManage = {},
             )
         }
         assertTrue(layout.nodes.any { it.text() == "Claude BugHunter：漏洞挖掘与红队技能包" })
@@ -191,8 +191,7 @@ class HotNewsLayoutTest {
                 query = "",
                 favoriteUrls = emptySet(),
                 onOpen = {},
-                onRetry = {},
-                onConfigure = {},
+                onManage = {},
             )
         }
         assertTrue(layout.nodes.any { it.text() == "小红书 · 订阅顺序" })
@@ -230,8 +229,7 @@ class HotNewsLayoutTest {
                 query = "",
                 favoriteUrls = setOf(pendingItem.url),
                 onOpen = {},
-                onRetry = {},
-                onConfigure = {},
+                onManage = {},
             )
         }
         assertTrue(layout.nodes.any { it.text() == "Open Source Rust Runtime" })
@@ -258,117 +256,95 @@ class HotNewsLayoutTest {
     }
 
     @Test
-    fun allPlatformsFeedEmbedsOneShortActionOnFirstItemMetaRowWithoutStandaloneBanner() {
+    fun allPlatformsFeedReportsFailuresOnceAboveStoriesWithoutPerItemActions() {
         val ghItems = listOf(
             HotNewsItem("gh-1", HotNewsPlatform.GITHUB, 1, "Repo One", "https://gh/1", heat = "1372"),
             HotNewsItem("gh-2", HotNewsPlatform.GITHUB, 2, "Repo Two", "https://gh/2", heat = "809"),
         )
         val hnItems = listOf(
             HotNewsItem("hn-1", HotNewsPlatform.HACKER_NEWS, 1, "Story One", "https://hn/1", heat = "454", comments = 182),
-            HotNewsItem("hn-2", HotNewsPlatform.HACKER_NEWS, 2, "Story Two", "https://hn/2", heat = "202", comments = 67),
         )
-        val toutiaoItems = listOf(
+        val ttItems = listOf(
             HotNewsItem("tt-1", HotNewsPlatform.TOUTIAO, 1, "中文热榜新闻", "https://tt/1", chineseTitle = "中文热榜新闻", heat = "1000"),
         )
-        val ghBoard = HotNewsBoard(HotNewsPlatform.GITHUB, items = ghItems, error = HotNewsError.AI_NOT_CONFIGURED)
-        val hnBoard = HotNewsBoard(HotNewsPlatform.HACKER_NEWS, items = hnItems, error = HotNewsError.FETCH_FAILED)
-        val ttBoard = HotNewsBoard(HotNewsPlatform.TOUTIAO, items = toutiaoItems, error = null)
+        val boards = listOf(
+            HotNewsBoard(HotNewsPlatform.GITHUB, items = ghItems, error = HotNewsError.AI_NOT_CONFIGURED),
+            HotNewsBoard(HotNewsPlatform.HACKER_NEWS, items = hnItems, error = HotNewsError.FETCH_FAILED),
+            HotNewsBoard(HotNewsPlatform.TOUTIAO, items = ttItems),
+        )
 
-        val retried = mutableListOf<HotNewsPlatform>()
+        val managed = mutableListOf<HotNewsPlatform?>()
         val opened = mutableListOf<String>()
         val layout = render(width = 320, height = 1800) {
             HotNewsFeedList(
-                boards = listOf(ghBoard, hnBoard, ttBoard),
+                boards = boards,
                 selectedPlatform = null,
                 query = "",
                 favoriteUrls = emptySet(),
                 onOpen = { opened += it.id },
-                onRetry = { retried += it.platform },
-                onConfigure = {},
+                onManage = { managed += it },
             )
         }
 
-        // No standalone long error banner lines before stories in all-platforms feed.
-        assertFalse(layout.nodes.any { it.text().contains("请先配置资料整理用途的 AI") },
-            "默认流不应在首条前增加独立长错误说明栏")
-        assertFalse(layout.nodes.any { it.text().contains("暂时无法刷新，已保留上次榜单") },
-            "默认流不应在首条前增加独立失败提示栏")
+        // The cached stories stay readable; nothing on a story row offers configure or retry.
+        assertFalse(layout.nodes.any { it.text() == "重试" || it.text() == "重试翻译" || it.text() == "配置" },
+            "文章行不应再有配置或重试动作")
+        val notice = layout.text("2 个平台更新失败，已保留上次榜单")
+        val firstStory = layout.text("Repo One")
+        assertTrue(notice.boundsInRoot.bottom <= firstStory.boundsInRoot.top,
+            "多个失败只应在列表顶部出现一次简短提示")
+        assertTrue(layout.nodes.count { it.text().contains("更新失败") } == 1,
+            "失败平台不应逐条重复说明")
 
-        // Exactly one short action per affected source, placed on its first item's meta row.
-        val ghActionText = layout.nodes.single { it.text() == "重试翻译" }
-        val hnActionText = layout.nodes.single { it.text() == "重试" }
-        val ghSourceRank = layout.nodes.single { it.text() == "GitHub #1" }
-        val hnSourceRank = layout.nodes.single { it.text() == "Hacker News #1" }
-        val ghBadge = layout.nodes.filter { it.text() == "· 原文" }.minBy { it.boundsInRoot.top }
-        assertTrue(kotlin.math.abs(ghActionText.boundsInRoot.top - ghSourceRank.boundsInRoot.top) <= 4f,
-            "短动作应与首条来源/排名元信息在同一行")
-        assertTrue(kotlin.math.abs(ghBadge.boundsInRoot.top - ghSourceRank.boundsInRoot.top) <= 4f,
-            "首条原文状态应与来源/排名在同一行")
-        assertTrue(ghActionText.boundsInRoot.left > ghBadge.boundsInRoot.right,
-            "短动作应靠右且不与元信息重叠")
-        assertTrue(kotlin.math.abs(hnActionText.boundsInRoot.top - hnSourceRank.boundsInRoot.top) <= 4f,
-            "HN 短动作应与 HN 首条元信息在同一行")
-        assertTextFits(ghSourceRank, maxLines = 1)
-        assertTextFits(ghBadge, maxLines = 1)
-        assertTextFits(ghActionText, maxLines = 1)
-        assertTextFits(hnSourceRank, maxLines = 1)
-        assertTextFits(hnActionText, maxLines = 1)
-
-        // Verify 48dp touch target and detailed failure reason in accessibility description.
-        val ghActionClickable = generateSequence(ghActionText) { it.parent }
+        val manage = layout.text("管理热榜")
+        val manageClickable = generateSequence(manage) { it.parent }
             .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
-        assertTrue(ghActionClickable.boundsInRoot.height >= 48f && ghActionClickable.boundsInRoot.width >= 48f,
-            "短动作必须保留至少 48dp 触控目标")
-        assertTrue(ghActionClickable.contentDescription().contains("请先配置资料整理用途的 AI"),
-            "准确失败原因应保留在操作无障碍描述中")
+        assertTrue(manageClickable.boundsInRoot.height >= 48f && manageClickable.boundsInRoot.width >= 48f,
+            "管理入口必须保留至少 48dp 触控目标")
+        manageClickable.config[SemanticsActions.OnClick].action!!.invoke()
+        assertEquals(listOf<HotNewsPlatform?>(null), managed, "多平台失败应打开热榜管理")
 
-        val hnActionClickable = generateSequence(hnActionText) { it.parent }
-            .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
-        assertTrue(hnActionClickable.boundsInRoot.height >= 48f && hnActionClickable.boundsInRoot.width >= 48f)
-        assertTrue(hnActionClickable.contentDescription().contains("暂时无法刷新"))
-
-        // Clicking story must not trigger retry.
-        val ghFirst = layout.text("Repo One")
-        generateSequence(ghFirst) { it.parent }
+        // Opening a story still works and never triggers management.
+        generateSequence(firstStory) { it.parent }
             .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
             .config[SemanticsActions.OnClick].action!!.invoke()
         assertEquals(listOf("gh-1"), opened)
-        assertTrue(retried.isEmpty(), "点击新闻整行不能误触重试")
-
-        // Clicking each inline action triggers only its own board callback and does not open the story.
-        ghActionClickable.config[SemanticsActions.OnClick].action!!.invoke()
-        hnActionClickable.config[SemanticsActions.OnClick].action!!.invoke()
-        assertEquals(listOf(HotNewsPlatform.GITHUB, HotNewsPlatform.HACKER_NEWS), retried)
-        assertEquals(listOf("gh-1"), opened, "点击短动作不应误触打开新闻")
+        assertEquals(1, managed.size)
     }
 
     @Test
-    fun retiredXErrorsOpenFeedSettingsInsteadOfRetrying() {
-        for (error in listOf(HotNewsError.X_ACCESS_DENIED, HotNewsError.X_QUOTA_EXCEEDED, HotNewsError.X_RATE_LIMITED)) {
-            var configured = 0
+    fun oneFailedPlatformOpensThatPlatformEvenInTheAggregateFeed() {
+        val errors = listOf(
+            HotNewsError.X_ACCESS_DENIED,
+            HotNewsError.X_QUOTA_EXCEEDED,
+            HotNewsError.X_RATE_LIMITED,
+            HotNewsError.FEED_NOT_CONFIGURED,
+            HotNewsError.FETCH_FAILED,
+            HotNewsError.AI_NOT_CONFIGURED,
+        )
+        for (error in errors) {
+            var managed: HotNewsPlatform? = null
             val layout = render {
-                HotNewsBoardStatusRow(
-                    board = HotNewsBoard(HotNewsPlatform.X, error = error),
-                    showPlatformPrefix = false,
-                    onRetry = { kotlin.test.fail("Unexpected retry for $error") },
-                    onConfigure = { configured++ },
+                HotNewsFailureNotice(
+                    failedBoards = listOf(HotNewsBoard(HotNewsPlatform.X, error = error)),
+                    onManage = { managed = it },
                 )
             }
-            generateSequence(layout.text("配置来源")) { it.parent }
+            generateSequence(layout.text("平台设置")) { it.parent }
                 .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
                 .config[SemanticsActions.OnClick].action!!.invoke()
-            assertEquals(1, configured, error.name)
+            assertEquals(HotNewsPlatform.X, managed, error.name)
         }
     }
 
     @Test
-    fun searchMatchesStayAboveEmptyFailedBoardsWhilePreservingConfigureAction() {
+    fun searchMatchesStayBelowTheSingleFailureNotice() {
         val xhsBoard = HotNewsBoard(HotNewsPlatform.XIAOHONGSHU, items = emptyList(), error = HotNewsError.FEED_NOT_CONFIGURED)
         val ghBoard = HotNewsBoard(
             HotNewsPlatform.GITHUB,
             items = listOf(HotNewsItem("gh-4", HotNewsPlatform.GITHUB, 4, "Rust CLI", "https://gh/4", chineseTitle = "Rust 命令行工具")),
         )
-        var configured = 0
+        var managed: HotNewsPlatform? = null
         val layout = render(height = 1400) {
             HotNewsFeedList(
                 boards = listOf(xhsBoard, ghBoard),
@@ -376,18 +352,18 @@ class HotNewsLayoutTest {
                 query = "Rust",
                 favoriteUrls = emptySet(),
                 onOpen = {},
-                onRetry = {},
-                onConfigure = { configured++ },
+                onManage = { managed = it },
             )
         }
         val match = layout.text("Rust 命令行工具")
-        val configureAction = layout.text("配置来源")
-        assertTrue(match.boundsInRoot.bottom <= configureAction.boundsInRoot.top,
-            "搜索时无可见条目的失败来源不应挤开匹配项")
-        generateSequence(configureAction) { it.parent }
+        val notice = layout.nodes.single { it.text().startsWith("小红书 · ") }
+        assertTrue(notice.boundsInRoot.bottom <= match.boundsInRoot.top,
+            "失败提示应在匹配项之上，且只有一条")
+        generateSequence(layout.text("平台设置")) { it.parent }
             .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
             .config[SemanticsActions.OnClick].action!!.invoke()
-        assertEquals(1, configured)
+        assertEquals(HotNewsPlatform.XIAOHONGSHU, managed,
+            "聚合视图中只有一个平台失败时应直达该平台")
     }
 
     @Test
@@ -399,8 +375,7 @@ class HotNewsLayoutTest {
                 query = "",
                 favoriteUrls = emptySet(),
                 onOpen = {},
-                onRetry = {},
-                onConfigure = {},
+                onManage = {},
             )
         }
         val empty = layout.text("暂未获取榜单")
@@ -409,25 +384,89 @@ class HotNewsLayoutTest {
     }
 
     @Test
-    fun configurationActionFlowsBelowLongDescriptionAtLargeFontSize() {
-        var configured = 0
+    fun singlePlatformNoticeStaysReadableAtLargeFontSize() {
+        var managed: HotNewsPlatform? = null
         val layout = render(width = 320, fontScale = 1.5f) {
-            HotNewsBoardStatusRow(
-                board = HotNewsBoard(HotNewsPlatform.XIAOHONGSHU, error = HotNewsError.FEED_NOT_CONFIGURED),
-                showPlatformPrefix = false,
-                onRetry = {},
-                onConfigure = { configured++ },
+            HotNewsFailureNotice(
+                failedBoards = listOf(HotNewsBoard(HotNewsPlatform.XIAOHONGSHU, error = HotNewsError.FEED_NOT_CONFIGURED)),
+                onManage = { managed = it },
             )
         }
-        val description = layout.text("请在设置 → 内容来源 → 核心平台中配置 RSSHub 订阅地址。")
-        val action = layout.text("配置来源")
-        assertTrue(action.boundsInRoot.top >= description.boundsInRoot.bottom + 4f,
-            "A long configuration message must not compete with the action on one row")
-        assertTextFits(description)
-        generateSequence(action) { it.parent }
+        val description = layout.nodes.single { it.text().startsWith("小红书 · ") }
+        assertTextFits(description, maxLines = 2)
+        generateSequence(layout.text("平台设置")) { it.parent }
             .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
             .config[SemanticsActions.OnClick].action!!.invoke()
-        assertEquals(1, configured)
+        assertEquals(HotNewsPlatform.XIAOHONGSHU, managed)
+    }
+
+    @Test
+    fun multipleFailuresOnlyClaimACachedListWhenSomeBoardReallyKeptItems() {
+        var managed: HotNewsPlatform? = null
+        val withCache = render(height = 1200) {
+            HotNewsFeedList(
+                boards = listOf(
+                    HotNewsBoard(
+                        HotNewsPlatform.GITHUB,
+                        items = listOf(HotNewsItem("gh-1", HotNewsPlatform.GITHUB, 1, "Cached", "https://gh/1")),
+                        error = HotNewsError.FETCH_FAILED,
+                    ),
+                    HotNewsBoard(HotNewsPlatform.HACKER_NEWS, error = HotNewsError.FETCH_FAILED),
+                ),
+                selectedPlatform = null,
+                query = "",
+                favoriteUrls = emptySet(),
+                onOpen = {},
+                onManage = { managed = it },
+            )
+        }
+        withCache.text("2 个平台更新失败，已保留上次榜单")
+        generateSequence(withCache.text("管理热榜")) { it.parent }
+            .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
+            .config[SemanticsActions.OnClick].action!!.invoke()
+        assertNull(managed, "多个失败应打开热榜管理")
+
+        val withoutCache = render(height = 1200) {
+            HotNewsFeedList(
+                boards = listOf(
+                    HotNewsBoard(HotNewsPlatform.GITHUB, error = HotNewsError.FETCH_FAILED),
+                    HotNewsBoard(HotNewsPlatform.HACKER_NEWS, error = HotNewsError.FETCH_FAILED),
+                ),
+                selectedPlatform = null,
+                query = "",
+                favoriteUrls = emptySet(),
+                onOpen = {},
+                onManage = {},
+            )
+        }
+        assertFalse(withoutCache.nodes.any { it.text().contains("已保留上次榜单") },
+            "没有任何缓存时不能声称保留了上次榜单")
+        withoutCache.text("2 个平台更新失败")
+    }
+
+    @Test
+    fun anEmptyAggregatePageShowsOnePrimaryEntryInsteadOfRepeatingTheNotice() {
+        var managed: HotNewsPlatform? = null
+        val layout = render(height = 900) {
+            HotNewsFeedList(
+                boards = listOf(
+                    HotNewsBoard(HotNewsPlatform.GITHUB, error = HotNewsError.FETCH_FAILED),
+                    HotNewsBoard(HotNewsPlatform.HACKER_NEWS, error = HotNewsError.FETCH_FAILED),
+                ),
+                selectedPlatform = null,
+                query = "",
+                favoriteUrls = emptySet(),
+                onOpen = {},
+                onManage = { managed = it },
+            )
+        }
+        assertEquals(1, layout.nodes.count { it.text() == "管理热榜" },
+            "空态只能有一个管理入口，不能与顶部提示重复")
+        val entry = layout.text("管理热榜")
+        generateSequence(entry) { it.parent }
+            .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
+            .config[SemanticsActions.OnClick].action!!.invoke()
+        assertNull(managed)
     }
 
     @Test

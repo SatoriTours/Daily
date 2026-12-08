@@ -1245,8 +1245,8 @@ settings_design.skills	Prompts & skills
 settings_design.skills_hint	Skills · Plugins
 settings_design.tools	Tools & connections
 settings_design.tools_hint	MCP · Web
-settings_design.sources	Content sources
-settings_design.sources_hint	News · Favorites
+settings_design.sources	Content management
+settings_design.sources_hint	Hot lists · Subscriptions · Favorites
 settings_design.storage	Data management
 settings_design.storage_hint	Backup · Restore
 settings_design.privacy	Privacy
@@ -1631,13 +1631,19 @@ remote_news_settings.empty_title	No remote news sources
 remote_news_settings.empty_subtitle	Tap the top-right button to add a remote news source
 remote_news_settings.add_action	Add remote news
 diary.media_import_failed	Failed to import media. Please try again.
-content_sources.title	Content sources
+content_sources.title	Content management
 content_sources.add	Add source
+content_sources.group_hot	Hot lists
+content_sources.group_news	News subscriptions
+content_sources.group_favorites	Favorites
 content_sources.group_accounts	Accounts
-content_sources.group_news	News and feeds
 content_sources.manage	Source management
 content_sources.hot_news	Platform RSS
 content_sources.enabled_count	%s of %s enabled
+content_sources.platform_configure	Set up
+content_sources.empty_news_group	No news subscriptions yet. Add one with ＋.
+content_sources.empty_favorites_group	No favorite accounts yet. Add one with ＋.
+content_sources.open_settings_hint	Open to enable, edit the address and test the feed
 content_sources.all_articles	All saved articles and AI processing
 content_sources.all_articles_detail	Library-wide article tasks; nothing loads while opening a single source
 content_sources.menu_linked_with	Linked with "%s"
@@ -1710,6 +1716,9 @@ content_sources.notice.link_failed	Linking failed, please try again
 content_sources.notice.active_remote	The news source pulls now; the account is paused
 content_sources.notice.active_external	The account pulls now; the news source is paused
 content_sources.notice.unlinked	Unlinked; both sides resume their own sync
+content_sources.notice.platform_enabled	"%s" hot list enabled
+content_sources.notice.platform_disabled	"%s" hot list disabled
+content_sources.notice.platform_failed	The change failed, please try again
 content_sources.news_transport_title	Transport
 content_sources.news_transport_current_rss	Current: RSS
 content_sources.news_transport_current_api	Current: API

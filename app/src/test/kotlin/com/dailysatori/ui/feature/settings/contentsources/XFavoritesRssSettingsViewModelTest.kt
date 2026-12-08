@@ -148,17 +148,20 @@ class XFavoritesRssSettingsViewModelTest {
 
             val afterSwitch = vm.state.value
             assertEquals(listOf(sourceId), scheduled)
-            assertNotNull(afterSwitch.pendingCompletion, "Unexpected switch state: $afterSwitch")
+            // A transport change keeps the user on this account page instead of navigating away.
+            assertNull(afterSwitch.pendingCompletion, "Unexpected switch state: $afterSwitch")
             assertEquals(sourceId, afterSwitch.sourceId)
             assertEquals(1, sources.getAll().size)
             val updated = sources.getById(sourceId)!!
             assertTrue(updated.usesXRssTransport())
             assertEquals(secretUrl, xFavoritesRssSubscription(updated.auth_json)?.url)
-            // After switch, URL input is cleared and completion notice does not leak URL or token
+            // After switch, URL input is cleared and the in-page note does not leak URL or token
             assertEquals("", afterSwitch.urlInput)
             assertFalse(afterSwitch.canConfirmSwitch)
-            assertFalse(afterSwitch.pendingCompletion!!.message.contains("super-secret-999"))
-            assertFalse(afterSwitch.pendingCompletion!!.message.contains("rss.example.test"))
+            assertEquals("已切换为私有 RSS，可直接同步收藏", afterSwitch.statusMessage)
+            assertFalse(afterSwitch.statusMessage!!.contains("super-secret-999"))
+            assertFalse(afterSwitch.statusMessage!!.contains("rss.example.test"))
+            assertFalse(afterSwitch.isBackBlocked)
         }
     }
 
@@ -460,9 +463,10 @@ class XFavoritesRssSettingsViewModelTest {
             switchGate.complete(Unit)
             vm.awaitSettled()
 
-            // Exactly 1 preview + 1 switch request
+            // Exactly 1 preview + 1 switch request, and the page refreshes in place
             assertEquals(2, callCount)
-            assertNotNull(vm.state.value.pendingCompletion)
+            assertNull(vm.state.value.pendingCompletion)
+            assertEquals("已切换为私有 RSS，可直接同步收藏", vm.state.value.statusMessage)
         }
     }
 
@@ -522,15 +526,14 @@ class XFavoritesRssSettingsViewModelTest {
             vm.runPrimaryAction()
             vm.awaitSettled()
 
-            val completion = vm.state.value.pendingCompletion
-            assertNotNull(completion)
-            assertEquals(sourceId, completion.sourceId)
-            assertFalse(completion.message.contains("super-secret-999"))
-
-            // Consuming once clears the one-shot completion event so re-entering never auto-pops
-            vm.consumeCompletion(completion)
-            assertNull(vm.state.value.pendingCompletion)
-            // After consuming, entering a new URL can test again without being permanently locked
+            // Replacement refreshes this same account in place; no pop event is produced.
+            val switched = vm.state.value
+            assertNull(switched.pendingCompletion)
+            assertEquals(sourceId, switched.sourceId)
+            assertEquals("已切换为私有 RSS，可直接同步收藏", switched.statusMessage)
+            assertFalse(switched.statusMessage!!.contains("super-secret-999"))
+            assertFalse(switched.toString().contains("super-secret-999"))
+            // The page is not locked after refreshing: another address can be tested again right away.
             vm.updateUrl("https://rss.example.test/private/x-bookmarks-v2")
             assertTrue(vm.state.value.primaryActionEnabled)
         }
@@ -585,7 +588,9 @@ class XFavoritesRssSettingsViewModelTest {
             switchGate.complete(Unit)
             vm.awaitSettled()
 
-            assertNotNull(vm.state.value.pendingCompletion)
+            // Clearing the draft mid-flight still lets the confirmed switch finish and refresh in place.
+            assertNull(vm.state.value.pendingCompletion)
+            assertEquals("已切换为私有 RSS，可直接同步收藏", vm.state.value.statusMessage)
             assertTrue(sources.getById(sourceId)!!.usesXRssTransport())
         }
     }

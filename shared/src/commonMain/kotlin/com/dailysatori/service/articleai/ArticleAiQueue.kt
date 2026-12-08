@@ -1,5 +1,8 @@
 package com.dailysatori.service.articleai
 
+import com.dailysatori.data.repository.ArticleAiActivity
+import com.dailysatori.data.repository.ArticleAiFailure
+import com.dailysatori.data.repository.ArticleAiHistoryRecord
 import com.dailysatori.data.repository.ArticleAiRepository
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.AsyncTaskRepository
@@ -9,6 +12,9 @@ import com.dailysatori.shared.db.Ai_config
 import com.dailysatori.shared.db.Article
 import com.dailysatori.shared.db.Article_ai_job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
@@ -40,6 +46,25 @@ class ArticleAiQueue(
     }
 
     fun historyStatus() = ArticleAiHistoryStatus(repo.historyCandidates().size, repo.historyWaiting(), repo.historyEnabled(), repo.blocked())
+
+    /** Real queue state for the task center; null means there is nothing to show. */
+    fun activity(): ArticleAiActivity? = repo.activity()
+
+    fun observeActivity(): Flow<ArticleAiActivity?> = repo.observeActivity()
+
+    fun observeFailures(limit: Int): Flow<List<com.dailysatori.data.repository.ArticleAiFailure>> =
+        repo.observeFailures(limit)
+
+    fun failureCount(): Long = repo.failureCount()
+
+    fun observeJobHistory(
+        states: Set<String>?,
+        updatedSince: Long?,
+        limit: Int,
+    ): Flow<List<ArticleAiHistoryRecord>> = repo.observeJobHistory(states, updatedSince, limit)
+
+    fun observeJobHistoryCount(states: Set<String>?, updatedSince: Long?): Flow<Long> =
+        repo.observeJobHistoryCount(states, updatedSince)
 
     fun startHistory() {
         val approved = repo.historyCandidates()
@@ -158,8 +183,19 @@ class ArticleAiQueue(
         val usages = mutableListOf<ArticleAiUsage>()
         try {
             val output = requestFullArticleReading(articleModelLimits(config.model_name), inputs) { mode, input ->
+                // Every section and summary request passes this gate: a cancelled coroutine or a lost
+                // lease must stop before spending another request on a run that no longer owns the task.
+                currentCoroutineContext().ensureActive()
+                if (lease != null && !tasks.hasRunningLease(lease.taskId, lease.owner)) {
+                    throw CancellationException("Article run lease lost")
+                }
                 check(current(job) != null) { "Article source changed" }
                 remote.request(config, mode, input).also { usages += it.usage }
+            }
+            // A cancellation or lease loss after the last request must not be written as success.
+            currentCoroutineContext().ensureActive()
+            if (lease != null && !tasks.hasRunningLease(lease.taskId, lease.owner)) {
+                throw CancellationException("Article run lease lost")
             }
             fenced(lease) {
                 val valid = current(job) != null

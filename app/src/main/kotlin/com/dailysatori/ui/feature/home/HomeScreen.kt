@@ -152,7 +152,7 @@ fun HomeScreen(
     onIdeaTopics: () -> Unit = {},
     onIdeaTopic: (String) -> Unit = {},
     onLedger: () -> Unit = {},
-    onOpenHotNewsSettings: () -> Unit = {},
+    onOpenHotNewsSettings: (String?) -> Unit = {},
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     isFrontDestination: Boolean,
     settingsViewModel: SettingsViewModel,

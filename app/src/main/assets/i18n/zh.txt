@@ -1245,8 +1245,8 @@ settings_design.skills	提示词与技能
 settings_design.skills_hint	技能 · 插件
 settings_design.tools	工具与连接
 settings_design.tools_hint	外部工具 · Web
-settings_design.sources	内容来源
-settings_design.sources_hint	新闻 · 收藏
+settings_design.sources	内容管理
+settings_design.sources_hint	热榜 · 订阅 · 收藏
 settings_design.storage	数据管理
 settings_design.storage_hint	备份 · 恢复
 settings_design.privacy	隐私说明
@@ -1631,13 +1631,19 @@ remote_news_settings.empty_title	暂无远程新闻
 remote_news_settings.empty_subtitle	点击右上角新增远程新闻源
 remote_news_settings.add_action	新增远程新闻
 diary.media_import_failed	媒体导入失败，请重试
-content_sources.title	内容来源
+content_sources.title	内容管理
 content_sources.add	新增来源
+content_sources.group_hot	热榜
+content_sources.group_news	新闻订阅
+content_sources.group_favorites	收藏
 content_sources.group_accounts	收藏与账号
-content_sources.group_news	新闻与订阅
 content_sources.manage	来源管理
 content_sources.hot_news	平台 RSS
 content_sources.enabled_count	已启用 %s/%s
+content_sources.platform_configure	去配置
+content_sources.empty_news_group	还没有新闻订阅，点右上角 ＋ 添加。
+content_sources.empty_favorites_group	还没有收藏账号，点右上角 ＋ 添加。
+content_sources.open_settings_hint	打开后可启停、配置地址并测试刷新
 content_sources.all_articles	全部历史文章与 AI 处理
 content_sources.all_articles_detail	查看全库文章任务，不在打开来源时自动加载
 content_sources.menu_linked_with	已关联「%s」
@@ -1710,6 +1716,9 @@ content_sources.notice.link_failed	关联失败，请重试
 content_sources.notice.active_remote	当前接入已切换为新闻来源，收藏账号暂停拉取
 content_sources.notice.active_external	当前接入已切换为收藏账号，新闻来源暂停拉取
 content_sources.notice.unlinked	已解除关联，两侧来源各自恢复独立同步
+content_sources.notice.platform_enabled	已启用「%s」热榜
+content_sources.notice.platform_disabled	已停用「%s」热榜
+content_sources.notice.platform_failed	操作失败，请重试
 content_sources.news_transport_title	接入方式
 content_sources.news_transport_current_rss	当前：RSS
 content_sources.news_transport_current_api	当前：API

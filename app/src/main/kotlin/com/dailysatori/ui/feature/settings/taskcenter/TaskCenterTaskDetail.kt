@@ -285,7 +285,10 @@ private fun TaskCenterDetailHeader(
         Text(title, style = MaterialTheme.typography.headlineSmall.editorial(), softWrap = true)
         Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            TaskCenterStatusPill(task.status)
+            TaskCenterStatusPill(
+                task.status,
+                yielded = taskCenterIsYield(task.status, task.last_error_code, task.last_error_message),
+            )
             Text(
                 String.format(copy.detailUpdated, taskCenterWhenText(task.updated_at, copy)),
                 style = MaterialTheme.typography.labelSmall,

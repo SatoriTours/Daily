@@ -83,9 +83,10 @@ class TaskCenterScreenSourceTest {
     @Test
     fun tabCountersComeFromRealTotalsInsteadOfTheLoadedPage() {
         val vm = viewModel()
-        assertTrue(vm.contains("observeTaskOverview"))
-        assertTrue(vm.contains("activeTotal = overviewCounts.activeCount"))
-        assertTrue(vm.contains("pendingTotal = attentionTasks.size.toLong()"))
+        assertTrue(vm.contains("observeTaskCenterCount"))
+        assertTrue(vm.contains("activeTotal = currentTotal"))
+        assertTrue(vm.contains("pendingTotal = pending.total.toLong()"))
+        assertTrue(vm.contains("excludeArticleAiWakes = true"))
         assertTrue(screen().contains("TaskCenterTab.History -> null"))
         assertTrue(screen().contains("taskCenterTabCountText"))
         assertFalse(screen().contains("tasks.size.toString()"))
@@ -95,7 +96,7 @@ class TaskCenterScreenSourceTest {
     fun taskCenterRowsShowRealReasonAndTiming() {
         val source = screen()
         assertTrue(source.contains("taskCenterRowText(task, copy.strings)"))
-        assertTrue(source.contains("taskCenterRowMetaText(task, row.retryAtMs, copy)"))
+        assertTrue(source.contains("taskCenterRowMetaText("))
         assertTrue(source.contains("copy.metaElapsed"))
         assertTrue(source.contains("copy.metaWaited"))
         assertFalse(source.contains("LinearProgressIndicator("))

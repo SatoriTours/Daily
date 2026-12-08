@@ -1384,6 +1384,9 @@ WHERE id = ? AND terminal_notification_at IS NULL AND status IN ('READY_FOR_CONF
 selectAsyncTaskByUniqueKey:
 SELECT * FROM async_task WHERE unique_key = ? ORDER BY created_at DESC, id DESC LIMIT 1;
 
+selectAsyncTasksByUniqueKeys:
+SELECT * FROM async_task WHERE unique_key IN ?;
+
 selectRunningAsyncTasksByType:
 SELECT * FROM async_task
 WHERE type = ? AND status = 'running'
@@ -1470,33 +1473,46 @@ ORDER BY updated_at DESC
 LIMIT ?;
 
 selectAsyncTaskOverview:
-SELECT COUNT(CASE WHEN status IN ('queued', 'running', 'retrying') THEN 1 END) AS active_count,
-       COUNT(CASE WHEN status = 'failed' AND updated_at >= :failedSince THEN 1 END) AS failed_count,
+SELECT COUNT(CASE WHEN status IN ('queued', 'running', 'retrying')
+        AND (:excludeWakes = 0 OR type != 'article_ai' OR payload_json != '{}'
+            OR unique_key IS NOT NULL OR batch_id IS NOT NULL) THEN 1 END) AS active_count,
+       COUNT(CASE WHEN status = 'failed' AND updated_at >= :failedSince
+        AND (:excludeWakes = 0 OR type != 'article_ai' OR payload_json != '{}'
+            OR unique_key IS NOT NULL OR batch_id IS NOT NULL) THEN 1 END) AS failed_count,
        COALESCE((SELECT progress_current FROM async_task
         WHERE status IN ('queued', 'running', 'retrying') AND progress_total > 0
+          AND (:excludeWakes = 0 OR type != 'article_ai' OR payload_json != '{}'
+            OR unique_key IS NOT NULL OR batch_id IS NOT NULL)
         ORDER BY updated_at DESC, id DESC LIMIT 1), 0) AS progress_current,
        COALESCE((SELECT progress_total FROM async_task
         WHERE status IN ('queued', 'running', 'retrying') AND progress_total > 0
+          AND (:excludeWakes = 0 OR type != 'article_ai' OR payload_json != '{}'
+            OR unique_key IS NOT NULL OR batch_id IS NOT NULL)
         ORDER BY updated_at DESC, id DESC LIMIT 1), 0) AS progress_total
 FROM async_task;
 
 selectAsyncTasksForTaskCenterFilteredPage:
 SELECT id, type, status, progress_current, progress_total, progress_message, checkpoint_json,
-       created_at, started_at, finished_at, updated_at, last_error_message, run_after_ms, attempt_count, payload_json
+       created_at, started_at, finished_at, updated_at, last_error_message, run_after_ms, attempt_count, payload_json,
+       last_error_code
 FROM async_task
 WHERE (:includeAllTypes = 1 OR type IN :types)
   AND (:includeAllStatuses = 1 OR status IN :statuses)
   AND (:showTerminal = 1 OR :includeAllStatuses = 0 OR status IN ('queued', 'running', 'retrying'))
   AND updated_at >= :updatedSince
+  AND (:excludeWakes = 0 OR type != 'article_ai' OR payload_json != '{}'
+      OR unique_key IS NOT NULL OR batch_id IS NOT NULL)
 ORDER BY updated_at DESC, id DESC
 LIMIT :limit;
 
 selectAsyncTasksNeedingAttention:
 SELECT task.id, task.type, task.status, task.progress_current, task.progress_total, task.progress_message,
        task.checkpoint_json, task.created_at, task.started_at, task.finished_at, task.updated_at,
-       task.last_error_message, task.run_after_ms, task.attempt_count, task.payload_json
+       task.last_error_message, task.run_after_ms, task.attempt_count, task.payload_json, task.last_error_code
 FROM async_task task
 WHERE task.status = 'failed' AND task.updated_at >= :failedSince
+  AND (:excludeWakes = 0 OR task.type != 'article_ai' OR task.payload_json != '{}'
+      OR task.unique_key IS NOT NULL OR task.batch_id IS NOT NULL)
   AND NOT EXISTS (
       SELECT 1 FROM setting
       WHERE key = 'async_task_failure_seen:' || task.id AND value = CAST(task.updated_at AS TEXT)
@@ -1508,6 +1524,16 @@ WHERE task.status = 'failed' AND task.updated_at >= :failedSince
              (successor.created_at = task.created_at AND successor.id > task.id))
   )
 ORDER BY task.updated_at DESC, task.id DESC;
+
+selectAsyncTaskCountForTaskCenterFiltered:
+SELECT COUNT(*) AS count
+FROM async_task
+WHERE (:includeAllTypes = 1 OR type IN :types)
+  AND (:includeAllStatuses = 1 OR status IN :statuses)
+  AND (:showTerminal = 1 OR :includeAllStatuses = 0 OR status IN ('queued', 'running', 'retrying'))
+  AND updated_at >= :updatedSince
+  AND (:excludeWakes = 0 OR type != 'article_ai' OR payload_json != '{}'
+      OR unique_key IS NOT NULL OR batch_id IS NOT NULL);
 
 selectAsyncTaskIdsBeyondRetention:
 SELECT id FROM async_task

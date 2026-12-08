@@ -94,7 +94,7 @@ fun UnifiedNewsScreen(
     onOpportunities: () -> Unit = {},
     onOpportunity: (String) -> Unit = {},
     onTopic: (String) -> Unit = {},
-    onOpenHotNewsSettings: () -> Unit = {},
+    onOpenHotNewsSettings: (String?) -> Unit = {},
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     onHotNewsDetailVisibleChange: (Boolean) -> Unit = {},
 ) {
@@ -224,7 +224,7 @@ private fun UnifiedNewsMainPageRoute(
     onOpportunities: () -> Unit,
     onOpportunity: (String) -> Unit,
     onTopic: (String) -> Unit = {},
-    onOpenHotNewsSettings: () -> Unit = {},
+    onOpenHotNewsSettings: (String?) -> Unit = {},
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
 ) {
     BackHandler(enabled = state.page != UnifiedNewsPage.SUMMARY) {
@@ -270,7 +270,7 @@ private fun UnifiedNewsSummaryPage(
     onOpportunities: () -> Unit,
     onOpportunity: (String) -> Unit,
     onTopic: (String) -> Unit = {},
-    onOpenHotNewsSettings: () -> Unit = {},
+    onOpenHotNewsSettings: (String?) -> Unit = {},
 ) {
     val snackbar = remember { SnackbarHostState() }
     val runningMessage by rememberUpdatedState(stringResource(R.string.news_focus_background_running))
@@ -349,7 +349,7 @@ private fun UnifiedNewsSummaryPage(
                             state = pageState,
                             viewModel = viewModel,
                             isActive = pageKey == selectedKey,
-                            onOpenSourceSettings = onOpenHotNewsSettings,
+                            onOpenSourceSettings = { platform -> onOpenHotNewsSettings(platform?.key) },
                         )
                         is UnifiedNewsSourceSelection.RemoteSource -> UnifiedNewsSourceArticleContent(pageState, selection, viewModel, isActive = pageKey == selectedKey)
                         is UnifiedNewsSourceSelection.ExternalFavoriteSource -> ArticleListScreen(

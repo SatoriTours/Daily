@@ -131,7 +131,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onIdeaTopics = { navController.navigate(IdeaTopicListRoute) },
                 onIdeaTopic = { navController.navigate(IdeaTopicDetailRoute(it)) },
                 onLedger = { navController.navigate(LedgerRoute) },
-                onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute()) },
+                onOpenHotNewsSettings = { platformKey -> navController.navigate(HotNewsSettingsRoute(platform = platformKey)) },
                 onOpenXFavoritesRss = { sourceId -> navController.navigate(XFavoritesRssSettingsRoute(sourceId)) },
                 settingsViewModel = settingsViewModel,
             )

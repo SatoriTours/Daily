@@ -141,17 +141,19 @@ class XFavoritesRssCreateViewModelTest {
             vm.runPrimaryAction()
             vm.awaitSettled()
 
-            val completion = vm.state.value.pendingCompletion
-            assertNotNull(completion)
-            assertFalse(completion.message.contains("已同步"))
-            assertFalse(completion.message.contains("new-secret-888"))
-            assertFalse(completion.message.contains("rss.example.test"))
-            assertEquals("", vm.state.value.urlInput)
+            // Saving keeps the page on the saved account so the sync entry is right there, and nothing
+            // claims a sync already happened.
+            val saved = withTimeout(5_000L) { vm.state.first { it.sourceId != null && it.isSourceLoaded } }
+            assertNull(saved.pendingCompletion)
+            assertEquals("", saved.urlInput)
+            assertFalse(xFavoritesSyncStatusText(saved).contains("已同步"))
+            assertFalse(xFavoritesSyncStatusText(saved).contains("new-secret-888"))
+            assertFalse(xFavoritesSyncStatusText(saved).contains("rss.example.test"))
 
             val allSources = sources.getAll()
             assertEquals(1, allSources.size)
             val created = allSources.single()
-            assertEquals(completion.sourceId, created.id)
+            assertEquals(created.id, saved.sourceId)
             assertEquals(ExternalFavoriteProvider.X.id, created.provider)
             assertTrue(created.usesXRssTransport())
             assertEquals(secretUrl, xFavoritesRssSubscription(created.auth_json)?.url)
@@ -228,11 +230,11 @@ class XFavoritesRssCreateViewModelTest {
             vm.runPrimaryAction()
             vm.awaitSettled()
 
-            val completion = vm.state.value.pendingCompletion
-            assertNotNull(completion)
-            assertEquals(existingId, completion.sourceId)
-            assertTrue(completion.message.contains("已存在") || completion.message.contains("已添加"))
-            assertFalse(completion.message.contains("new-secret-888"))
+            val saved = withTimeout(5_000L) { vm.state.first { it.sourceId == existingId && it.isSourceLoaded } }
+            assertNull(saved.pendingCompletion)
+            assertEquals(existingId, saved.sourceId)
+            assertTrue(saved.statusMessage!!.contains("已存在"))
+            assertFalse(xFavoritesSyncStatusText(saved).contains("new-secret-888"))
             assertEquals(1, sources.getAll().size)
             assertEquals(beforeRow, sources.getById(existingId))
             assertTrue(scheduledPeriodic.isEmpty())
@@ -411,11 +413,13 @@ class XFavoritesRssCreateViewModelTest {
 
             assertEquals(1, scheduleAttempts)
             assertEquals(1, sources.getAll().size)
-            assertNull(vm.state.value.errorMessage)
-            assertFalse(vm.state.value.isSwitching)
-            assertNotNull(vm.state.value.pendingCompletion)
-            assertTrue(vm.state.value.isBackBlocked)
-            assertEquals("已保存 X 收藏私有 RSS", vm.state.value.pendingCompletion!!.message)
+            val saved = withTimeout(5_000L) { vm.state.first { it.sourceId != null && it.isSourceLoaded } }
+            assertNull(saved.errorMessage)
+            assertFalse(saved.isSwitching)
+            assertNull(saved.pendingCompletion)
+            assertFalse(saved.isBackBlocked)
+            assertEquals(sources.getAll().single().id, saved.sourceId)
+            assertEquals("已保存 X 收藏私有 RSS，可直接同步收藏", saved.statusMessage)
         }
     }
 }

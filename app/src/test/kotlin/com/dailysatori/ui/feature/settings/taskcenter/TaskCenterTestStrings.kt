@@ -8,6 +8,7 @@ internal fun testStrings(): TaskCenterStrings = TaskCenterStrings(
     waiting = "waiting",
     running = "running",
     retryingTitle = "retrying",
+    yieldedWaiting = "yielded-waiting",
     retryingDetail = "retrying-detail",
     failedTitle = "failed",
     failedDetail = "failed-detail",

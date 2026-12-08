@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
@@ -173,6 +176,11 @@ fun ContentSourcesSettingsScreen(
             onSetActiveSide = viewModel::setActiveSide,
             onUnlink = viewModel::unlink,
             onOpenArticleAiTasks = onOpenArticleAiTasks,
+            onOpenPlatform = { item ->
+                if (item.hasFeed) onOpenHotNews?.invoke(item.platformKey)
+                else onAddPlatformSource?.invoke(item.platformKey)
+            },
+            onTogglePlatform = viewModel::setPlatformEnabled,
         )
 
         ContentSourceDestination.ADD_SOURCE -> ContentSourceAddScreen(
@@ -204,6 +212,8 @@ private fun ContentSourcesListPage(
     onSetActiveSide: (LogicalContentSource, ContentSourceLinkSide) -> Unit,
     onUnlink: (LogicalContentSource) -> Unit,
     onOpenArticleAiTasks: (() -> Unit)?,
+    onOpenPlatform: (PlatformSourceUi) -> Unit,
+    onTogglePlatform: (String, Boolean) -> Unit,
 ) {
     val i18n: I18nService = koinInject()
     val snackbarHost = remember { SnackbarHostState() }
@@ -233,34 +243,38 @@ private fun ContentSourcesListPage(
                 .performanceContent(),
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
-            // One row per logical source: accounts and feeds share one list, and a linked pair stays
-            // one row because the registry never emits its second side.
-            if (state.sources.isEmpty()) {
-                Text(
-                    i18n.t("content_sources.empty"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = Spacing.xs),
-                )
-            } else {
-                SettingsCard {
-                    state.sources.forEachIndexed { index, row ->
-                        ContentSourceRow(
-                            row = row,
-                            showDivider = index < state.sources.lastIndex,
-                            onOpen = { openTarget(onOpen(row)) },
-                            canLink = row.platformKey == null &&
-                                (if (row.externalSourceId != null) state.canLinkAccountRow else state.canLinkNewsRow),
-                            onStartLink = { linkingRow = row },
-                            onSetActiveSide = { side -> onSetActiveSide(row, side) },
-                            onStartUnlink = { unlinkRow = row },
-                        )
-                    }
-                }
-            }
+            // Three compact groups in reading order: hot lists stay first so a failing or unused board
+            // is one tap away, subscriptions and favorites follow with their own rows.
+            PlatformSourceGroup(
+                platforms = state.platforms,
+                enabledCount = state.hotNewsEnabledCount,
+                togglingPlatformKey = state.togglingPlatformKey,
+                onOpen = onOpenPlatform,
+                onToggle = onTogglePlatform,
+            )
+            SourceRowGroup(
+                title = i18n.t("content_sources.group_news"),
+                rows = state.sources.filter { it.kind == ContentSourceKind.NEWS_FEED },
+                emptyText = i18n.t("content_sources.empty_news_group"),
+                state = state,
+                openTarget = openTarget,
+                onOpen = onOpen,
+                onSetActiveSide = onSetActiveSide,
+                onStartLink = { linkingRow = it },
+                onStartUnlink = { unlinkRow = it },
+            )
+            SourceRowGroup(
+                title = i18n.t("content_sources.group_favorites"),
+                rows = state.sources.filter { it.kind != ContentSourceKind.NEWS_FEED },
+                emptyText = i18n.t("content_sources.empty_favorites_group"),
+                state = state,
+                openTarget = openTarget,
+                onOpen = onOpen,
+                onSetActiveSide = onSetActiveSide,
+                onStartLink = { linkingRow = it },
+                onStartUnlink = { unlinkRow = it },
+            )
 
-            // No separate "platform RSS" entry any more: each configured platform is a row above, and an
-            // unused platform is added from the same ＋ entry. The article/AI management entry stays.
             ContentSourceManageSection(onOpenArticleAiTasks = onOpenArticleAiTasks)
 
             Spacer(Modifier.height(Spacing.s))
@@ -410,6 +424,187 @@ private fun LinkSideDialog(
 }
 
 @Composable
+private fun PlatformSourceGroup(
+    platforms: List<PlatformSourceUi>,
+    enabledCount: Int,
+    togglingPlatformKey: String?,
+    onOpen: (PlatformSourceUi) -> Unit,
+    onToggle: (String, Boolean) -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+        GroupHeader(
+            title = i18n.t("content_sources.group_hot"),
+            summary = i18n.t("content_sources.enabled_count", enabledCount, platforms.size),
+        )
+        SettingsCard {
+            platforms.forEachIndexed { index, item ->
+                PlatformSourceRow(
+                    item = item,
+                    toggling = togglingPlatformKey == item.platformKey,
+                    onOpen = { onOpen(item) },
+                    onToggle = { onToggle(item.platformKey, it) },
+                    showDivider = index < platforms.lastIndex,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlatformSourceRow(
+    item: PlatformSourceUi,
+    toggling: Boolean,
+    onOpen: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    showDivider: Boolean,
+) {
+    val i18n: I18nService = koinInject()
+    val meta = buildList {
+        add(i18n.t(item.statusKey))
+        if (item.itemCount > 0) add(i18n.t("content_sources.count", item.itemCount))
+    }.joinToString(" · ")
+    Surface(onClick = onOpen, color = MaterialTheme.colorScheme.surface) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Height.listItemSmall + Spacing.xs)
+                    .padding(start = Spacing.m, end = Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                Icon(
+                    Icons.Outlined.RssFeed,
+                    contentDescription = null,
+                    modifier = Modifier.size(IconSize.s),
+                    tint = if (item.needsAttention) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                when {
+                    toggling -> CircularProgressIndicator(
+                        modifier = Modifier.size(IconSize.m).padding(end = Spacing.s),
+                        strokeWidth = BorderWidth.m,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    item.hasFeed -> Switch(
+                        checked = item.enabled,
+                        onCheckedChange = onToggle,
+                        modifier = Modifier.scale(0.8f).padding(end = Spacing.xs),
+                    )
+                    else -> Row(
+                        modifier = Modifier.padding(end = Spacing.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
+                    ) {
+                        Text(
+                            i18n.t("content_sources.platform_configure"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(IconSize.s),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+            if (showDivider) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = Spacing.m + IconSize.s + Spacing.s, end = Spacing.m),
+                    thickness = BorderWidth.xs,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceRowGroup(
+    title: String,
+    rows: List<LogicalContentSource>,
+    emptyText: String,
+    state: ContentSourcesSettingsState,
+    openTarget: (SourceTarget) -> Unit,
+    onOpen: (LogicalContentSource) -> SourceTarget,
+    onSetActiveSide: (LogicalContentSource, ContentSourceLinkSide) -> Unit,
+    onStartLink: (LogicalContentSource) -> Unit,
+    onStartUnlink: (LogicalContentSource) -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+        GroupHeader(
+            title = title,
+            summary = rows.size.takeIf { it > 0 }?.let { i18n.t("content_sources.count", it) },
+        )
+        SettingsCard {
+            if (rows.isEmpty()) {
+                Text(
+                    emptyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+                )
+            } else {
+                rows.forEachIndexed { index, row ->
+                    ContentSourceRow(
+                        row = row,
+                        showDivider = index < rows.lastIndex,
+                        onOpen = { openTarget(onOpen(row)) },
+                        canLink = if (row.externalSourceId != null) state.canLinkAccountRow else state.canLinkNewsRow,
+                        onStartLink = { onStartLink(row) },
+                        onSetActiveSide = { side -> onSetActiveSide(row, side) },
+                        onStartUnlink = { onStartUnlink(row) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupHeader(title: String, summary: String?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (summary != null) {
+            Text(
+                summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ContentSourceRow(
     row: LogicalContentSource,
     showDivider: Boolean,
@@ -427,8 +622,8 @@ private fun ContentSourceRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = Height.listItem + Spacing.s)
-                    .padding(start = Spacing.m, top = Spacing.s, bottom = Spacing.s, end = Spacing.xs),
+                    .heightIn(min = Height.listItemSmall + Spacing.xs)
+                    .padding(start = Spacing.m, top = Spacing.xs, bottom = Spacing.xs, end = Spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Spacing.s),
             ) {

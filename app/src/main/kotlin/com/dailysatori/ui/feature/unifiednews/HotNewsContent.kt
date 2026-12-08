@@ -5,8 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -27,10 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,13 +55,15 @@ private const val DEFAULT_PLATFORM_FEED_LIMIT = 3
 internal data class HotNewsFeedEntry(
     val item: HotNewsItem,
     val refreshing: Boolean,
-    val inlineErrorBoard: HotNewsBoard? = null,
 )
 
+/**
+ * The reading feed never carries a per-story repair action: failed sources are reported once above the
+ * stories, and the cached board below stays readable while a refresh fails.
+ */
 internal data class HotNewsFeedModel(
     val items: List<HotNewsFeedEntry>,
-    val singlePlatformErrorBoard: HotNewsBoard?,
-    val emptyErrorBoards: List<HotNewsBoard>,
+    val failedBoards: List<HotNewsBoard>,
     val hasAnyItemsInScope: Boolean,
     val isRefreshing: Boolean,
 )
@@ -82,8 +79,6 @@ internal fun hotNewsFeedEntries(
     val trimmed = query.trim()
     val singlePlatformScope = selectedPlatform != null && activeBoards.size == 1 && activeBoards.first().platform == selectedPlatform
     val items = mutableListOf<HotNewsFeedEntry>()
-    val emptyErrorBoards = mutableListOf<HotNewsBoard>()
-    var singlePlatformErrorBoard: HotNewsBoard? = null
     activeBoards.forEach { board ->
         val matched = if (trimmed.isNotBlank()) {
             board.items.filter { item ->
@@ -97,26 +92,11 @@ internal fun hotNewsFeedEntries(
         } else {
             board.items.take(DEFAULT_PLATFORM_FEED_LIMIT)
         }
-        if (singlePlatformScope && board.error != null) {
-            singlePlatformErrorBoard = board
-        }
-        if (matched.isNotEmpty()) {
-            matched.forEachIndexed { index, item ->
-                val attachInlineError = !singlePlatformScope && index == 0 && board.error != null
-                items += HotNewsFeedEntry(
-                    item = item,
-                    refreshing = board.refreshing,
-                    inlineErrorBoard = board.takeIf { attachInlineError },
-                )
-            }
-        } else if (!singlePlatformScope && board.error != null) {
-            emptyErrorBoards += board
-        }
+        matched.forEach { item -> items += HotNewsFeedEntry(item = item, refreshing = board.refreshing) }
     }
     return HotNewsFeedModel(
         items = items,
-        singlePlatformErrorBoard = singlePlatformErrorBoard,
-        emptyErrorBoards = emptyErrorBoards,
+        failedBoards = activeBoards.filter { it.error != null },
         hasAnyItemsInScope = activeBoards.any { it.items.isNotEmpty() },
         isRefreshing = activeBoards.any { it.refreshing },
     )
@@ -127,7 +107,7 @@ internal fun HotNewsContent(
     state: UnifiedNewsState,
     viewModel: UnifiedNewsViewModel,
     isActive: Boolean,
-    onOpenSourceSettings: () -> Unit = {},
+    onOpenSourceSettings: (HotNewsPlatform?) -> Unit = {},
 ) {
     val favoriteUrls = remember(state.favoriteArticleIdentities) {
         state.favoriteArticleIdentities.values.filterNotNull().toSet()
@@ -143,8 +123,7 @@ internal fun HotNewsContent(
         isActive = isActive,
         onClearPlatform = { viewModel.selectHotNewsPlatform(null) },
         onOpen = { viewModel.openHotNews(it, owner) },
-        onRetry = viewModel::retryHotNews,
-        onConfigure = onOpenSourceSettings,
+        onManage = onOpenSourceSettings,
     )
 }
 
@@ -158,8 +137,7 @@ internal fun HotNewsFeedList(
     isActive: Boolean = true,
     onClearPlatform: () -> Unit = {},
     onOpen: (HotNewsItem) -> Unit,
-    onRetry: (HotNewsBoard) -> Unit,
-    onConfigure: () -> Unit,
+    onManage: (HotNewsPlatform?) -> Unit,
 ) {
     val i18n: I18nService = koinInject()
     val listState = rememberLazyListState()
@@ -188,21 +166,18 @@ internal fun HotNewsFeedList(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     TextButton(
-                        onClick = onConfigure,
+                        onClick = { onManage(null) },
                         modifier = Modifier.heightIn(min = Height.touchTarget),
                         contentPadding = PaddingValues(horizontal = Spacing.xs),
-                    ) { Text(stringResource(R.string.news_hotnews_configure_source)) }
+                    ) { Text(stringResource(R.string.news_hotnews_manage)) }
                 }
             }
         }
-        feed.singlePlatformErrorBoard?.let { board ->
-            item(key = "error-single-${board.platform.key}") {
-                HotNewsBoardStatusRow(
-                    board = board,
-                    showPlatformPrefix = false,
-                    onRetry = { onRetry(board) },
-                    onConfigure = onConfigure,
-                )
+        // One short notice only while real content is readable. An empty page uses its own single
+        // primary entry instead of repeating the same action twice.
+        if (feed.failedBoards.isNotEmpty() && feed.items.isNotEmpty()) {
+            item(key = "hotnews-failure-notice") {
+                HotNewsFailureNotice(failedBoards = feed.failedBoards, onManage = onManage)
             }
         }
         items(feed.items, key = { it.item.identity }) { entry ->
@@ -210,10 +185,7 @@ internal fun HotNewsFeedList(
                 item = entry.item,
                 refreshing = entry.refreshing,
                 isFavorite = entry.item.url in favoriteUrls,
-                inlineErrorBoard = entry.inlineErrorBoard,
                 onOpen = onOpen,
-                onRetry = onRetry,
-                onConfigure = onConfigure,
             )
         }
         if (query.isNotBlank() && feed.items.isEmpty() && feed.hasAnyItemsInScope) {
@@ -226,24 +198,39 @@ internal fun HotNewsFeedList(
                 )
             }
         }
-        if (feed.emptyErrorBoards.isNotEmpty()) {
-            items(feed.emptyErrorBoards, key = { "error-empty-${it.platform.key}" }) { board ->
-                HotNewsBoardStatusRow(
-                    board = board,
-                    showPlatformPrefix = true,
-                    onRetry = { onRetry(board) },
-                    onConfigure = onConfigure,
-                )
-            }
-        }
-        if (boards.isNotEmpty() && feed.items.isEmpty() && feed.singlePlatformErrorBoard == null && feed.emptyErrorBoards.isEmpty() && query.isBlank()) {
+        if (boards.isNotEmpty() && feed.items.isEmpty() && query.isBlank()) {
             item(key = "hotnews-empty") {
-                Text(
-                    stringResource(if (feed.isRefreshing) R.string.news_hotnews_loading else R.string.news_hotnews_empty),
-                    modifier = Modifier.padding(vertical = Spacing.m),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = Spacing.m),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.s),
+                ) {
+                    Text(
+                        when {
+                            feed.isRefreshing -> stringResource(R.string.news_hotnews_loading)
+                            feed.failedBoards.isNotEmpty() -> hotNewsFailureSummaryText(feed.failedBoards)
+                            else -> stringResource(R.string.news_hotnews_empty)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!feed.isRefreshing) {
+                        TextButton(
+                            onClick = { onManage(hotNewsFailureTarget(feed.failedBoards)) },
+                            modifier = Modifier.heightIn(min = Height.touchTarget),
+                            contentPadding = PaddingValues(horizontal = Spacing.xs),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (hotNewsFailureTarget(feed.failedBoards) != null) {
+                                        R.string.news_hotnews_platform_settings
+                                    } else {
+                                        R.string.news_hotnews_manage
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -254,13 +241,8 @@ internal fun HotNewsFeedRow(
     item: HotNewsItem,
     refreshing: Boolean,
     isFavorite: Boolean,
-    inlineErrorBoard: HotNewsBoard? = null,
     onOpen: (HotNewsItem) -> Unit,
-    onRetry: (HotNewsBoard) -> Unit = {},
-    onConfigure: () -> Unit = {},
 ) {
-    val sourceRank = hotNewsSourceRankLabel(item)
-    val metrics = hotNewsMetrics(item)
     val translationShort = if (item.displayTitle == null) {
         stringResource(
             if (refreshing || item.articleProcessing) R.string.news_hotnews_status_translating
@@ -273,15 +255,12 @@ internal fun HotNewsFeedRow(
             else R.string.news_hotnews_item_translation_failed,
         )
     } else null
-    val hasInlineAction = inlineErrorBoard?.error != null
-    val rowVerticalPadding = Spacing.s + Spacing.xs + Spacing.xxs
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.inset))
             .clickable { onOpen(item) }
-            .padding(top = rowVerticalPadding, bottom = if (hasInlineAction) Spacing.xs - Spacing.xs else rowVerticalPadding),
+            .padding(top = Spacing.s + Spacing.xs + Spacing.xxs, bottom = Spacing.s + Spacing.xs + Spacing.xxs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -307,160 +286,124 @@ internal fun HotNewsFeedRow(
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+            modifier = Modifier.fillMaxWidth().padding(top = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(top = Spacing.xs, bottom = if (hasInlineAction) rowVerticalPadding else Spacing.xs - Spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            ) {
-                if (!hasInlineAction && translationShort == null) {
+            if (translationShort == null) {
+                Text(
+                    text = hotNewsFeedMetaLine(item),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Text(
+                    text = hotNewsSourceRankLabel(item),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                val metrics = hotNewsMetrics(item)
+                if (metrics.isNotBlank()) {
                     Text(
-                        text = hotNewsFeedMetaLine(item),
+                        text = "· " + metrics,
+                        modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                } else {
-                    Text(
-                        text = sourceRank,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    if (metrics.isNotBlank()) {
-                        Text(
-                            text = "· $metrics",
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (translationShort != null && translationDetail != null) {
-                        Text(
-                            text = "· $translationShort",
-                            modifier = Modifier.semantics { contentDescription = translationDetail },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
                 }
-            }
-            if (inlineErrorBoard != null && inlineErrorBoard.error != null) {
-                HotNewsInlineBoardAction(
-                    board = inlineErrorBoard,
-                    onRetry = { onRetry(inlineErrorBoard) },
-                    onConfigure = onConfigure,
+                Text(
+                    text = "· " + translationShort,
+                    modifier = Modifier.semantics { contentDescription = translationDetail.orEmpty() },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
     }
 }
 
+/** Exactly one failed platform opens that platform; several open the related hot-list management. */
+internal fun hotNewsFailureTarget(failedBoards: List<HotNewsBoard>): HotNewsPlatform? =
+    failedBoards.singleOrNull()?.platform
+
+/** Only a failure that really kept stories may claim the previous list was preserved. */
+internal fun hotNewsFailureKeptCache(failedBoards: List<HotNewsBoard>): Boolean =
+    failedBoards.any { it.items.isNotEmpty() }
+
 @Composable
-private fun HotNewsInlineBoardAction(
-    board: HotNewsBoard,
-    onRetry: () -> Unit,
-    onConfigure: () -> Unit,
-) {
-    val error = board.error ?: return
-    val reason = hotNewsErrorReason(board, error)
-    val configure = isConfigureHotNewsError(board, error)
-    val actionLabel = when {
-        configure -> stringResource(R.string.news_hotnews_configure_short)
-        isTranslationHotNewsError(error) -> stringResource(R.string.news_hotnews_retry_translation)
-        else -> stringResource(R.string.news_hotnews_retry)
+internal fun hotNewsFailureSummaryText(failedBoards: List<HotNewsBoard>): String {
+    val only = failedBoards.singleOrNull()
+    val onlyError = only?.error
+    if (only != null && onlyError != null) {
+        return only.platform.displayName + " · " + hotNewsErrorReason(only, onlyError)
     }
-    val accessibilityLabel = "${board.platform.displayName} $actionLabel：$reason"
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minWidth = Height.touchTarget, minHeight = Height.touchTarget)
-            .clip(RoundedCornerShape(Radius.xs))
-            .clickable(
-                enabled = !board.refreshing,
-                role = Role.Button,
-                onClickLabel = accessibilityLabel,
-                onClick = if (configure) onConfigure else onRetry,
-            )
-            .semantics { contentDescription = accessibilityLabel }
-            .padding(start = Spacing.xs, top = Spacing.xs),
-        contentAlignment = Alignment.TopEnd,
-    ) {
-        Text(
-            text = actionLabel,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            color = if (board.refreshing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
+    return stringResource(
+        if (hotNewsFailureKeptCache(failedBoards)) {
+            R.string.news_hotnews_failed_platforms_cached
+        } else {
+            R.string.news_hotnews_failed_platforms
+        },
+        failedBoards.size,
+    )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * One short line above readable stories for every failing source. The action follows the number of
+ * failed platforms, never the current view, so an aggregate feed with one failure still goes straight
+ * to that platform.
+ */
 @Composable
-internal fun HotNewsBoardStatusRow(
-    board: HotNewsBoard,
-    showPlatformPrefix: Boolean,
-    onRetry: () -> Unit,
-    onConfigure: () -> Unit,
+internal fun HotNewsFailureNotice(
+    failedBoards: List<HotNewsBoard>,
+    onManage: (HotNewsPlatform?) -> Unit,
 ) {
-    val error = board.error ?: return
-    val detail = hotNewsErrorReason(board, error)
-    val configure = isConfigureHotNewsError(board, error)
-    val actionLabel = stringResource(if (configure) R.string.news_hotnews_configure_source else R.string.news_hotnews_retry)
-    FlowRow(
+    if (failedBoards.isEmpty()) return
+    val target = hotNewsFailureTarget(failedBoards)
+    val actionLabel = if (target != null) {
+        stringResource(R.string.news_hotnews_platform_settings)
+    } else {
+        stringResource(R.string.news_hotnews_manage)
+    }
+    Row(
         modifier = Modifier.fillMaxWidth().padding(top = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.s),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
-        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = if (showPlatformPrefix) "${board.platform.displayName} · $detail" else detail,
+            text = hotNewsFailureSummaryText(failedBoards),
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         Box(
             modifier = Modifier
-                .heightIn(min = Height.touchTarget)
+                .defaultMinSize(minWidth = Height.touchTarget, minHeight = Height.touchTarget)
                 .clip(RoundedCornerShape(Radius.xs))
-                .clickable(
-                    enabled = !board.refreshing,
-                    role = Role.Button,
-                    onClickLabel = "${board.platform.displayName} $actionLabel",
-                    onClick = if (configure) onConfigure else onRetry,
-                )
-                .padding(end = Spacing.xs),
-            contentAlignment = Alignment.CenterStart,
+                .clickable(role = Role.Button, onClick = { onManage(target) })
+                .semantics { contentDescription = actionLabel },
+            contentAlignment = Alignment.CenterEnd,
         ) {
             Text(
                 text = actionLabel,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
-                color = if (board.refreshing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
 }
-
-private fun isConfigureHotNewsError(board: HotNewsBoard, error: HotNewsError): Boolean =
-    hotNewsRetryReasonResource(board, error) == null ||
-        (error == HotNewsError.FETCH_FAILED && board.platform == HotNewsPlatform.XIAOHONGSHU)
-
-private fun isTranslationHotNewsError(error: HotNewsError): Boolean =
-    error == HotNewsError.AI_NOT_CONFIGURED ||
-        error == HotNewsError.TRANSLATION_FAILED ||
-        error == HotNewsError.TRANSLATION_NETWORK_FAILED
 
 @Composable
 private fun hotNewsErrorReason(board: HotNewsBoard, error: HotNewsError): String =

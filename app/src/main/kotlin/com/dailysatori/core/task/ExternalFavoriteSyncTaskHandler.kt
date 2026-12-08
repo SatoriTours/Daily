@@ -63,7 +63,7 @@ class ExternalFavoriteSyncTaskHandler(
                     current = progress.pagesSeen.toLong(),
                     total = progress.maxPages.toLong().coerceAtLeast(1),
                     message = if (progress.phase == "complete") externalFavoriteCompletionMessage(progress) else externalFavoriteTaskProgressMessage(progress.phase, progress.itemsSeen),
-                    checkpointJson = """{"phase":"${progress.phase}","pagesSeen":${progress.pagesSeen},"itemsSeen":${progress.itemsSeen},"historyComplete":${progress.historyComplete},"addedItems":${progress.addedItems},"existingItems":${progress.existingItems},"latestComplete":${progress.latestComplete},"unbounded":${progress.maxPages <= 0}}""",
+                    checkpointJson = externalFavoriteSyncCheckpointJson(progress),
                 )
             }
             articleProcessingScheduler.enqueueResume()
@@ -103,6 +103,13 @@ internal fun externalFavoriteCompletionMessage(progress: FavoriteSyncProgress): 
     val state = if (progress.latestComplete) "最新收藏已检查" else if (progress.historyComplete) "历史补全完成" else "本批次完成，进度已保存"
     return "$state · $result · 已存在 ${progress.existingItems} 条"
 }
+
+/**
+ * The checkpoint this handler writes on every progress report. It is the single definition of that shape,
+ * so readers and tests can rely on the very fields the producer emits.
+ */
+internal fun externalFavoriteSyncCheckpointJson(progress: FavoriteSyncProgress): String =
+    """{"phase":"${progress.phase}","pagesSeen":${progress.pagesSeen},"itemsSeen":${progress.itemsSeen},"historyComplete":${progress.historyComplete},"addedItems":${progress.addedItems},"existingItems":${progress.existingItems},"latestComplete":${progress.latestComplete},"unbounded":${progress.maxPages <= 0}}"""
 
 fun externalFavoriteSyncTaskPayloadJson(sourceId: Long, mode: String, automatic: Boolean = false): String =
     Json.encodeToString(ExternalFavoriteSyncTaskPayload(sourceId, mode, automatic))

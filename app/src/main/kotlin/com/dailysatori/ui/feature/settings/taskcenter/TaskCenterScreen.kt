@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dailysatori.R
+import com.dailysatori.data.repository.ArticleAiActivity
 import com.dailysatori.service.asynctask.AsyncTaskListItem
 import com.dailysatori.service.asynctask.AsyncTaskStatus
 import com.dailysatori.service.asynctask.AsyncTaskType
@@ -78,6 +79,7 @@ fun TaskCenterScreen(
     LaunchedEffect(viewModel, recentFailures, initialType) { viewModel.applyEntryFilter(recentFailures, initialType) }
     val state = viewModel.state.collectAsStateWithLifecycle().value
     val bulkCancel = viewModel.bulkCancel.collectAsStateWithLifecycle().value
+    val articleAiCancel = viewModel.articleAiCancel.collectAsStateWithLifecycle().value
     val selected = state.selectedTask
     var logOpen by rememberSaveable(selected?.id) { mutableStateOf(false) }
     var logQuery by rememberSaveable(selected?.id) { mutableStateOf("") }
@@ -113,7 +115,15 @@ fun TaskCenterScreen(
                 ) { logFilter = it },
             )
         } else if (selected == null) {
-            listOf(taskCenterBulkCancelAction(bulkCancel, state.activeTotal, viewModel::requestBulkCancel))
+            listOf(
+                taskCenterBulkCancelAction(
+                    state = bulkCancel,
+                    activeTotal = state.activeTotal,
+                    articleQueueAvailable = state.articleAiActivity?.hasWork == true,
+                    onRequest = viewModel::requestBulkCancel,
+                    onRequestArticleAi = viewModel::requestArticleAiCancel,
+                ),
+            )
         } else {
             emptyList()
         },
@@ -161,17 +171,30 @@ fun TaskCenterScreen(
                     modifier = modifier.performanceTab(PerformanceScreen.TASK_DETAIL, PerformanceResult.OK, task.id),
                 )
             }
-            else -> TaskCenterTaskList(state = state, viewModel = viewModel, modifier = modifier)
+            else -> TaskCenterTaskList(
+                state = state,
+                viewModel = viewModel,
+                onOpenArticle = onOpenArticle,
+                onOpenQueueManagement = onOpenRemoteNewsSettings,
+                modifier = modifier,
+            )
         }
     }
     TaskCenterBulkCancelDialog(bulkCancel, viewModel::dismissBulkCancel, viewModel::confirmBulkCancel)
+    TaskCenterArticleAiCancelDialog(
+        state = articleAiCancel,
+        onDismiss = viewModel::dismissArticleAiCancel,
+        onConfirm = viewModel::confirmArticleAiCancel,
+    )
 }
 
 @Composable
 private fun taskCenterBulkCancelAction(
     state: TaskCenterBulkCancelState,
     activeTotal: Long?,
+    articleQueueAvailable: Boolean,
     onRequest: () -> Unit,
+    onRequestArticleAi: () -> Unit,
 ): PageAction = PageAction(
     label = stringResource(R.string.page_actions_more),
     enabled = state == TaskCenterBulkCancelState.Idle,
@@ -181,9 +204,59 @@ private fun taskCenterBulkCancelAction(
             enabled = activeTotal != 0L,
             onClick = { closeMenu(); onRequest() },
         )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.task_center_article_ai_cancel_menu)) },
+            enabled = articleQueueAvailable,
+            onClick = { closeMenu(); onRequestArticleAi() },
+        )
     },
     onClick = {},
 )
+
+@Composable
+internal fun TaskCenterArticleAiCancelDialog(
+    state: TaskCenterArticleAiCancelState,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val message = when (state) {
+        is TaskCenterArticleAiCancelState.Confirm -> stringResource(
+            R.string.task_center_article_ai_cancel_message,
+            state.activeCount,
+            state.retainedQueued,
+        )
+        TaskCenterArticleAiCancelState.Empty -> stringResource(R.string.task_center_article_ai_cancel_empty)
+        TaskCenterArticleAiCancelState.Noop -> stringResource(R.string.task_center_article_ai_cancel_noop)
+        TaskCenterArticleAiCancelState.Failed -> stringResource(R.string.task_center_article_ai_cancel_failed)
+        else -> return
+    }
+    val confirm = state is TaskCenterArticleAiCancelState.Confirm
+    val busy = state == TaskCenterArticleAiCancelState.Cancelling
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(Radius.xl),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text(stringResource(R.string.task_center_article_ai_cancel_title)) },
+        text = { Text(message) },
+        confirmButton = {
+            if (confirm) {
+                TextButton(onClick = onConfirm, enabled = !busy) {
+                    Text(
+                        stringResource(R.string.task_center_article_ai_cancel_confirm),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.task_center_article_ai_cancel_keep))
+                }
+            }
+        },
+        dismissButton = if (confirm) {
+            { TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.task_center_article_ai_cancel_keep)) } }
+        } else null,
+    )
+}
 
 @Composable
 internal fun TaskCenterBulkCancelDialog(
@@ -221,6 +294,8 @@ internal fun TaskCenterBulkCancelDialog(
 private fun TaskCenterTaskList(
     state: TaskCenterState,
     viewModel: TaskCenterViewModel,
+    onOpenArticle: ((Long) -> Unit)?,
+    onOpenQueueManagement: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val copy = taskCenterCopy()
@@ -229,9 +304,14 @@ private fun TaskCenterTaskList(
         TaskCenterTab.Pending -> PerformanceScreen.TASK_PENDING
         TaskCenterTab.History -> PerformanceScreen.TASK_HISTORY
     }
+    val hasItems = when (state.tab) {
+        TaskCenterTab.Current -> state.currentItems.isNotEmpty()
+        TaskCenterTab.Pending -> state.pendingItems.isNotEmpty()
+        TaskCenterTab.History -> state.historyItems.isNotEmpty()
+    }
     Column(modifier = modifier.fillMaxSize().performanceTab(tab, when {
         !state.tasksLoaded -> null
-        state.tasks.isEmpty() -> PerformanceResult.EMPTY
+        !hasItems -> PerformanceResult.EMPTY
         else -> PerformanceResult.OK
     })) {
         TaskCenterTabRow(
@@ -276,7 +356,7 @@ private fun TaskCenterTaskList(
                 }
             }
         }
-        if (state.tasks.isEmpty()) {
+        if (!hasItems) {
             EmptyState(
                 icon = Icons.Default.Refresh,
                 title = copy.emptyTitle,
@@ -292,13 +372,50 @@ private fun TaskCenterTaskList(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = Spacing.l),
             ) {
-                items(state.tasks, key = { it.id }) { task ->
-                    TaskCenterTaskRow(
-                        task = task,
-                        title = taskCenterTaskTitle(task.type, task.payloadJson, state.sourceNames),
-                        onOpen = { viewModel.openTask(task.id) },
-                    )
-                    TaskCenterRowDivider()
+                when (state.tab) {
+                    TaskCenterTab.Current -> items(state.currentItems, key = ::taskCenterCurrentItemKey) { item ->
+                        when (item) {
+                            is TaskCenterCurrentItem.Queue -> TaskCenterArticleQueueCard(
+                                item = item.item,
+                                onManage = onOpenQueueManagement,
+                                modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+                            )
+                            is TaskCenterCurrentItem.Task -> TaskCenterTaskRow(
+                                task = item.item,
+                                title = taskCenterTaskTitle(item.item.type, item.item.payloadJson, state.sourceNames),
+                                onOpen = { viewModel.openTask(item.item.id) },
+                            )
+                        }
+                        TaskCenterRowDivider()
+                    }
+                    TaskCenterTab.Pending -> items(state.pendingItems, key = ::taskCenterPendingItemKey) { item ->
+                        when (item) {
+                            is TaskCenterPendingItem.ArticleFailure -> TaskCenterArticleFailureRow(
+                                failure = item.item,
+                                onOpen = { onOpenArticle?.invoke(item.item.articleId) },
+                            )
+                            is TaskCenterPendingItem.Task -> TaskCenterTaskRow(
+                                task = item.item,
+                                title = taskCenterTaskTitle(item.item.type, item.item.payloadJson, state.sourceNames),
+                                onOpen = { viewModel.openTask(item.item.id) },
+                            )
+                        }
+                        TaskCenterRowDivider()
+                    }
+                    TaskCenterTab.History -> items(state.historyItems, key = ::taskCenterHistoryItemKey) { item ->
+                        when (item) {
+                            is TaskCenterHistoryItem.Task -> TaskCenterTaskRow(
+                                task = item.item,
+                                title = taskCenterTaskTitle(item.item.type, item.item.payloadJson, state.sourceNames),
+                                onOpen = { viewModel.openTask(item.item.id) },
+                            )
+                            is TaskCenterHistoryItem.Article -> TaskCenterArticleHistoryRow(
+                                record = item.item,
+                                onOpen = { onOpenArticle?.invoke(item.item.articleId) },
+                            )
+                        }
+                        TaskCenterRowDivider()
+                    }
                 }
                 if (state.tab == TaskCenterTab.Current) {
                     item(key = "task-center-merge-hint") {
@@ -331,6 +448,21 @@ private fun TaskCenterTaskList(
             }
         }
     }
+}
+
+private fun taskCenterCurrentItemKey(item: TaskCenterCurrentItem): String = when (item) {
+    is TaskCenterCurrentItem.Queue -> "article-ai-queue"
+    is TaskCenterCurrentItem.Task -> "task-" + item.item.id
+}
+
+private fun taskCenterPendingItemKey(item: TaskCenterPendingItem): String = when (item) {
+    is TaskCenterPendingItem.ArticleFailure -> "article-ai-failure-" + item.item.jobId
+    is TaskCenterPendingItem.Task -> "task-" + item.item.id
+}
+
+private fun taskCenterHistoryItemKey(item: TaskCenterHistoryItem): String = when (item) {
+    is TaskCenterHistoryItem.Task -> "task-" + item.item.id
+    is TaskCenterHistoryItem.Article -> "article-ai-history-" + item.item.jobId
 }
 
 @Composable
@@ -381,6 +513,247 @@ private fun TaskCenterTabRow(
     }
 }
 
+/**
+ * The reading queue is one item. It only exists while it has real queued/running work, and it obeys the
+ * same type/status/time filters as task rows, so selecting 执行中 cannot show a paused queue.
+ */
+@Composable
+internal fun TaskCenterArticleQueueCard(
+    item: ArticleQueueItem,
+    onManage: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val copy = taskCenterCopy()
+    val activity = item.activity
+    val phase = item.phase
+    val headline = when (phase) {
+        ArticleQueuePhase.Running -> activity.runningTitle?.takeIf { it.isNotBlank() }
+            ?.let { stringResource(R.string.task_center_article_ai_current, it) }
+            ?: stringResource(R.string.task_center_article_ai_current_unknown)
+        ArticleQueuePhase.Paused -> stringResource(R.string.task_center_article_ai_paused)
+        ArticleQueuePhase.HistoryPaused -> stringResource(R.string.task_center_article_ai_history_paused)
+        ArticleQueuePhase.Retrying -> stringResource(R.string.task_center_article_ai_retrying, activity.retrying)
+        ArticleQueuePhase.Waiting -> stringResource(R.string.task_center_article_ai_waiting)
+        ArticleQueuePhase.Queued -> stringResource(R.string.task_center_article_ai_schedulable, activity.schedulableQueued)
+    }
+    val paused = phase == ArticleQueuePhase.Paused || phase == ArticleQueuePhase.HistoryPaused
+    val meta = buildList {
+        when (phase) {
+            ArticleQueuePhase.Paused -> add(stringResource(R.string.task_center_article_ai_retained, activity.retainedQueued))
+            ArticleQueuePhase.HistoryPaused -> add(
+                stringResource(R.string.task_center_article_ai_retained_history, activity.retainedQueued),
+            )
+            else -> if (activity.schedulableQueued > 0 && phase != ArticleQueuePhase.Retrying) {
+                add(stringResource(R.string.task_center_article_ai_schedulable, activity.schedulableQueued))
+            }
+        }
+        if (!paused) {
+            activity.nextAtMs?.let { next ->
+                add(
+                    if (next <= Clock.System.now().toEpochMilliseconds()) {
+                        stringResource(R.string.task_center_article_ai_soon)
+                    } else {
+                        stringResource(R.string.task_center_article_ai_next, taskCenterWhenText(next, copy))
+                    },
+                )
+            }
+        }
+        if (!paused && phase != ArticleQueuePhase.Retrying && activity.retrying > 0) {
+            add(stringResource(R.string.task_center_article_ai_retrying, activity.retrying))
+        }
+        if (activity.historyQueued > 0 && !activity.historyOnly) {
+            add(stringResource(R.string.task_center_article_ai_history_parked, activity.historyQueued))
+        }
+        when {
+            phase == ArticleQueuePhase.Paused && activity.blocked.isNotBlank() ->
+                add(stringResource(R.string.task_center_article_ai_paused_reason, taskCenterArticleAiBlockedReason(activity.blocked)))
+            phase == ArticleQueuePhase.HistoryPaused && activity.blocked.isNotBlank() ->
+                add(stringResource(R.string.task_center_article_ai_paused_reason, taskCenterArticleAiBlockedReason(activity.blocked)))
+            phase == ArticleQueuePhase.HistoryPaused ->
+                add(stringResource(R.string.task_center_article_ai_history_disabled))
+        }
+    }.joinToString(" · ")
+    Surface(
+        modifier = modifier.fillMaxWidth()
+            .then(if (onManage != null) Modifier.clickable(onClick = onManage) else Modifier),
+        shape = RoundedCornerShape(Radius.card),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.task_center_article_ai_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onManage != null) {
+                    Text(
+                        stringResource(R.string.task_center_article_ai_manage),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Text(
+                headline,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (meta.isNotBlank()) {
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** A real per-article job record; the wake task is never used to claim this article finished. */
+@Composable
+internal fun TaskCenterArticleHistoryRow(
+    record: com.dailysatori.data.repository.ArticleAiHistoryRecord,
+    onOpen: (() -> Unit)?,
+) {
+    val copy = taskCenterCopy()
+    val title = record.articleTitle ?: stringResource(R.string.task_center_article_failure_unknown, record.articleId)
+    val label = when (record.state) {
+        "succeeded" -> stringResource(R.string.task_center_status_succeeded)
+        "obsolete" -> stringResource(R.string.task_center_article_history_skipped)
+        else -> stringResource(R.string.task_center_article_history_failed)
+    }
+    val labelColor = when (record.state) {
+        "succeeded" -> MaterialTheme.colorScheme.tertiary
+        "obsolete" -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.error
+    }
+    val meta = buildList {
+        add(taskCenterWhenText(record.atMs, copy))
+        if (record.requests > 0) add(stringResource(R.string.task_center_article_history_requests, record.requests))
+    }.joinToString(" · ")
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
+            .padding(horizontal = Spacing.m, vertical = Spacing.m),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium.editorial(),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                stringResource(R.string.task_center_article_history_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(label, style = MaterialTheme.typography.labelSmall, color = labelColor)
+            if (onOpen != null) {
+                Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (record.state != "succeeded") {
+            Text(
+                stringResource(R.string.task_center_article_failure_reason, taskCenterArticleFailureReason(record.code)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * A real per-article failure. The wake task succeeding never removes it; opening the article is the
+ * safe manual path (no request is replayed from here).
+ */
+@Composable
+internal fun TaskCenterArticleFailureRow(
+    failure: ArticleAiFailureUi,
+    onOpen: (() -> Unit)?,
+) {
+    val copy = taskCenterCopy()
+    val title = failure.articleTitle ?: stringResource(R.string.task_center_article_failure_unknown, failure.articleId)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
+            .padding(horizontal = Spacing.m, vertical = Spacing.m),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium.editorial(),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                stringResource(R.string.task_center_article_failure_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+            if (onOpen != null) {
+                Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Text(
+            stringResource(R.string.task_center_article_failure_reason, taskCenterArticleFailureReason(failure.code)),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            stringResource(R.string.task_center_article_failure_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            taskCenterWhenText(failure.attemptedAtMs, copy),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Blocked queue codes are internal; only the reasons a reader can act on are translated. */
+@Composable
+private fun taskCenterArticleAiBlockedReason(code: String): String = when {
+    code == "configuration" -> stringResource(R.string.task_center_article_ai_blocked_config)
+    code.startsWith("http_401") || code.startsWith("http_403") -> stringResource(R.string.task_center_article_ai_blocked_auth)
+    code.startsWith("http_402") -> stringResource(R.string.task_center_article_ai_blocked_quota)
+    code.startsWith("http_429") -> stringResource(R.string.task_center_article_ai_blocked_rate)
+    else -> code
+}
+
+/** Real failure codes only; an unknown code is shown as is instead of being guessed. */
+@Composable
+private fun taskCenterArticleFailureReason(code: String): String = when {
+    code == "configuration" -> stringResource(R.string.task_center_article_ai_blocked_config)
+    code == "interrupted" -> stringResource(R.string.task_center_article_failure_interrupted)
+    code == "budget" -> stringResource(R.string.task_center_article_failure_budget)
+    code == "incomplete" -> stringResource(R.string.task_center_article_failure_incomplete)
+    code.startsWith("http_401") || code.startsWith("http_403") -> stringResource(R.string.task_center_article_ai_blocked_auth)
+    code.startsWith("http_402") -> stringResource(R.string.task_center_article_ai_blocked_quota)
+    code.startsWith("http_429") -> stringResource(R.string.task_center_article_ai_blocked_rate)
+    code.startsWith("http_5") -> stringResource(R.string.task_center_article_failure_server)
+    code.isBlank() -> stringResource(R.string.task_center_article_failure_unknown_reason)
+    else -> code
+}
+
 @Composable
 internal fun TaskCenterRowDivider() {
     Box(
@@ -393,7 +766,7 @@ internal fun TaskCenterRowDivider() {
 }
 
 @Composable
-private fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: () -> Unit) {
+internal fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: () -> Unit) {
     val copy = taskCenterCopy()
     val row = taskCenterRowText(task, copy.strings)
     val progress = taskCenterProgress(task)
@@ -412,7 +785,10 @@ private fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: ()
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TaskCenterStatusPill(task.status)
+            TaskCenterStatusPill(
+                task.status,
+                yielded = taskCenterIsYield(task.status, task.lastErrorCode, task.lastErrorMessage),
+            )
             Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (row.headline.isNotBlank()) {
@@ -428,7 +804,12 @@ private fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: ()
             )
         }
         Text(
-            taskCenterRowMetaText(task, row.retryAtMs, copy),
+            taskCenterRowMetaText(
+                task,
+                row.retryAtMs,
+                taskCenterIsYield(task.status, task.lastErrorCode, task.lastErrorMessage),
+                copy,
+            ),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -459,7 +840,12 @@ private fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: ()
     }
 }
 
-internal fun taskCenterRowMetaText(task: AsyncTaskListItem, retryAtMs: Long?, copy: TaskCenterCopy): String = buildList {
+internal fun taskCenterRowMetaText(
+    task: AsyncTaskListItem,
+    retryAtMs: Long?,
+    yielded: Boolean,
+    copy: TaskCenterCopy,
+): String = buildList {
     add("#${task.id}")
     val created = taskCenterWhenText(task.createdAt, copy)
     val startedAt = task.startedAt
@@ -474,7 +860,14 @@ internal fun taskCenterRowMetaText(task: AsyncTaskListItem, retryAtMs: Long?, co
         val elapsedEnd = task.finishedAt ?: task.updatedAt
         add(String.format(copy.metaElapsed, taskCenterDurationText((elapsedEnd - startedAt).coerceAtLeast(0L), copy.strings)))
     }
-    retryAtMs?.let { add(String.format(copy.metaRetryAt, taskCenterTimestampText(it, copy.strings))) }
+    retryAtMs?.let {
+        add(
+            String.format(
+                if (yielded) copy.metaNextRound else copy.metaRetryAt,
+                taskCenterTimestampText(it, copy.strings),
+            ),
+        )
+    }
 }.joinToString(" · ")
 
 internal fun taskCenterWhenText(value: Long?, copy: TaskCenterCopy): String {
@@ -583,10 +976,10 @@ private fun TaskCenterMultiSelectDropdown(
 }
 
 @Composable
-internal fun TaskCenterStatusPill(status: String) {
+internal fun TaskCenterStatusPill(status: String, yielded: Boolean = false) {
     val color = taskCenterStatusColor(status)
     Text(
-        asyncTaskStatusDisplayName(status),
+        if (yielded) stringResource(R.string.task_center_status_waiting_next) else asyncTaskStatusDisplayName(status),
         style = MaterialTheme.typography.labelSmall,
         color = color,
         modifier = Modifier

@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -127,6 +128,151 @@ class XFavoritesRssSettingsScreenUiTest {
 
     private val longSecretUrl =
         "https://rss.example.test/private/very/long/path/for/x-bookmarks/feed.xml?account=tester&signature=very-long-secret-token-value-1234567890"
+
+    @Test
+    fun savedAccountSyncsInPlaceAndShowsProgressResultAndFailure() {
+        var syncClicks = 0
+        var cancelClicks = 0
+        var uiState by mutableStateOf(
+            XFavoritesRssSettingsState(
+                sourceId = 7L,
+                isAlreadyRss = true,
+                isSourceLoaded = true,
+                syncSupported = true,
+                statusMessage = "已保存 X 收藏私有 RSS，可直接同步收藏",
+            ),
+        )
+
+        composeRule.setContent {
+            DailySatoriTheme(darkTheme = false) {
+                XFavoritesRssSettingsContent(
+                    state = uiState,
+                    onBack = {},
+                    onUrlChange = { uiState = uiState.copy(urlInput = it, previewSummary = null) },
+                    onPrimaryAction = {},
+                    onImeDone = {},
+                    onSync = { syncClicks += 1 },
+                    onCancelSync = { cancelClicks += 1 },
+                )
+            }
+        }
+
+        // The saved account offers sync first and does not ask for the address again.
+        composeRule.onNodeWithText("同步收藏").assertIsDisplayed()
+        composeRule.onNodeWithText("已保存 X 收藏私有 RSS，可直接同步收藏").assertIsDisplayed()
+        composeRule.onNodeWithTag(SYNC_ACTION_TAG).assertIsEnabled().performClick()
+        assertEquals(1, syncClicks)
+
+        // A running sync shows real progress, refuses a second tap and stays cancellable.
+        uiState = uiState.copy(
+            statusMessage = null,
+            syncWork = XFavoritesSyncSnapshot(
+                taskId = 11L,
+                createdAt = 1L,
+                status = XFavoritesSyncStatus.RUNNING,
+                phase = "import",
+                pagesSeen = 3,
+                maxPages = 10,
+                pagesUnbounded = false,
+                itemsSeen = 30,
+                addedItems = 0,
+                existingItems = 0,
+                historyComplete = false,
+                latestComplete = false,
+            ),
+        )
+        composeRule.onNodeWithText("正在导入收藏文章 · 已读取 3 页 · 30 条").assertIsDisplayed()
+        composeRule.onNodeWithTag(SYNC_ACTION_TAG).assertIsNotEnabled()
+        composeRule.onNodeWithText("取消同步").performScrollTo().performClick()
+        assertEquals(1, cancelClicks)
+
+        // The last result and a failure both stay readable on this page.
+        uiState = uiState.copy(
+            syncWork = XFavoritesSyncSnapshot(
+                taskId = 11L,
+                createdAt = 1L,
+                finishedAt = 2L,
+                status = XFavoritesSyncStatus.SUCCEEDED,
+                phase = "complete",
+                pagesSeen = 6,
+                maxPages = 10,
+                pagesUnbounded = false,
+                itemsSeen = 60,
+                addedItems = 3,
+                existingItems = 12,
+                historyComplete = false,
+                latestComplete = true,
+            ),
+        )
+        composeRule.onNodeWithText("最新收藏已检查 · 新增 3 条 · 已存在 12 条").assertIsDisplayed()
+
+        // A failed run shows the fixed sentence of its trusted code, never stored text.
+        uiState = uiState.copy(
+            syncWork = XFavoritesSyncSnapshot(
+                taskId = 12L,
+                createdAt = 1L,
+                finishedAt = 2L,
+                status = XFavoritesSyncStatus.FAILED,
+                phase = "",
+                pagesSeen = 0,
+                maxPages = 1,
+                pagesUnbounded = false,
+                itemsSeen = 0,
+                addedItems = 0,
+                existingItems = 0,
+                historyComplete = false,
+                latestComplete = false,
+                failureCode = "auth_failed",
+            ),
+        )
+        composeRule.onNodeWithText("X 授权已失效，请重新授权后再同步").performScrollTo().assertIsDisplayed()
+
+        uiState = uiState.copy(
+            syncErrorMessage = "外部收藏同步失败：订阅暂时无法读取",
+            syncWork = null,
+        )
+        composeRule.onNodeWithText("外部收藏同步失败：订阅暂时无法读取").assertIsDisplayed()
+        composeRule.onNodeWithTag(SYNC_ACTION_TAG).assertIsEnabled()
+
+        // A rejected cancel stays visible while the run continues, and cancelling is still offered.
+        uiState = uiState.copy(
+            syncErrorMessage = null,
+            cancelError = "取消请求失败，同步可能仍在继续",
+            syncWork = XFavoritesSyncSnapshot(
+                taskId = 11L,
+                createdAt = 1L,
+                status = XFavoritesSyncStatus.RUNNING,
+                phase = "latest",
+                pagesSeen = 3,
+                maxPages = 10,
+                pagesUnbounded = false,
+                itemsSeen = 30,
+                addedItems = 0,
+                existingItems = 0,
+                historyComplete = false,
+                latestComplete = false,
+            ),
+        )
+        composeRule.onNodeWithText("取消请求失败，同步可能仍在继续 · 正在同步最新收藏")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("取消同步").assertIsEnabled()
+
+        // A disabled source explains itself instead of offering a button that cannot work.
+        uiState = uiState.copy(
+            cancelError = null,
+            syncWork = null,
+            isSourceEnabled = false,
+        )
+        composeRule.onNodeWithText(X_SOURCE_DISABLED_SYNC_REASON).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag(SYNC_ACTION_TAG).assertIsNotEnabled()
+
+        // An unconfirmed draft is excluded from the sync target in plain words.
+        uiState = uiState.copy(isSourceEnabled = true, urlInput = "https://rss.example.test/private/new")
+        composeRule.onNodeWithText("未测试的新地址不会参与同步，同步仍使用已保存的订阅")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
 
     @Test
     fun v6LayoutHandlesNarrowScreenLongUrlFailurePreviewSuccessAndBack() {
@@ -592,26 +738,36 @@ class XFavoritesRssSettingsScreenUiTest {
             composeRule.onNodeWithText("保存中…").assertIsDisplayed()
             assertEquals(1, scheduledSourceIds.size)
 
-            // 3. Release periodic registration -> pops parent ONCE with refreshed source and exact-once registration
+            // 3. Release periodic registration -> the page stays on the saved account with its sync entry,
+            // so the user can sync right there instead of hunting for another menu.
             scheduleRelease.countDown()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
-                runCatching { composeRule.onNodeWithText("父页：X 收藏 · 私有 RSS").assertIsDisplayed() }.isSuccess
+                runCatching {
+                    composeRule.onNodeWithText("已保存 X 收藏私有 RSS，可直接同步收藏").assertIsDisplayed()
+                }.isSuccess
             }
             composeRule.waitForIdle()
             assertEquals(1, sources.getAll().size)
             assertEquals(listOf(sources.getAll().single().id), scheduledSourceIds.toList())
-            assertEquals(1, noticeCount)
-            assertEquals("已保存 X 收藏私有 RSS", lastSavedNotice)
+            composeRule.onNodeWithText("同步收藏").assertIsDisplayed()
+            // This harness wires no sync queue, so the entry is honest about it instead of pretending.
+            composeRule.onNodeWithTag(SYNC_ACTION_TAG).assertIsNotEnabled()
+            assertEquals(0, noticeCount)
+            assertEquals(null, lastSavedNotice)
 
-            // 4. Stale pop/callback from the already-exited X entry is rejected and never pops parent
+            // 4. Leaving explicitly pops once to the refreshed parent row, and a stale pop of that entry is
+            // still rejected so the parent is never popped twice.
+            composeRule.onNodeWithText("内容来源").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("父页：X 收藏 · 私有 RSS").assertIsDisplayed()
             var stalePopResult = true
             composeRule.runOnIdle {
                 stalePopResult = popXFavoritesRssEntry(requireNotNull(capturedNavController), activeEntryId, "陈旧通知")
             }
             composeRule.waitForIdle()
             assertFalse(stalePopResult)
-            assertEquals(1, noticeCount)
-            assertEquals("已保存 X 收藏私有 RSS", lastSavedNotice)
+            assertEquals(0, noticeCount)
+            assertEquals(null, lastSavedNotice)
             composeRule.onNodeWithText("父页：X 收藏 · 私有 RSS").assertIsDisplayed()
             client.close()
         }

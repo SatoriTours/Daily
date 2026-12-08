@@ -15,6 +15,10 @@
     <string name="news_hotnews_fetch_failed_empty">暂未获取榜单，请检查网络或来源</string>
     <string name="news_hotnews_feed_failed">订阅源不可用，请检查订阅地址及所需凭据</string>
     <string name="news_hotnews_configure_source">配置来源</string>
+    <string name="news_hotnews_manage">管理热榜</string>
+    <string name="news_hotnews_platform_settings">平台设置</string>
+    <string name="news_hotnews_failed_platforms_cached">%1$d 个平台更新失败，已保留上次榜单</string>
+    <string name="news_hotnews_failed_platforms">%1$d 个平台更新失败</string>
     <string name="news_hotnews_ai_missing">请先配置资料整理用途的 AI，再重试中文翻译</string>
     <string name="news_hotnews_translation_failed">部分中文翻译未完成，可刷新重试</string>
     <string name="news_hotnews_translation_network_failed">AI 连接异常，部分翻译未完成，请稍后重试</string>

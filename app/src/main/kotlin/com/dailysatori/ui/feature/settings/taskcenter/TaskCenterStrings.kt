@@ -11,6 +11,7 @@ internal data class TaskCenterStrings(
     val waiting: String,
     val running: String,
     val retryingTitle: String,
+    val yieldedWaiting: String,
     val retryingDetail: String,
     val failedTitle: String,
     val failedDetail: String,

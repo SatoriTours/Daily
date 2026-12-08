@@ -88,6 +88,8 @@ data class AsyncTaskListItem(
     val runAfterMs: Long? = null,
     val attemptCount: Long = 0,
     val payloadJson: String = "",
+    /** Empty for a normal yield between rounds; only a real failure carries a code. */
+    val lastErrorCode: String = "",
 )
 
 data class AsyncTaskBatchProgress(

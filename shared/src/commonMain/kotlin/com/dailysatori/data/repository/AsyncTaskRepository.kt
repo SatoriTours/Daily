@@ -339,14 +339,24 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         return q.selectLastInsertedAsyncTaskBatchId().executeAsOne()
     }
 
-    fun observeTaskOverview(failedSince: Long): Flow<AsyncTaskOverview> =
-        q.selectAsyncTaskOverview(failedSince) { active, failed, current, total ->
+    fun observeTaskOverview(failedSince: Long, excludeArticleAiWakes: Boolean = false): Flow<AsyncTaskOverview> =
+        q.selectAsyncTaskOverview(
+            excludeWakes = if (excludeArticleAiWakes) 1 else 0,
+            failedSince = failedSince,
+        ) { active, failed, current, total ->
             AsyncTaskOverview(active, failed, current ?: 0L, total ?: 0L)
         }
             .asFlow().mapToOne(Dispatchers.IO)
 
-    fun observeTasksNeedingAttention(failedSince: Long): Flow<List<AsyncTaskListItem>> =
-        q.selectAsyncTasksNeedingAttention(failedSince, mapper = ::AsyncTaskListItem)
+    fun observeTasksNeedingAttention(
+        failedSince: Long,
+        excludeArticleAiWakes: Boolean = false,
+    ): Flow<List<AsyncTaskListItem>> =
+        q.selectAsyncTasksNeedingAttention(
+            failedSince,
+            if (excludeArticleAiWakes) 1 else 0,
+            mapper = ::AsyncTaskListItem,
+        )
             .asFlow().mapToList(Dispatchers.IO)
 
     fun acknowledgeFailure(taskId: Long, updatedAt: Long) = q.transaction {
@@ -356,7 +366,11 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         q.upsertSetting("async_task_failure_seen:$taskId", updatedAt.toString(), now, now)
     }
 
-    fun observeTaskCenter(filter: AsyncTaskFilter, limit: Int = DEFAULT_TASK_CENTER_LIMIT): Flow<AsyncTaskCenterPage> {
+    fun observeTaskCenter(
+        filter: AsyncTaskFilter,
+        limit: Int = DEFAULT_TASK_CENTER_LIMIT,
+        excludeArticleAiWakes: Boolean = false,
+    ): Flow<AsyncTaskCenterPage> {
         val requestedLimit = limit.coerceAtLeast(1)
         val types = filter.types.ifEmpty { setOf("") }
         val statuses = filter.statuses.ifEmpty { setOf("") }
@@ -368,6 +382,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             showTerminal = if (filter.showTerminal) 1 else 0,
             updatedSince = filter.updatedSince ?: Long.MIN_VALUE,
             limit = requestedLimit.toLong(),
+            excludeWakes = if (excludeArticleAiWakes) 1 else 0,
             mapper = ::AsyncTaskListItem,
         )
             .asFlow()
@@ -380,6 +395,33 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
                 )
             }
     }
+
+    /** Count of the same filtered rows the page uses, so a badge never counts rows the list hides. */
+    fun observeTaskCenterCount(
+        filter: AsyncTaskFilter,
+        excludeArticleAiWakes: Boolean = true,
+    ): Flow<Long> {
+        val types = filter.types.ifEmpty { setOf("") }
+        val statuses = filter.statuses.ifEmpty { setOf("") }
+        return q.selectAsyncTaskCountForTaskCenterFiltered(
+            includeAllTypes = if (filter.types.isEmpty()) 1 else 0,
+            types = types,
+            includeAllStatuses = if (filter.statuses.isEmpty()) 1 else 0,
+            statuses = statuses,
+            showTerminal = if (filter.showTerminal) 1 else 0,
+            updatedSince = filter.updatedSince ?: Long.MIN_VALUE,
+            excludeWakes = if (excludeArticleAiWakes) 1 else 0,
+        ).asFlow().mapToOne(Dispatchers.IO)
+    }
+
+    /**
+     * All rows of one family of queue keys in a single read, so a caller never has to merge separately
+     * observed history into its own idea of the current state.
+     */
+    fun observeByUniqueKeys(uniqueKeys: Collection<String>): Flow<List<Async_task>> =
+        q.selectAsyncTasksByUniqueKeys(uniqueKeys)
+            .asFlow()
+            .mapToList(Dispatchers.IO)
 
     fun observeLatestByUniqueKey(uniqueKey: String): Flow<Async_task?> =
         q.selectAsyncTaskByUniqueKey(uniqueKey)
@@ -537,6 +579,18 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
 
     fun activeCancellationSnapshot(): AsyncTaskCancellationSnapshot = q.transactionWithResult {
         AsyncTaskCancellationSnapshot(activeCancellationTargets(), articleAiWakeRevision)
+    }
+
+    /**
+     * Preview limited to the article reading queue. Cancelling this snapshot reuses the same revision
+     * guard as the all-tasks preview, so a wake reused by a newer request is skipped while every other
+     * task type stays untouched.
+     */
+    fun articleAiCancellationSnapshot(): AsyncTaskCancellationSnapshot = q.transactionWithResult {
+        AsyncTaskCancellationSnapshot(
+            activeCancellationTargets().filter { it.type == AsyncTaskType.article_ai.name },
+            articleAiWakeRevision,
+        )
     }
 
     private fun activeCancellationTargets(): List<AsyncTaskCancellationTarget> =

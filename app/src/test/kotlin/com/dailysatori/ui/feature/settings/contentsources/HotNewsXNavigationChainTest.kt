@@ -101,7 +101,12 @@ class HotNewsXNavigationChainTest {
 
         assertTrue(routes.contains("data class HotNewsSettingsRoute(val platform: String? = null, val adding: Boolean = false)"))
         assertTrue(navHost.contains("measuredDestination<HotNewsSettingsRoute>"))
-        assertTrue(navHost.contains("onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute()) }"))
+        assertTrue(
+            navHost.contains(
+                "onOpenHotNewsSettings = { platformKey -> navController.navigate(HotNewsSettingsRoute(platform = platformKey)) }",
+            ),
+            "the reading page must open the failing platform's own settings",
+        )
         assertFalse(hotNewsContent.contains("HotNewsSettingsScreen("))
         assertEquals(2, Regex("""onOpenHotNewsSettings\s*=""").findAll(homeScreen).count())
     }

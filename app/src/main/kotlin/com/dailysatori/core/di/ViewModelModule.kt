@@ -379,6 +379,13 @@ val viewModelModule: Module = module {
             rssService = get(),
             onSchedulePeriodicSync = get<com.dailysatori.core.worker.ExternalFavoriteSyncScheduler>()::enqueuePeriodic,
             xOAuthCoordinator = get(),
+            manualSync = com.dailysatori.core.worker.SchedulerExternalFavoriteManualSync(
+                get<com.dailysatori.core.worker.ExternalFavoriteSyncScheduler>(),
+                get(),
+            ),
+            syncStatuses = com.dailysatori.ui.feature.settings.contentsources.AsyncTaskXFavoritesSyncStatuses(
+                get(),
+            ),
         )
     }
     viewModel {
