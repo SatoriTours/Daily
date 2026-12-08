@@ -1237,11 +1237,21 @@ class XFavoritesRssTransportTest {
             }
             val sourceId = rssSource(fixture)
 
+            val fourthPage = CompletableDeferred<Unit>()
+            val releaseFourth = CompletableDeferred<Unit>()
+            fixture.beforeRespond = { url ->
+                if (fixture.requestUrls.size == 4 && !fourthPage.isCompleted) {
+                    fourthPage.complete(Unit)
+                    releaseFourth.await()
+                }
+            }
             val job = async { fixture.sync(sourceId) }
-            while (fixture.requestUrls.size < 4) yield()
+            assertNotNull(withTimeoutOrNull(5_000) { fourthPage.await() },
+                "the fourth page must be requested before the test cancels")
             job.cancelAndJoin()
+            releaseFourth.complete(Unit)
 
-            assertTrue(job.isCancelled)
+            assertTrue(job.isCancelled, "cancelling between batches must really cancel the running sync")
             assertTrue(fixture.items.getBySource(sourceId).size >= 3, "completed pages stay stored after cancellation")
 
             val alreadyStored = fixture.items.getBySource(sourceId).size
@@ -1414,6 +1424,8 @@ class XFavoritesRssTransportTest {
     ) {
         val requestUrls = mutableListOf<String>()
         val authorizations = mutableListOf<String?>()
+        /** Test-only gate: lets a test cancel deterministically around a specific request. */
+        var beforeRespond: suspend (String) -> Unit = {}
 
         /** Per-address documents and statuses, for a subscription that declares its own pages. */
         val pageBodies = mutableMapOf<String, String>()
@@ -1427,6 +1439,7 @@ class XFavoritesRssTransportTest {
                 extraHeaders.forEach { (name, value) -> append(name, value) }
             }
             val url = request.url.toString()
+            beforeRespond(url)
             val status = pageStatuses[url] ?: status
             if (contentChannel != null) respond(contentChannel, status, responseHeaders)
             else respond(pageBodies[url] ?: body(), status, responseHeaders)

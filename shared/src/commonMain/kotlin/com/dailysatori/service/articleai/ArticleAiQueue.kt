@@ -187,7 +187,7 @@ class ArticleAiQueue(
                 // lease must stop before spending another request on a run that no longer owns the task.
                 currentCoroutineContext().ensureActive()
                 if (lease != null && !tasks.hasRunningLease(lease.taskId, lease.owner)) {
-                    throw CancellationException("Article run lease lost")
+                    throw ArticleRunLeaseLostException()
                 }
                 check(current(job) != null) { "Article source changed" }
                 remote.request(config, mode, input).also { usages += it.usage }
@@ -195,7 +195,7 @@ class ArticleAiQueue(
             // A cancellation or lease loss after the last request must not be written as success.
             currentCoroutineContext().ensureActive()
             if (lease != null && !tasks.hasRunningLease(lease.taskId, lease.owner)) {
-                throw CancellationException("Article run lease lost")
+                throw ArticleRunLeaseLostException()
             }
             fenced(lease) {
                 val valid = current(job) != null
@@ -207,6 +207,11 @@ class ArticleAiQueue(
         } catch (cancelled: CancellationException) {
             repo.transaction { repo.audit(auditId, "interrupted"); repo.finish(job, "failed", "interrupted") }
             throw cancelled
+        } catch (leaseLost: ArticleRunLeaseLostException) {
+            // The business lease disappeared (cancel/expiry). This is a normal interrupted finish, not
+            // a structured coroutine cancellation: finish the job and let the runner observe the lost lease.
+            repo.transaction { repo.audit(auditId, "interrupted"); repo.finish(job, "failed", "interrupted") }
+            return job.id
         } catch (error: Exception) {
             fenced(lease) {
                 if (current(job) == null) {
@@ -241,6 +246,9 @@ class ArticleAiQueue(
     private fun <T> fenced(lease: AsyncTaskExecutionLease?, block: () -> T): T? =
         repo.transaction { if (lease == null || tasks.hasRunningLease(lease.taskId, lease.owner)) block() else null }
 }
+
+/** A lost execution lease is a business interruption; structured coroutine cancellation stays separate. */
+private class ArticleRunLeaseLostException : Exception("Article run lease lost")
 
 internal suspend fun requestFullArticleReading(
     limits: ArticleModelLimits,
