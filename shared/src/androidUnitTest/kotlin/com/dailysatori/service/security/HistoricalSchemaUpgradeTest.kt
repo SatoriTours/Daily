@@ -530,6 +530,19 @@ class HistoricalSchemaUpgradeTest {
         if (version >= 63) {
             driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN config_generation INTEGER NOT NULL DEFAULT 0", 0)
         }
+        if (version >= 64) {
+            // Same shape as the production v63 -> v64 migration and the shipped schema, so a historical
+            // sample at this version validates against the real table instead of a weaker rule.
+            driver.execute(
+                null,
+                "CREATE TABLE IF NOT EXISTS x_timeline_credential (" +
+                    "remote_source_id INTEGER PRIMARY KEY REFERENCES remote_news_source(id) ON DELETE CASCADE, " +
+                    "account_id TEXT NOT NULL DEFAULT '', account_name TEXT NOT NULL DEFAULT '', " +
+                    "auth_json TEXT NOT NULL DEFAULT '', cursor TEXT NOT NULL DEFAULT '', " +
+                    "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+                0,
+            )
+        }
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }
