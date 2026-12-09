@@ -43,6 +43,24 @@ class GitHubStarsConnector(
         supportsRefreshToken = false,
     )
 
+    /**
+     * Resolves a public GitHub account without a credential. Only public profile fields are read, so a
+     * mistyped or private-only identity is refused instead of creating a source that can never sync.
+     */
+    suspend fun resolvePublicAccount(login: String): GitHubAccount {
+        val clean = login.trim().removePrefix("@")
+        require(clean.isNotBlank()) { "请填写 GitHub 用户名" }
+        val response = httpClient().get("$apiBaseUrl/users/$clean") { githubHeaders(null) }
+        val body = response.bodyAsText()
+        validateResponse(response.status.value, body, response.headers[GITHUB_RATE_LIMIT_RESET])
+        val root = json.parseToJsonElement(body).jsonObject
+        return GitHubAccount(
+            id = root.string("id") ?: error("GitHub 用户响应缺少 id"),
+            login = root.string("login") ?: error("GitHub 用户响应缺少 login"),
+            name = root.string("name").orEmpty(),
+        )
+    }
+
     suspend fun resolveAccount(accessToken: String): GitHubAccount {
         val token = accessToken.trim().takeIf(String::isNotBlank)
             ?: throw IllegalArgumentException("GitHub Token 不能为空")
@@ -78,16 +96,26 @@ class GitHubStarsConnector(
         sinceExternalId: String?,
     ): FavoriteFetchPage {
         if (source.usesGitHubRssTransport()) return fetchRssPage(source)
-        val token = githubAccessToken(source.auth_json)
-            ?: throw FavoriteAuthException(401, "GitHub Token 缺失，请重新连接")
+        // A public source reads another account's public stars through the same official endpoint
+        // shape, without any credential. No token is required, and no private data is requested.
+        val publicLogin = if (source.usesGitHubPublicTransport()) {
+            githubPublicLogin(source.config_json) ?: error("GitHub 公开收藏缺少账号名")
+        } else {
+            null
+        }
+        val token = if (publicLogin != null) {
+            ""
+        } else {
+            githubAccessToken(source.auth_json) ?: throw FavoriteAuthException(401, "GitHub Token 缺失，请重新连接")
+        }
         val page = cursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1
         val size = pageSize.coerceIn(1, capabilities.maxPageSize)
-        val url = "$apiBaseUrl/user/starred"
+        val url = if (publicLogin != null) "$apiBaseUrl/users/$publicLogin/starred" else "$apiBaseUrl/user/starred"
         val requestId = DiagnosticLog.newId()
         httpLogger.logRequest(taskId, "github_stars", "GET", url, mapOf("page" to page.toString(), "per_page" to size.toString()),
             requestId = requestId, attempt = 1)
         val response = httpClient().get(url) {
-            githubHeaders(token, GITHUB_STAR_ACCEPT)
+            githubHeaders(token.takeIf { it.isNotBlank() }, GITHUB_STAR_ACCEPT)
             parameter("page", page)
             parameter("per_page", size)
             parameter("sort", "created")
@@ -200,7 +228,7 @@ class GitHubStarsConnector(
 
     private suspend fun fetchReadme(fullName: String, token: String): String {
         val response = httpClient().get("$apiBaseUrl/repos/$fullName/readme") {
-            githubHeaders(token, GITHUB_RAW_ACCEPT)
+            githubHeaders(token.takeIf { it.isNotBlank() }, GITHUB_RAW_ACCEPT)
         }
         return when (response.status.value) {
             in 200..299 -> response.bodyAsText()
@@ -241,8 +269,9 @@ internal fun githubAccessToken(authJson: String): String? = runCatching {
     json.parseToJsonElement(authJson).jsonObject.string("access_token")?.takeIf(String::isNotBlank)
 }.getOrNull()
 
-private fun io.ktor.client.request.HttpRequestBuilder.githubHeaders(token: String, accept: String = GITHUB_JSON_ACCEPT) {
-    bearerAuth(token)
+/** An absent token is a real unauthenticated read, used only for public starred repositories. */
+private fun io.ktor.client.request.HttpRequestBuilder.githubHeaders(token: String?, accept: String = GITHUB_JSON_ACCEPT) {
+    if (token != null) bearerAuth(token)
     header("Accept", accept)
 }
 

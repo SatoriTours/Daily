@@ -47,6 +47,7 @@ class HotNewsServiceTest {
                     <description>Body</description></item></channel></rss>""")
             })
             val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+            store.configure(HotNewsPlatform.V2EX, true, HotNewsPlatform.V2EX.defaultFeedUrl)
             val service = HotNewsService(HotNewsClient(http), store, { items ->
                 translations++
                 items.map { it.copy(chineseTitle = "一个个人阅读工具", chineseSummary = "整理个人阅读资料") }
@@ -165,6 +166,8 @@ class HotNewsServiceTest {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
             val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+            store.configure(HotNewsPlatform.V2EX, true, HotNewsPlatform.V2EX.defaultFeedUrl)
+            store.configure(HotNewsPlatform.HACKER_NEWS, true, HotNewsPlatform.HACKER_NEWS.defaultFeedUrl)
             val now = Clock.System.now().toEpochMilliseconds()
             val body = "这是来源中真实可阅读的文章正文，说明了工具如何保存资料，以及整理阅读内容和导出文档的具体方式。"
             val readable = HotNewsItem("8", HotNewsPlatform.V2EX, 1, "本地阅读工具", "https://v2ex.com/t/8", originalContent = body)
@@ -188,6 +191,7 @@ class HotNewsServiceTest {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
             val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+            store.configure(HotNewsPlatform.V2EX, true, HotNewsPlatform.V2EX.defaultFeedUrl)
             val cached = HotNewsItem("8", HotNewsPlatform.V2EX, 1, "阅读工具", "https://v2ex.com/t/8")
             store.save(HotNewsBoard(HotNewsPlatform.V2EX, listOf(cached), 1000))
             HttpClient(MockEngine { throw CancellationException("cancelled") }).use { http ->

@@ -76,26 +76,43 @@ class ExternalFavoriteSyncTaskHandler(
             AsyncTaskExecutionResult.Success()
         } catch (error: CancellationException) {
             throw error
-        } catch (error: FavoriteRssRequiredException) {
-            AsyncTaskExecutionResult.PermanentFailure("rss_required", error.message.orEmpty().ifBlank { "待配置收藏 RSS" })
-        } catch (error: XFavoriteAuthException) {
-            AsyncTaskExecutionResult.PermanentFailure("auth_failed", error.message.orEmpty().ifBlank { "X 授权失败" })
-        } catch (error: XFavoriteRateLimitException) {
-            AsyncTaskExecutionResult.RetryableFailure(
-                code = "rate_limited",
-                message = error.message.orEmpty().ifBlank { "X 请求达到限流" },
-                retryAfterMs = error.rateLimitResetAt?.let { it + 60_000L },
-            )
-        } catch (error: IllegalArgumentException) {
-            AsyncTaskExecutionResult.PermanentFailure("invalid_source", error.message.orEmpty().ifBlank { "外部收藏来源无效" })
+        } catch (error: com.dailysatori.service.contentsource.SyncOwnership.Lost) {
+            // The source changed under this run: its old 401/429 belongs to no current task, so it is
+            // neither reported as a failure nor scheduled for retry. The run simply ends.
+            AsyncTaskExecutionResult.Success()
         } catch (error: Exception) {
-            AsyncTaskExecutionResult.RetryableFailure("sync_failed", error.message.orEmpty().ifBlank { "外部收藏同步失败" })
+            externalFavoriteSyncFailureResult(error)
+                ?: AsyncTaskExecutionResult.RetryableFailure(
+                    "sync_failed", error.message.orEmpty().ifBlank { "外部收藏同步失败" },
+                )
         }
     }
 
     companion object {
         const val TYPE = "external_favorite_sync"
     }
+}
+
+/**
+ * Classification of one failed content-source sync, by the provider-neutral base types: the private RSS
+ * transport and the native API share these, so a valid RSS 401 is a permanent auth failure and a 429 is
+ * retryable exactly like the API's. A plain network/provider failure returns null and stays the generic
+ * retryable failure. Ownership loss and cancellation are handled before this function and never reach it.
+ */
+internal fun externalFavoriteSyncFailureResult(error: Throwable): AsyncTaskExecutionResult? = when (error) {
+    is com.dailysatori.service.externalfavorites.FavoriteRssRequiredException ->
+        AsyncTaskExecutionResult.PermanentFailure("rss_required", error.message.orEmpty().ifBlank { "待配置收藏 RSS" })
+    is com.dailysatori.service.externalfavorites.FavoriteAuthException ->
+        AsyncTaskExecutionResult.PermanentFailure("auth_failed", error.message.orEmpty().ifBlank { "收藏来源授权失败" })
+    is com.dailysatori.service.externalfavorites.FavoriteRateLimitException ->
+        AsyncTaskExecutionResult.RetryableFailure(
+            code = "rate_limited",
+            message = error.message.orEmpty().ifBlank { "收藏来源请求达到限流" },
+            retryAfterMs = error.rateLimitResetAt?.let { it + 60_000L },
+        )
+    is IllegalArgumentException ->
+        AsyncTaskExecutionResult.PermanentFailure("invalid_source", error.message.orEmpty().ifBlank { "外部收藏来源无效" })
+    else -> null
 }
 
 internal fun externalFavoriteCompletionMessage(progress: FavoriteSyncProgress): String {

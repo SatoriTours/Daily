@@ -12,8 +12,10 @@ import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.contentsource.ContentSourceKind
 import com.dailysatori.service.contentsource.ContentSourceLinkService
+import com.dailysatori.service.contentsource.ContentSourceRemovalService
 import com.dailysatori.service.contentsource.ContentSourceRegistry
 import com.dailysatori.service.contentsource.LogicalContentSource
+import com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.service.contentsource.transportLabel
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
@@ -33,14 +35,9 @@ import kotlinx.coroutines.withContext
 data class ContentSourcesSettingsState(
     /** News subscriptions and favorite accounts; platform feeds live in [platforms]. */
     val sources: List<LogicalContentSource> = emptyList(),
-    /** Every hot-list platform, including ones never configured, so the menu needs no search. */
+    /** Only the hot-list platforms the user added; an unadded platform is never a row. */
     val platforms: List<PlatformSourceUi> = emptyList(),
-    val hotNewsEnabledCount: Int = 0,
-    val hotNewsTotalCount: Int = HotNewsPlatform.entries.size,
-    val hasExternalFavorites: Boolean = false,
     val notice: ContentSourceNotice? = null,
-    /** Platform whose inline switch is being saved, so the row can show real progress. */
-    val togglingPlatformKey: String? = null,
     /** Cheap row hints: whether an unlinked counterpart of this kind exists at all. */
     val canLinkAccountRow: Boolean = false,
     val canLinkNewsRow: Boolean = false,
@@ -48,12 +45,16 @@ data class ContentSourcesSettingsState(
     val platformsToAdd: List<HotNewsPlatform> = emptyList(),
 )
 
-/** One hot-list platform row: its real configuration, never a placeholder for an unread board. */
+/** One added hot-list platform row: its real configuration, never a placeholder for an unread board. */
 data class PlatformSourceUi(
     val platformKey: String,
+    /** The name the user gave this source; the platform name is only the fallback. */
     val title: String,
     val enabled: Boolean,
+    /** True when this row already knows how to read its platform (a feed address or official ranking). */
     val hasFeed: Boolean,
+    /** RSS or the platform's official public ranking; the row never hides which one is active. */
+    val modeKey: String,
     val itemCount: Long,
     val statusKey: String,
     val needsAttention: Boolean,
@@ -77,6 +78,7 @@ class ContentSourcesSettingsViewModel(
     private val remoteArticleRepo: RemoteArticleSyncRepository,
     private val linkRepo: ContentSourceLinkRepository,
     private val linkService: ContentSourceLinkService,
+    private val removalService: ContentSourceRemovalService,
     private val historyRepo: RemoteFeedHistoryRepository,
     private val hotNewsService: HotNewsService? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -117,6 +119,8 @@ class ContentSourcesSettingsViewModel(
             if (externalId in linkedExternal) return emptyList()
             remoteNewsSourceRepo.getAll()
                 .filter { it.id !in linkedRemote }
+                // Only a real news subscription can be the other side of a link; never a timeline.
+                .filter { it.purpose == REMOTE_SOURCE_PURPOSE_NEWS }
                 .map { source ->
                     LinkCandidateUi(
                         remoteSourceId = source.id,
@@ -188,57 +192,83 @@ class ContentSourcesSettingsViewModel(
     }
 
     /**
-     * Platform feeds are configured in the hot-news preferences, not in the article store. Every platform
-     * stays visible, configured or not, so the content menu can find and open it without searching; a
-     * row only claims a saved feed when one really exists.
+     * Platform feeds are configured in the hot-news preferences, not in the article store. Only a
+     * platform the user added is a row: an unadded platform has no configuration, is never fetched, and
+     * must not appear as a placeholder.
      */
-    private fun platformRows(): List<PlatformSourceUi> = platformSourceRows(
-        platforms = HotNewsPlatform.entries,
-        preferences = hotNewsService?.preferences?.value ?: HotNewsSourcePreferences(),
-        boards = hotNewsService?.boards?.value.orEmpty(),
-    )
+    private fun platformRows(): List<PlatformSourceUi> {
+        val preferences = hotNewsService?.preferences?.value ?: HotNewsSourcePreferences()
+        return platformSourceRows(
+            platforms = preferences.addedPlatforms(HotNewsPlatform.entries),
+            preferences = preferences,
+            boards = hotNewsService?.boards?.value.orEmpty(),
+        )
+    }
 
-    /**
-     * Enables or disables one platform in place. The saved feed address is never rewritten, and the
-     * result is reported only after the preference really changed.
-     */
-    fun setPlatformEnabled(platformKey: String, enabled: Boolean) {
+    /** Removes one added platform: its configuration goes, the sync stops, cached content stays. */
+    fun removePlatform(platformKey: String) {
         val service = hotNewsService ?: return
         val platform = HotNewsPlatform.entries.firstOrNull { it.key == platformKey } ?: return
-        val config = service.preferences.value.source(platform)
-        if (config.feedUrl.isBlank()) {
-            showNotice("content_sources.status.needs_feed")
-            return
-        }
-        if (_state.value.togglingPlatformKey != null) return
-        _state.update { it.copy(togglingPlatformKey = platformKey) }
         viewModelScope.launch {
-            val saved = runCatching {
-                withContext(ioDispatcher) { service.configure(platform, enabled, config.feedUrl) }
-            }.isSuccess
-            _state.update {
-                it.copy(
-                    togglingPlatformKey = null,
-                    notice = ContentSourceNotice(
-                        when {
-                            !saved -> "content_sources.notice.platform_failed"
-                            enabled -> "content_sources.notice.platform_enabled"
-                            else -> "content_sources.notice.platform_disabled"
-                        },
-                        platform.displayName.takeIf { saved },
-                    ),
-                )
+            val removed = runCatching { withContext(ioDispatcher) { service.remove(platform) } }.isSuccess
+            load()
+            showNotice(
+                if (removed) "content_sources.notice.platform_removed" else "content_sources.notice.platform_failed",
+                platform.displayName.takeIf { removed },
+            )
+        }
+    }
+
+    /** The label is only a display name: it never takes part in identifying the source. */
+    fun renamePlatform(platformKey: String, name: String) {
+        val service = hotNewsService ?: return
+        val platform = HotNewsPlatform.entries.firstOrNull { it.key == platformKey } ?: return
+        val trimmed = name.trim().takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            withContext(ioDispatcher) {
+                val config = service.preferences.value.source(platform)
+                // Renaming is a label change only: the stored way of reading the platform is kept.
+                service.configure(platform, config.enabled, config.feedUrl, trimmed, config.mode)
             }
             load()
+            showNotice("content_sources.notice.renamed")
         }
     }
 
     /** Platforms that are not in the list yet, so the add entry never offers a duplicate row. */
     fun platformsToAdd(): List<HotNewsPlatform> {
-        val configured = hotNewsService?.preferences?.value?.sources.orEmpty()
-        return HotNewsPlatform.entries.filter { platform ->
-            val config = configured[platform.key] ?: return@filter true
-            !config.enabled && config.feedUrl.isBlank()
+        val preferences = hotNewsService?.preferences?.value ?: return HotNewsPlatform.entries
+        return HotNewsPlatform.entries.filter { !preferences.isAdded(it) }
+    }
+
+    /**
+     * Renames one logical source. A linked pair keeps one name, so both stored sides are renamed; the
+     * account, its credentials and every collected item stay as they are.
+     */
+    fun rename(row: LogicalContentSource, name: String) {
+        val trimmed = name.trim().takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            withContext(ioDispatcher) {
+                row.externalSourceId?.let { favoriteSourceRepo.rename(it, trimmed) }
+                row.remoteSourceId?.let { remoteNewsSourceRepo.rename(it, trimmed) }
+            }
+            load()
+            showNotice("content_sources.notice.renamed")
+        }
+    }
+
+    /**
+     * Removes one logical source from the list and stops its sync. Both persisted sides of a linked row
+     * are marked, and every stored article and favorite item stays; nothing is revived later.
+     */
+    fun remove(row: LogicalContentSource) {
+        viewModelScope.launch {
+            withContext(ioDispatcher) {
+                // One transaction: the association and both stored sides change together.
+                removalService.remove(row.externalSourceId, row.remoteSourceId)
+            }
+            load()
+            showNotice("content_sources.notice.removed")
         }
     }
 
@@ -260,26 +290,20 @@ class ContentSourcesSettingsViewModel(
         val linkedRemote = links.map { it.remote_source_id }.toSet()
         val unlinkedExternal = favoriteSourceRepo.getAll().count { it.id !in linkedExternal }
         val unlinkedRemote = remoteNewsSourceRepo.getAll().count { it.id !in linkedRemote }
-        val prefs = hotNewsService?.preferences?.value
-        val enabledHotNews = prefs?.let { p -> HotNewsPlatform.entries.count { p.source(it).enabled } } ?: 0
         return ContentSourcesSettingsState(
             sources = sources,
             platforms = platforms,
-            hotNewsEnabledCount = enabledHotNews,
-            hotNewsTotalCount = HotNewsPlatform.entries.size,
-            hasExternalFavorites = sources.any { it.externalSourceId != null },
             canLinkAccountRow = unlinkedRemote > 0,
             canLinkNewsRow = unlinkedExternal > 0,
             platformsToAdd = platformsToAdd(),
-            togglingPlatformKey = _state.value.togglingPlatformKey,
         )
     }
 }
 
 /**
- * Every platform becomes a row, whatever its configuration state, so the content menu can find and open
- * an unused or disabled board without + or search. A feed counts only when a real address exists, either
- * the stored one or the platform's built-in default.
+ * One row per platform the user added. The title is the name the user gave it and only falls back to the
+ * platform's own name; a row without a stored address is a real row the user must still finish, not a
+ * placeholder for an unused platform.
  */
 internal fun platformSourceRows(
     platforms: List<HotNewsPlatform>,
@@ -290,18 +314,22 @@ internal fun platformSourceRows(
     return platforms.map { platform ->
         val config = preferences.source(platform)
         val board = byPlatform[platform]
+        val official = config.usesOfficialRanking(platform)
+        val configured = official || config.feedUrl.isNotBlank()
         PlatformSourceUi(
             platformKey = platform.key,
-            title = platform.displayName,
+            // A default name still says what the row is ("GitHub 热点"); a user name is never rewritten.
+            title = config.name.ifBlank { platform.hotListTitle },
             enabled = config.enabled,
-            hasFeed = config.feedUrl.isNotBlank(),
+            hasFeed = configured,
+            modeKey = if (official) "content_sources.type_official" else "content_sources.type_rss",
             itemCount = board?.items?.size?.toLong() ?: 0L,
             statusKey = when {
-                config.feedUrl.isBlank() -> ContentSourceRegistry.STATUS_NEEDS_FEED
+                !configured -> ContentSourceRegistry.STATUS_NEEDS_FEED
                 config.enabled -> ContentSourceRegistry.STATUS_ENABLED
                 else -> ContentSourceRegistry.STATUS_DISABLED
             },
-            needsAttention = config.feedUrl.isBlank() || board?.error != null,
+            needsAttention = !configured || board?.error != null,
         )
     }
 }
@@ -330,7 +358,7 @@ internal fun LogicalContentSource.opensExternalDetail(): Boolean = when {
 
 internal fun LogicalContentSource.kindLabel(): String = when (kind) {
     ContentSourceKind.X_FAVORITES -> "X 收藏"
-    ContentSourceKind.X_TIMELINE -> "时间线"
+    ContentSourceKind.X_TIMELINE -> "X 时间轴"
     ContentSourceKind.GITHUB_STARS -> "GitHub Stars"
     ContentSourceKind.NEWS_FEED -> "新闻"
     ContentSourceKind.PLATFORM_FEED -> "平台 RSS"

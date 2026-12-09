@@ -195,7 +195,7 @@ class RemoteNewsHistorySettingsTest {
 
         val viewModel = settingsViewModelSource()
         // The first-import range is written with the new subscription, never re-applied on edit.
-        assertTrue(viewModel.contains("sourceRepo.saveMode("))
+        assertTrue(viewModel.contains("sourceRepo.saveModeChecked("))
         assertTrue(viewModel.contains("historyRepo.start(id, RemoteFeedHistoryStrategy.ALL_HISTORY"))
         assertTrue(viewModel.contains("historyRepo.pause(id, nowMillis())"))
         assertTrue(viewModel.contains("historyRepo.resume(id, nowMillis())"))

@@ -1402,7 +1402,7 @@ settings_design:
   tools: "Tools & connections"
   tools_hint: "MCP · Web"
   sources: "Content management"
-  sources_hint: "Hot lists · Subscriptions · Favorites"
+  sources_hint: "Add, rename and remove your own sources"
   storage: "Data management"
   storage_hint: "Backup · Restore"
   privacy: "Privacy"

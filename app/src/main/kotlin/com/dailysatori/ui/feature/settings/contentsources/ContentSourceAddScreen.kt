@@ -47,26 +47,41 @@ internal enum class ContentSourcePreset(
     val titleKey: String,
     val detailKey: String,
     val transports: List<ContentTransportMode>,
+    /**
+     * Why this source has no public unauthenticated entry, so no such option is offered. Null when the
+     * entry is a user-provided service or address, where the question does not apply.
+     */
+    val noPublicEntryReasonKey: String?,
 ) {
     X_FAVORITES(
         "content_sources.add_x",
         "content_sources.add_x_detail",
         listOf(ContentTransportMode.API, ContentTransportMode.RSS),
+        "content_sources.type_reason_x",
+    ),
+    X_TIMELINE(
+        "content_sources.add_timeline",
+        "content_sources.add_timeline_detail",
+        listOf(ContentTransportMode.API, ContentTransportMode.RSS),
+        "content_sources.type_reason_x_timeline",
     ),
     GITHUB_STARS(
         "content_sources.add_github",
         "content_sources.add_github_detail",
         listOf(ContentTransportMode.API, ContentTransportMode.RSS),
+        "content_sources.type_reason_github_stars",
     ),
     NEWS_SERVICE(
         "content_sources.add_news",
         "content_sources.add_news_detail",
         listOf(ContentTransportMode.API, ContentTransportMode.RSS),
+        null,
     ),
     CUSTOM_FEED(
         "content_sources.add_custom",
         "content_sources.add_custom_detail",
         listOf(ContentTransportMode.RSS),
+        null,
     ),
     ;
 
@@ -89,16 +104,28 @@ internal val ContentTransportMode.choiceTitleKey: String
 internal fun ContentSourceAddScreen(
     onBack: () -> Unit,
     onConfirm: (ContentSourcePreset, ContentTransportMode) -> Unit,
-    /** Platform feeds the user does not have yet; they have no protocol choice of their own. */
+    /** Platforms the user does not have yet; each one opens its own way of reading. */
     platformsToAdd: List<HotNewsPlatform> = emptyList(),
-    onPickPlatform: (String) -> Unit = {},
+    onPickPlatform: (String, Boolean) -> Unit = { _, _ -> },
+    /** Reads a public GitHub account's stars through the official endpoint without any credential. */
+    onAddPublicGithub: (() -> Unit)? = null,
 ) {
     val i18n: I18nService = koinInject()
     var preset by rememberSaveable { mutableStateOf<ContentSourcePreset?>(null) }
     var transport by rememberSaveable { mutableStateOf(ContentTransportMode.API) }
-    val stepBack: () -> Unit = { if (preset != null) preset = null else onBack() }
+    /** Platform whose way of reading is being chosen; null keeps the source list. */
+    var platformKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val stepBack: () -> Unit = {
+        when {
+            platformKey != null -> platformKey = null
+            preset != null -> preset = null
+            else -> onBack()
+        }
+    }
 
-    BackHandler(enabled = preset != null) { preset = null }
+    BackHandler(enabled = preset != null || platformKey != null) {
+        if (platformKey != null) platformKey = null else preset = null
+    }
 
     SettingsScaffold(title = i18n.t("content_sources.add"), onBack = stepBack) { modifier ->
         Column(
@@ -110,7 +137,31 @@ internal fun ContentSourceAddScreen(
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
             val selected = preset
-            if (selected == null) {
+            val choosingPlatform = platformKey?.let { key -> platformsToAdd.firstOrNull { it.key == key } }
+            if (choosingPlatform != null) {
+                // A platform that publishes a readable official ranking offers exactly two ways, and the
+                // user's tap picks one: nothing is substituted behind their back.
+                Text(
+                    i18n.t("content_sources.type_title"),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.xs),
+                )
+                SettingsCard {
+                    SettingsActionRow(
+                        title = i18n.t("content_sources.type_official"),
+                        description = i18n.t("content_sources.type_official_github_detail"),
+                        onClick = { onPickPlatform(choosingPlatform.key, true) },
+                    )
+                    SettingsActionRow(
+                        title = i18n.t("content_sources.type_rss"),
+                        description = i18n.t("content_sources.type_rss_detail"),
+                        onClick = { onPickPlatform(choosingPlatform.key, false) },
+                        showDivider = false,
+                    )
+                }
+            } else if (selected == null) {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     Text(
                         i18n.t("content_sources.add_pick_source"),
@@ -145,8 +196,15 @@ internal fun ContentSourceAddScreen(
                             platformsToAdd.forEachIndexed { index, platform ->
                                 SettingsActionRow(
                                     title = platform.displayName,
-                                    description = i18n.t("content_sources.add_platform_detail"),
-                                    onClick = { onPickPlatform(platform.key) },
+                                    description = if (platform.supportsOfficialRanking) {
+                                        i18n.t("content_sources.add_platform_official_detail")
+                                    } else {
+                                        i18n.t("content_sources.add_platform_detail")
+                                    },
+                                    onClick = {
+                                        if (platform.supportsOfficialRanking) platformKey = platform.key
+                                        else onPickPlatform(platform.key, false)
+                                    },
                                     showDivider = index < platformsToAdd.lastIndex,
                                 )
                             }
@@ -167,6 +225,23 @@ internal fun ContentSourceAddScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = Spacing.xs),
                 )
+                if (selected == ContentSourcePreset.GITHUB_STARS && onAddPublicGithub != null) {
+                    SettingsCard {
+                        SettingsActionRow(
+                            title = i18n.t("content_sources.type_github_public"),
+                            description = i18n.t("content_sources.type_github_public_detail"),
+                            onClick = onAddPublicGithub,
+                            showDivider = false,
+                        )
+                    }
+                } else selected.noPublicEntryReasonKey?.let { reasonKey ->
+                    Text(
+                        i18n.t("content_sources.type_official_unavailable", i18n.t(reasonKey)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = Spacing.xs),
+                    )
+                }
                 Button(
                     onClick = { onConfirm(selected, transport) },
                     modifier = Modifier.fillMaxWidth(),
@@ -174,6 +249,12 @@ internal fun ContentSourceAddScreen(
                     Text(i18n.t("content_sources.add_next"))
                 }
             }
+            Text(
+                i18n.t("content_sources.add_name_hint"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.xs),
+            )
             Text(
                 i18n.t("content_sources.add_hint"),
                 style = MaterialTheme.typography.bodySmall,

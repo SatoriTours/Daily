@@ -1246,7 +1246,7 @@ settings_design.skills_hint	技能 · 插件
 settings_design.tools	工具与连接
 settings_design.tools_hint	外部工具 · Web
 settings_design.sources	内容管理
-settings_design.sources_hint	热榜 · 订阅 · 收藏
+settings_design.sources_hint	添加、改名与删除自己的来源
 settings_design.storage	数据管理
 settings_design.storage_hint	备份 · 恢复
 settings_design.privacy	隐私说明
@@ -1740,3 +1740,42 @@ content_sources.gh_rss_switch_to_api	改回 GitHub API
 content_sources.gh_rss_confirm_api_title	切回 GitHub API？
 content_sources.gh_rss_confirm_api_body	同步将改用已保存的 GitHub Token；已保存的 Star 与文章都会保留，订阅地址继续保存备用。
 content_sources.transport_switch	切换
+content_sources.menu_more	更多操作
+content_sources.menu_rename	改名称
+content_sources.menu_remove	删除来源
+content_sources.rename_title	修改名称
+content_sources.rename_label	显示名称
+content_sources.rename_confirm	保存名称
+content_sources.remove_title	删除该来源？
+content_sources.remove_body	「%s」将立即停止同步并从列表移除，已保存的文章与收藏都会保留；删除后不会自动恢复。
+content_sources.remove_confirm	删除来源
+content_sources.empty_list_title	还没有添加来源
+content_sources.empty_list_body	点右上角 ＋ 添加一个来源：自己起名，再选一个它真正支持的获取方式。
+content_sources.notice.renamed	名称已更新
+content_sources.notice.removed	来源已删除，已保存内容保留
+content_sources.notice.platform_removed	已删除「%s」，已保存内容保留
+content_sources.type_title	获取方式
+content_sources.type_rss	RSS 地址
+content_sources.type_api	API
+content_sources.type_official	官方公开地址
+content_sources.type_official_unavailable	该平台没有公开免认证入口：%s
+content_sources.type_api_unavailable	需要你自己的账号授权，无法匿名获取：%s
+content_sources.type_api_detail	用你自己的账号或 Token 授权，遵守平台已有的安全授权方式。
+content_sources.type_rss_detail	填写订阅地址；私有订阅可附 Token。
+content_sources.type_official_detail	平台公开、免认证的地址，不需要任何凭据。
+content_sources.type_reason_x	收藏与时间轴属于私人数据，X 只提供账号授权接口
+content_sources.type_reason_github_stars	Star 列表按账号读取：公开部分可免认证读取但有频率限制，私有内容必须授权
+content_sources.type_reason_hot_list	热榜只有网页或第三方订阅，平台没有公开免认证接口
+
+content_sources.add_name_hint	名称在下一步填写，之后也能随时改；名称只是显示名，不用于判断来源身份。
+content_sources.add_timeline	X 时间轴
+content_sources.add_timeline_detail	你自己账号的时间轴，和同一账号的收藏是两条独立来源；当前用你提供的时间轴订阅地址读取
+content_sources.type_reason_x_timeline	时间轴属于你账号的私人数据：可自备订阅地址（RSS），或授权自己的 X 账号读取关注时间轴（API）
+content_sources.type_official_github_detail	GitHub 官方公开的 Trending 页面，免认证按页面顺序读取项目趋势
+content_sources.official_trending_hint	将按 github.com/trending 页面顺序读取热门项目（今日趋势），不是 Star 总数榜，也不读取你的收藏。
+content_sources.add_platform_official_detail	该平台同时提供官方公开排名与 RSS 订阅，下一步选择其一
+content_sources.menu_settings	编辑与设置
+content_sources.official_unavailable	官方公开排名暂不可用
+
+content_sources.type_github_public	公开账号的 Stars
+content_sources.type_github_public_detail	用用户名读取该账号公开的 Star 仓库，免认证、不读取私有数据

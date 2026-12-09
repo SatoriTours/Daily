@@ -287,7 +287,7 @@ class RemoteNewsSettingsTextTest {
 
         assertTrue(viewModel.contains("source.activeNewsConfig()"))
         assertTrue(viewModel.contains("sourceRepo.modeConfig("))
-        assertTrue(viewModel.contains("sourceRepo.saveMode("))
+        assertTrue(viewModel.contains("sourceRepo.saveModeChecked("))
         assertTrue(viewModel.contains("remoteNewsSavedName(typedName, baseUrl)"))
         assertEquals("example.com", remoteNewsSourceName("", "https://example.com/feed?token=secret"))
         assertEquals("示例来源", remoteNewsSourceName("示例来源", "https://example.com/feed"))
@@ -332,7 +332,7 @@ class RemoteNewsSettingsTextTest {
         // Each protocol saves its own credential, and a stored one is only reused inside its origin.
         assertTrue(viewModel.contains("newsTokenForAddress("))
         assertTrue(viewModel.contains("sourceRepo.modeConfig(it, mode)"))
-        assertTrue(viewModel.contains("sourceRepo.saveMode("))
+        assertTrue(viewModel.contains("sourceRepo.saveModeChecked("))
         assertTrue(viewModel.contains("form.activeModeToken"))
     }
 
@@ -349,6 +349,9 @@ class RemoteNewsSettingsTextTest {
             rss_url = "",
             rss_token = "",
             api_base_url = "",
+            removed_at = 0,
+            purpose = "news",
+            config_generation = 0,
             created_at = 0,
             updated_at = 0,
         )

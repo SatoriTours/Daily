@@ -1246,7 +1246,7 @@ settings_design.skills_hint	Skills · Plugins
 settings_design.tools	Tools & connections
 settings_design.tools_hint	MCP · Web
 settings_design.sources	Content management
-settings_design.sources_hint	Hot lists · Subscriptions · Favorites
+settings_design.sources_hint	Add, rename and remove your own sources
 settings_design.storage	Data management
 settings_design.storage_hint	Backup · Restore
 settings_design.privacy	Privacy
@@ -1740,3 +1740,42 @@ content_sources.gh_rss_switch_to_api	Switch back to the GitHub API
 content_sources.gh_rss_confirm_api_title	Switch back to the GitHub API?
 content_sources.gh_rss_confirm_api_body	Sync will use the stored GitHub token; saved stars and articles stay, and the subscription address is kept.
 content_sources.transport_switch	Switch
+content_sources.menu_more	More actions
+content_sources.menu_rename	Rename
+content_sources.menu_remove	Delete source
+content_sources.rename_title	Rename this source
+content_sources.rename_label	Display name
+content_sources.rename_confirm	Save name
+content_sources.remove_title	Delete this source?
+content_sources.remove_body	"%s" stops syncing and leaves the list right away. Saved articles and favorites stay; deletion is never undone automatically.
+content_sources.remove_confirm	Delete source
+content_sources.empty_list_title	No sources yet
+content_sources.empty_list_body	Tap + to add one: name it yourself, then pick a way of fetching it that the platform really supports.
+content_sources.notice.renamed	Name updated
+content_sources.notice.removed	Source deleted; saved content stays
+content_sources.notice.platform_removed	"%s" deleted; saved content stays
+content_sources.type_title	How it is fetched
+content_sources.type_rss	RSS address
+content_sources.type_api	API
+content_sources.type_official	Official public address
+content_sources.type_official_unavailable	This platform has no public unauthenticated entry: %s
+content_sources.type_api_unavailable	It needs your own account authorization and cannot be fetched anonymously: %s
+content_sources.type_api_detail	Authorize with your own account or token, using the platform's existing secure authorization.
+content_sources.type_rss_detail	Enter the subscription address; a private feed may also need a token.
+content_sources.type_official_detail	A public, unauthenticated address; no credential at all.
+content_sources.type_reason_x	bookmarks and the timeline are private data, so X only offers an authorized account API
+content_sources.type_reason_github_stars	the starred list is read per account: public stars can be read without a credential but are rate limited, while private content needs authorization
+content_sources.type_reason_hot_list	the hot list exists only as a web page or third-party feed, and the platform publishes no public API
+
+content_sources.add_name_hint	You name it in the next step, and can rename it later; the name is only a label and never identifies the source.
+content_sources.add_timeline	X timeline
+content_sources.add_timeline_detail	Your own account's timeline, a separate source from that account's bookmarks; currently read from a timeline subscription address you provide
+content_sources.type_reason_x_timeline	the timeline is private account data: use a subscription address you provide (RSS), or authorize your own X account to read your following timeline (API)
+content_sources.type_official_github_detail	GitHub's own public Trending page: unauthenticated project trends in the page's own order
+content_sources.official_trending_hint	Reads trending projects in github.com/trending page order (today's trends). This is not a total-star ranking and never touches your own stars.
+content_sources.add_platform_official_detail	This platform publishes both an official public ranking and RSS feeds; choose one next
+content_sources.menu_settings	Edit and settings
+content_sources.official_unavailable	The official public ranking is unavailable right now
+
+content_sources.type_github_public	Public account stars
+content_sources.type_github_public_detail	Read a public GitHub account's starred repositories by login, with no credential and no private data

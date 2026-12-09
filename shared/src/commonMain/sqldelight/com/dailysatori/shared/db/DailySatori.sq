@@ -482,6 +482,19 @@ CREATE TABLE remote_news_source (
     rss_url TEXT NOT NULL DEFAULT '',
     rss_token TEXT NOT NULL DEFAULT '',
     api_base_url TEXT NOT NULL DEFAULT '',
+    removed_at INTEGER NOT NULL DEFAULT 0,
+    purpose TEXT NOT NULL DEFAULT 'news',
+    config_generation INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE x_timeline_credential (
+    remote_source_id INTEGER PRIMARY KEY REFERENCES remote_news_source(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL DEFAULT '',
+    account_name TEXT NOT NULL DEFAULT '',
+    auth_json TEXT NOT NULL DEFAULT '',
+    cursor TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -616,6 +629,7 @@ CREATE TABLE external_favorite_source (
     auth_json TEXT NOT NULL DEFAULT '',
     config_json TEXT NOT NULL DEFAULT '',
     capabilities_json TEXT NOT NULL DEFAULT '',
+    removed_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     UNIQUE(provider, account_id)
@@ -2412,16 +2426,25 @@ DELETE FROM skill_config WHERE id = ? AND builtin = 0;
 
 -- Remote News Source queries
 selectRemoteNewsSources:
-SELECT * FROM remote_news_source ORDER BY created_at ASC;
+SELECT * FROM remote_news_source WHERE removed_at = 0 ORDER BY created_at ASC;
 
 selectRemoteNewsTabLabels:
-SELECT id, name FROM remote_news_source WHERE enabled = 1 ORDER BY created_at ASC;
+SELECT id, name FROM remote_news_source WHERE enabled = 1 AND removed_at = 0 ORDER BY created_at ASC;
 
 selectEnabledRemoteNewsSources:
-SELECT * FROM remote_news_source WHERE enabled = 1 ORDER BY created_at ASC;
+SELECT * FROM remote_news_source WHERE enabled = 1 AND removed_at = 0 ORDER BY created_at ASC;
 
 countEnabledRemoteNewsSources:
-SELECT COUNT(*) FROM remote_news_source WHERE enabled = 1;
+SELECT COUNT(*) FROM remote_news_source WHERE enabled = 1 AND removed_at = 0;
+
+removeRemoteNewsSource:
+UPDATE remote_news_source SET removed_at = ?, enabled = 0, updated_at = ? WHERE id = ?;
+
+renameRemoteNewsSource:
+UPDATE remote_news_source SET name = ?, updated_at = ? WHERE id = ?;
+
+setRemoteNewsSourcePurpose:
+UPDATE remote_news_source SET purpose = ?, updated_at = ? WHERE id = ?;
 
 selectRemoteNewsSourceById:
 SELECT * FROM remote_news_source WHERE id = ?;
@@ -2450,13 +2473,21 @@ UPDATE remote_news_source SET transport_capability = ? WHERE id = ?;
 insertRemoteNewsSourceMode:
 INSERT INTO remote_news_source (
     name, base_url, api_token, enabled, history_policy, transport,
-    rss_url, rss_token, api_base_url, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    rss_url, rss_token, api_base_url, purpose, transport_capability, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+lastInsertedRowId:
+SELECT last_insert_rowid();
+
+selectLiveRemoteNewsSourcesByPurposeAddress:
+SELECT * FROM remote_news_source
+WHERE removed_at = 0 AND purpose = ? AND base_url = ? AND transport = ?
+ORDER BY id ASC;
 
 updateRemoteNewsSourceMode:
 UPDATE remote_news_source SET
     name = ?, base_url = ?, api_token = ?, enabled = ?, transport = ?,
-    rss_url = ?, rss_token = ?, api_base_url = ?, updated_at = ?
+    rss_url = ?, rss_token = ?, api_base_url = ?, config_generation = ?, updated_at = ?
 WHERE id = ?;
 
 selectRemoteArticleUrlsBySource:
@@ -2507,6 +2538,9 @@ ON CONFLICT(id) DO UPDATE SET
 
 deleteRemoteNewsSource:
 DELETE FROM remote_news_source WHERE id = ?;
+
+
+
 
 selectRemoteArticleSyncItemByRemoteIdentity:
 SELECT * FROM remote_article_sync_item WHERE remote_source_id = ? AND remote_article_id = ?;
@@ -2739,13 +2773,13 @@ DELETE FROM remote_feed_history_state WHERE remote_source_id = ?;
 
 -- External Favorite Source queries
 selectExternalFavoriteTabLabels:
-SELECT id, display_name FROM external_favorite_source ORDER BY provider, account_name, display_name;
+SELECT id, display_name FROM external_favorite_source WHERE removed_at = 0 ORDER BY provider, account_name, display_name;
 
 selectExternalFavoriteSources:
-SELECT * FROM external_favorite_source ORDER BY provider, account_name, display_name;
+SELECT * FROM external_favorite_source WHERE removed_at = 0 ORDER BY provider, account_name, display_name;
 
 selectEnabledExternalFavoriteSources:
-SELECT * FROM external_favorite_source WHERE enabled = 1 ORDER BY provider, account_name, display_name;
+SELECT * FROM external_favorite_source WHERE enabled = 1 AND removed_at = 0 ORDER BY provider, account_name, display_name;
 
 selectExternalFavoriteSourceById:
 SELECT * FROM external_favorite_source WHERE id = ?;
@@ -2780,6 +2814,15 @@ WHERE id = ?;
 
 deleteExternalFavoriteSource:
 DELETE FROM external_favorite_source WHERE id = ?;
+
+removeExternalFavoriteSource:
+UPDATE external_favorite_source SET removed_at = ?, enabled = 0, updated_at = ? WHERE id = ?;
+
+restoreExternalFavoriteSource:
+UPDATE external_favorite_source SET removed_at = 0, updated_at = ? WHERE id = ?;
+
+renameExternalFavoriteSource:
+UPDATE external_favorite_source SET display_name = ?, updated_at = ? WHERE id = ?;
 
 -- External Favorite Item queries
 selectExternalFavoriteItemBySourceExternalId:
@@ -3837,3 +3880,22 @@ DELETE FROM idea_topic WHERE id = ?;
 markIdeaTopicSummaryNeedsUpdate:
 UPDATE idea_topic_session SET summary_status = 'needs_update', updated_at = ?
 WHERE id = ? AND summary_status = 'ready';
+
+selectXTimelineCredential:
+SELECT * FROM x_timeline_credential WHERE remote_source_id = ?;
+
+upsertXTimelineCredential:
+INSERT INTO x_timeline_credential (remote_source_id, account_id, account_name, auth_json, cursor, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(remote_source_id) DO UPDATE SET
+    account_id = excluded.account_id,
+    account_name = excluded.account_name,
+    auth_json = excluded.auth_json,
+    cursor = excluded.cursor,
+    updated_at = excluded.updated_at;
+
+updateXTimelineCursor:
+UPDATE x_timeline_credential SET cursor = ?, updated_at = ? WHERE remote_source_id = ?;
+
+deleteXTimelineCredential:
+DELETE FROM x_timeline_credential WHERE remote_source_id = ?;

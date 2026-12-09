@@ -154,10 +154,14 @@ fun HomeScreen(
     onLedger: () -> Unit = {},
     onOpenHotNewsSettings: (String?) -> Unit = {},
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
+    initialHotNewsPlatform: String? = null,
     isFrontDestination: Boolean,
     settingsViewModel: SettingsViewModel,
 ) {
     var selectedIndex by rememberSaveable(stateSaver = homeTabStateSaver) { mutableStateOf(TODAY_TAB_INDEX) }
+    LaunchedEffect(initialHotNewsPlatform) {
+        if (initialHotNewsPlatform != null) selectedIndex = TODAY_TAB_INDEX
+    }
     var isHotNewsDetailOpen by remember { mutableStateOf(false) }
     var myPreviewSeed by rememberSaveable { mutableIntStateOf(Random.nextInt()) }
     val myListState = rememberLazyListState()
@@ -220,7 +224,8 @@ fun HomeScreen(
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,
                                 onOpenHotNewsSettings = onOpenHotNewsSettings,
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,
-                                onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it })
+                                onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it },
+                                initialHotNewsPlatform = initialHotNewsPlatform)
                             DIARY_TAB_INDEX -> DiaryScreen(onMyClick = onProfileClick) { onIdeaTopic(it) }
                             READING_TAB_INDEX -> BooksScreen(
                                 selectedBookId = selectedBookId,
@@ -249,7 +254,8 @@ fun HomeScreen(
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,
                                 onOpenHotNewsSettings = onOpenHotNewsSettings,
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,
-                                onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it })
+                                onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it },
+                                initialHotNewsPlatform = initialHotNewsPlatform)
                         }
                     }
                 }

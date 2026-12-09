@@ -14,12 +14,17 @@ internal class XLatestBookmarkSync(
     private val shouldFetchDetail: (Long, ExternalFavoriteItemDraft) -> Boolean,
     private val stopAtKnownItem: Boolean = false,
 ) {
+    /** One boundary for this page: item rows, the scan cursor and the stored checkpoint commit together. */
+    private val ownership = com.dailysatori.service.contentsource.ContentSourceOwnershipGate(sources.db)
+
     suspend fun run(
         sourceId: Long,
         taskId: Long?,
         maxPages: Int,
         maxItems: Int,
         onProgress: suspend (FavoriteSyncProgress) -> Unit,
+        /** The configuration the sync root owns; required, never re-acquired per page. */
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
     ): XLatestSyncResult {
         val state = ScanState(readConfig(sourceId))
         if (state.cursor == null) state.order = maxOf(Clock.System.now().toEpochMilliseconds(), items.favoriteOrderStateBySource(sourceId).newest ?: 0) + maxItems + 1
@@ -27,6 +32,8 @@ internal class XLatestBookmarkSync(
         var knownPages = 0
         var finished = false
         while (totals.pages < maxPages && totals.seen < maxItems && !finished) {
+            if (!ownership.isCurrent(owner)) throw com.dailysatori.service.contentsource.SyncOwnership.Lost("x.latest.request")
+            // Only the request is outside the transaction: no database work happens here.
             val page = connector.fetchPage(
                 source = sources.getById(sourceId) ?: error("收藏来源不存在"),
                 cursor = state.cursor,
@@ -38,15 +45,21 @@ internal class XLatestBookmarkSync(
             require(page.nextCursor == null || page.nextCursor != state.cursor) {
                 "分页位置未前进，进度已保留，请稍后重试或使用修复同步"
             }
-            val known = page.items.count { items.getBySourceExternalId(sourceId, it.externalId) != null }
-            knownPages = if (page.items.isNotEmpty() && known == page.items.size) knownPages + 1 else 0
-            val reachedBoundary = page.items.count { it.externalId in state.boundary } >= minOf(3, state.boundary.size).coerceAtLeast(1)
-            state.captureHead(page)
-            saveItems(sourceId, page, totals, state)
-            totals.pages++
-            finished = page.exhausted || reachedBoundary || knownPages >= 2 || (stopAtKnownItem && known > 0)
-            state.advance(page, finished)
-            persist(sourceId, state)
+            // Items, scan state and the persisted cursor commit in one transaction, fenced by the owner,
+            // so a page that arrives after a removal or switch is dropped as a whole.
+            finished = ownership.write(owner, "x.latest.page") {
+                val known = page.items.count { items.getBySourceExternalId(sourceId, it.externalId) != null }
+                knownPages = if (page.items.isNotEmpty() && known == page.items.size) knownPages + 1 else 0
+                val reachedBoundary = page.items.count { it.externalId in state.boundary } >=
+                    minOf(3, state.boundary.size).coerceAtLeast(1)
+                state.captureHead(page)
+                saveItems(sourceId, page, totals, state)
+                totals.pages++
+                val done = page.exhausted || reachedBoundary || knownPages >= 2 || (stopAtKnownItem && known > 0)
+                state.advance(page, done)
+                persist(sourceId, state)
+                done
+            }
             totals.historyComplete = state.historyComplete
             totals.latestComplete = finished
             onProgress(totals.progress(maxPages, "latest"))

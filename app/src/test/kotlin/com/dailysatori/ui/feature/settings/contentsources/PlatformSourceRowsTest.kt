@@ -4,38 +4,94 @@ import com.dailysatori.service.contentsource.ContentSourceRegistry
 import com.dailysatori.service.hotnews.HotNewsBoard
 import com.dailysatori.service.hotnews.HotNewsItem
 import com.dailysatori.service.hotnews.HotNewsPlatform
+import com.dailysatori.service.hotnews.HotNewsSourceConfig
 import com.dailysatori.service.hotnews.HotNewsSourcePreferences
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+/**
+ * The list carries only the platforms the user added. The row function receives exactly those, so an
+ * unadded platform can never become a placeholder, and nothing is fetched by default.
+ */
 class PlatformSourceRowsTest {
     @Test
-    fun everyPlatformGetsARowEvenWhenItWasNeverConfigured() {
-        val rows = platformSourceRows(HotNewsPlatform.entries, HotNewsSourcePreferences(), emptyList())
+    fun aPlatformTheUserNeverAddedIsNotARow() {
+        val added = HotNewsSourcePreferences()
+        val rows = platformSourceRows(
+            platforms = added.addedPlatforms(HotNewsPlatform.entries),
+            preferences = added,
+            boards = emptyList(),
+        )
 
-        assertEquals(HotNewsPlatform.entries.map { it.key }, rows.map { it.platformKey },
-            "an unused or disabled board must stay findable in the menu without + or search")
-        val github = rows.single { it.platformKey == HotNewsPlatform.GITHUB.key }
-        assertFalse(github.hasFeed, "GitHub has no default feed address")
-        assertTrue(github.needsAttention)
-        assertEquals(ContentSourceRegistry.STATUS_NEEDS_FEED, github.statusKey)
+        assertTrue(rows.isEmpty(), "no configured platform means an empty list, not ten placeholders")
+        assertFalse(added.source(HotNewsPlatform.GITHUB).enabled, "an unadded platform is never enabled")
+        assertTrue(added.source(HotNewsPlatform.HACKER_NEWS).feedUrl.isBlank(), "no address is implied")
     }
 
     @Test
-    fun defaultFeedsAndPausesReportTheirRealState() {
-        val rows = platformSourceRows(HotNewsPlatform.entries, HotNewsSourcePreferences(), emptyList())
+    fun anAddedPlatformKeepsItsOwnNameAndRealState() {
+        val preferences = HotNewsSourcePreferences(
+            sources = mapOf(
+                HotNewsPlatform.GITHUB.key to HotNewsSourceConfig(
+                    enabled = true,
+                    feedUrl = "https://feed.example/github-trending.rss",
+                    version = 1,
+                    name = "GitHub 热点",
+                ),
+                HotNewsPlatform.X.key to HotNewsSourceConfig(
+                    enabled = false,
+                    feedUrl = "",
+                    version = 1,
+                    name = "X 热点",
+                ),
+            ),
+        )
 
-        val hackerNews = rows.single { it.platformKey == HotNewsPlatform.HACKER_NEWS.key }
-        assertTrue(hackerNews.hasFeed)
-        assertTrue(hackerNews.enabled)
-        assertEquals(ContentSourceRegistry.STATUS_ENABLED, hackerNews.statusKey)
+        val rows = platformSourceRows(
+            platforms = preferences.addedPlatforms(HotNewsPlatform.entries),
+            preferences = preferences,
+            boards = emptyList(),
+        )
 
-        val supplemental = rows.single { it.platformKey == HotNewsPlatform.CHINA_NEWS.key }
-        assertTrue(supplemental.hasFeed)
-        assertFalse(supplemental.enabled)
-        assertEquals(ContentSourceRegistry.STATUS_DISABLED, supplemental.statusKey)
+        assertEquals(listOf(HotNewsPlatform.GITHUB.key, HotNewsPlatform.X.key), rows.map { it.platformKey })
+        val github = rows.single { it.platformKey == HotNewsPlatform.GITHUB.key }
+        assertEquals("GitHub 热点", github.title, "the row shows the user's own name")
+        assertTrue(github.hasFeed)
+        assertEquals(ContentSourceRegistry.STATUS_ENABLED, github.statusKey)
+
+        val x = rows.single { it.platformKey == HotNewsPlatform.X.key }
+        assertEquals("X 热点", x.title, "an added but unfinished row is still a real row")
+        assertFalse(x.hasFeed)
+        assertEquals(ContentSourceRegistry.STATUS_NEEDS_FEED, x.statusKey)
+    }
+
+    @Test
+    fun anOfficialRankingRowIsConfiguredWithoutAnyAddress() {
+        val preferences = HotNewsSourcePreferences(
+            sources = mapOf(
+                HotNewsPlatform.GITHUB.key to HotNewsSourceConfig(
+                    enabled = true,
+                    feedUrl = "",
+                    version = 1,
+                    name = "我的 GitHub 热点",
+                    mode = "official",
+                ),
+            ),
+        )
+
+        val row = platformSourceRows(
+            platforms = preferences.addedPlatforms(HotNewsPlatform.entries),
+            preferences = preferences,
+            boards = emptyList(),
+        ).single()
+
+        assertEquals("我的 GitHub 热点", row.title)
+        assertTrue(row.hasFeed, "a readable official entry counts as configured")
+        assertEquals("content_sources.type_official", row.modeKey)
+        assertEquals(ContentSourceRegistry.STATUS_ENABLED, row.statusKey)
+        assertFalse(row.needsAttention)
     }
 
     @Test
@@ -44,7 +100,21 @@ class PlatformSourceRowsTest {
             HotNewsPlatform.GITHUB,
             items = listOf(HotNewsItem("gh-1", HotNewsPlatform.GITHUB, 1, "Repo", "https://gh/1")),
         )
-        val rows = platformSourceRows(listOf(HotNewsPlatform.GITHUB), HotNewsSourcePreferences(), listOf(board))
+        val preferences = HotNewsSourcePreferences(
+            sources = mapOf(
+                HotNewsPlatform.GITHUB.key to HotNewsSourceConfig(
+                    enabled = true,
+                    feedUrl = "https://feed.example/gh.rss",
+                    version = 1,
+                    name = "GitHub 热点",
+                ),
+            ),
+        )
+        val rows = platformSourceRows(
+            platforms = preferences.addedPlatforms(HotNewsPlatform.entries),
+            preferences = preferences,
+            boards = listOf(board),
+        )
         assertEquals(1L, rows.single().itemCount)
     }
 }

@@ -137,6 +137,8 @@ class RemoteFeedHistoryImportService(
     private val articleSync: RemoteArticleSyncService,
     private val remoteNews: RemoteNewsService,
 ) {
+    private val ownership = com.dailysatori.service.contentsource.ContentSourceOwnershipGate(historyRepo.db)
+
     suspend fun advance(
         remoteSourceId: Long,
         entryUrl: String,
@@ -148,10 +150,17 @@ class RemoteFeedHistoryImportService(
         now: Long,
         budget: RemoteFeedHistoryBudget = RemoteFeedHistoryBudget(),
         onArticleProgress: (suspend (RemoteArticleSyncProgress) -> Unit)? = null,
+        /** The one configuration this round may write; required from the sync root. */
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
     ): RemoteFeedHistoryOutcome {
+        // The user owns the control epoch (pause/resume/restart); this is a second, independent fence on
+        // the source configuration, so a removed or switched source stops writing in the same transaction.
+        fun ownedWrite(path: String, block: () -> Boolean): Boolean =
+            ownership.write(owner, path) { block() }
         // Reconcile address/layout/auto-start in one transaction; a user pause is returned untouched.
-        var state = historyRepo.prepareWalk(remoteSourceId, entryUrl, mode, autoStrategy, now)
-            ?: return RemoteFeedHistoryOutcome()
+        var state = ownership.write(owner, "history.prepare") {
+            historyRepo.prepareWalk(remoteSourceId, entryUrl, mode, autoStrategy, now)
+        } ?: return RemoteFeedHistoryOutcome()
         // Only a walk that is waiting or already running may advance: paused, finished, blocked and
         // oversize walks are terminal until the user starts them again.
         if (!state.status.open && state.status != RemoteFeedHistoryStatus.PENDING) {
@@ -196,7 +205,7 @@ class RemoteFeedHistoryImportService(
                     completedAt = null,
                 )
             }
-            if (!historyRepo.compareAndSetProgress(remoteSourceId, epoch, begun, now)) {
+            if (!ownedWrite("history.begin") { historyRepo.compareAndSetProgress(remoteSourceId, epoch, begun, now) }) {
                 // The user paused or restarted between the reconciliation and this write.
                 return outcomeOf(historyRepo.find(remoteSourceId))
             }
@@ -210,16 +219,21 @@ class RemoteFeedHistoryImportService(
         var message: String? = null
         val visited = mutableSetOf<String>()
 
-        // The single ownership check: every request and every progress write is fenced by this epoch.
-        suspend fun stillOwned(): RemoteFeedHistoryState? =
-            historyRepo.find(remoteSourceId)
+        // Every request and every progress write is fenced by the control epoch *and* by the source
+        // configuration; the epoch alone never proves the source is still the one this round owns.
+        suspend fun stillOwned(): RemoteFeedHistoryState? {
+            if (!ownership.isCurrent(owner)) {
+                throw com.dailysatori.service.contentsource.SyncOwnership.Lost("history.epoch")
+            }
+            return historyRepo.find(remoteSourceId)
                 ?.takeIf { it.controlEpoch == epoch && it.status == RemoteFeedHistoryStatus.RUNNING }
+        }
 
         suspend fun stopHere(): RemoteFeedHistoryOutcome =
             outcomeOf(historyRepo.find(remoteSourceId), importedThisRound, pages, requests)
 
         suspend fun persist(next: RemoteFeedHistoryState): Boolean =
-            historyRepo.compareAndSetProgress(remoteSourceId, epoch, next, now)
+            ownedWrite("history.persist") { historyRepo.compareAndSetProgress(remoteSourceId, epoch, next, now) }
 
         // Page addresses are not stable identities: verify the stored continuation before trusting it.
         val resumeUrl = state.lastPageUrl
@@ -347,6 +361,7 @@ class RemoteFeedHistoryImportService(
                             articles = batch,
                             now = now,
                             onArticleProgress = onArticleProgress,
+                            owner = owner,
                         )
                     }
                     val storedCount = stored?.inserted ?: 0

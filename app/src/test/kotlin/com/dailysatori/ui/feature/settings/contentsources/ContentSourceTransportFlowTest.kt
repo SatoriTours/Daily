@@ -172,6 +172,12 @@ class ContentSourceTransportFlowTest {
             remoteArticleRepo = RemoteArticleSyncRepository(db),
             linkRepo = links,
             linkService = ContentSourceLinkService(links),
+            removalService = com.dailysatori.service.contentsource.ContentSourceRemovalService(
+                db,
+                ExternalFavoriteSourceRepository(db),
+                RemoteNewsSourceRepository(db),
+                links,
+            ),
             historyRepo = RemoteFeedHistoryRepository(db),
             ioDispatcher = Dispatchers.Unconfined,
         )

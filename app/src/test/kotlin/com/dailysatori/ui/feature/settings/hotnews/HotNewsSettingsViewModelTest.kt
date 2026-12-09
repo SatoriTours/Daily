@@ -69,6 +69,35 @@ class HotNewsSettingsViewModelTest {
             "a candidate that does not read as a feed leaves the stored address untouched")
     }
 
+    @Test fun switchingADisabledSourceToOfficialIsProvenAndKeepsTheFeedOnFailure() =
+        withModel(body = "<html><body>no projects</body></html>") { model, service, _ ->
+            service.configure(HotNewsPlatform.GITHUB, false, "https://feed.example/gh.rss")
+            model.edit(HotNewsPlatform.GITHUB)
+            model.updateMode(HOT_NEWS_MODE_OFFICIAL)
+            model.saveFeedUrl()
+
+            val result = withTimeout(5_000) { model.state.first { !it.saving && it.editorError != null } }
+            assertTrue(result.editorError.orEmpty().contains("失败"), result.editorError)
+            val stored = service.preferences.value.source(HotNewsPlatform.GITHUB)
+            assertEquals(HOT_NEWS_MODE_RSS, stored.mode, "a failed switch keeps the working feed")
+            assertEquals("https://feed.example/gh.rss", stored.feedUrl)
+            assertFalse(stored.enabled)
+        }
+
+    @Test fun switchingToOfficialKeepsTheStoredAddressForSwitchingBack() =
+        withModel(body = """<article class="Box-row"><h2><a href="/acme/rocket">rocket</a></h2>
+            <span class="d-inline-block float-sm-right">7 stars today</span></article>""") { model, service, _ ->
+            service.configure(HotNewsPlatform.GITHUB, false, "https://feed.example/gh.rss")
+            model.edit(HotNewsPlatform.GITHUB)
+            model.updateMode(HOT_NEWS_MODE_OFFICIAL)
+            model.saveFeedUrl()
+
+            withTimeout(5_000) { model.state.first { !it.saving && it.editor == null } }
+            val stored = service.preferences.value.source(HotNewsPlatform.GITHUB)
+            assertEquals(HOT_NEWS_MODE_OFFICIAL, stored.mode)
+            assertEquals("https://feed.example/gh.rss", stored.feedUrl, "the address is not dropped")
+        }
+
     @Test fun testingXWithoutAFeedPromptsConfigurationWithoutARequest() = withModel { model, _, requests ->
         model.test(HotNewsPlatform.X)
         val result = withTimeout(5_000) { model.state.first { it.testing == null && it.message != null } }

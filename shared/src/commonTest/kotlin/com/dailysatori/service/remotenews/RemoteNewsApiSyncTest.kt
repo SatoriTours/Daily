@@ -26,12 +26,12 @@ class RemoteNewsApiSyncTest {
             )
             val service = env.apiService { _, _, _ -> RemoteNewsResult.Success(RemoteArticlesResponse(articles, emptyPagination())) }
 
-            val first = service.sync(env.sourceId, "https://news.example.com", "token", "2026-12-06", now = 1_800_000_000_000L)
+            val first = service.sync(sourceId = env.sourceId, baseUrl = "https://news.example.com", apiToken = "token", sourceDate = "2026-12-06", now = 1_800_000_000_000L, owner = env.owner())
             assertTrue(first.entryRead)
             assertEquals(2, first.inserted)
             assertEquals(2, env.remoteItems.countBySource(env.sourceId))
 
-            val second = service.sync(env.sourceId, "https://news.example.com", "token", "2026-12-06", now = 1_800_000_100_000L)
+            val second = service.sync(sourceId = env.sourceId, baseUrl = "https://news.example.com", apiToken = "token", sourceDate = "2026-12-06", now = 1_800_000_100_000L, owner = env.owner())
             assertEquals(0, second.inserted, "a repeated API run must not duplicate stored articles")
             assertEquals(2, env.remoteItems.countBySource(env.sourceId))
         }
@@ -44,10 +44,10 @@ class RemoteNewsApiSyncTest {
                 listOf(RemoteArticle(id = 7, title = "kept", url = "https://example.com/kept", summary = "s", content = "b")),
                 emptyPagination(),
             )) }
-            assertEquals(1, ok.sync(env.sourceId, "https://news.example.com", "token", "2026-12-06", now = 1L).inserted)
+            assertEquals(1, ok.sync(sourceId = env.sourceId, baseUrl = "https://news.example.com", apiToken = "token", sourceDate = "2026-12-06", now = 1L, owner = env.owner()).inserted)
 
             val failing = env.apiService { _, _, _ -> RemoteNewsResult.Failure("接口暂时不可用", transient = true, code = "server_error") }
-            val result = failing.sync(env.sourceId, "https://news.example.com", "token", "2026-12-06", now = 2L)
+            val result = failing.sync(sourceId = env.sourceId, baseUrl = "https://news.example.com", apiToken = "token", sourceDate = "2026-12-06", now = 2L, owner = env.owner())
             assertFalse(result.entryRead)
             assertTrue(result.transient)
             assertEquals(1, env.remoteItems.countBySource(env.sourceId), "a failed API run never deletes stored articles")
@@ -64,8 +64,8 @@ class RemoteNewsApiSyncTest {
                 RemoteNewsResult.Success(RemoteArticlesResponse(page((pageIndex - 1) * 2L), emptyPagination()))
             }
             val result = service.sync(
-                env.sourceId, "https://news.example.com", "token", "2026-12-06",
-                now = 1L, maxPages = 2, perPage = 2,
+                sourceId = env.sourceId, baseUrl = "https://news.example.com", apiToken = "token",
+                sourceDate = "2026-12-06", now = 1L, maxPages = 2, perPage = 2, owner = env.owner(),
             )
             assertEquals(4, result.inserted)
             assertNotNull(result.message, "a full last page means more history exists than this run reads")
@@ -75,13 +75,84 @@ class RemoteNewsApiSyncTest {
 
     private fun emptyPagination() = RemoteNewsPagination(page = 1, perPage = 50, total = 0, totalPages = 1, next = null)
 
+    @Test
+    fun aRemovalAfterTheFirstApiArticleStopsTheSecondAndTheNextPage() = runBlocking {
+        withEnvironment { env ->
+            val requestedPages = mutableListOf<Int>()
+            val pageOne = listOf(
+                RemoteArticle(id = 1, title = "First", url = "https://example.com/first", summary = "s", content = "body"),
+                RemoteArticle(id = 2, title = "Second", url = "https://example.com/second", summary = "s", content = "body"),
+            )
+            val service = env.apiService { _, page, _ ->
+                requestedPages += page
+                if (page == 1) {
+                    RemoteNewsResult.Success(RemoteArticlesResponse(pageOne, emptyPagination()))
+                } else {
+                    RemoteNewsResult.Success(RemoteArticlesResponse(
+                        listOf(RemoteArticle(id = 3, title = "Third", url = "https://example.com/third", summary = "s", content = "body")),
+                        emptyPagination(),
+                    ))
+                }
+            }
+
+            val result = service.sync(
+                sourceId = env.sourceId, baseUrl = "https://news.example.com", apiToken = "token",
+                sourceDate = "2026-12-06", now = 1_800_000_000_000L, owner = env.owner(),
+                onArticleProgress = { progress ->
+                    if (progress.processed == 1) {
+                        assertEquals(1L, env.remoteItems.countBySource(env.sourceId), "first article is committed")
+                        env.remoteSources.remove(env.sourceId)
+                    }
+                },
+            )
+
+            assertEquals(listOf(1), requestedPages, "the second page is never requested after the removal")
+            assertEquals(1L, env.remoteItems.countBySource(env.sourceId), "only the committed first article stays")
+            assertFalse(result.entryRead)
+        }
+    }
+
+    @Test
+    fun aTransportSwitchDuringTheFirstPageKeepsTheCommittedArticleOnly() = runBlocking {
+        withEnvironment { env ->
+            val service = env.apiService { _, page, _ ->
+                if (page == 1) {
+                    RemoteNewsResult.Success(RemoteArticlesResponse(
+                        listOf(
+                            RemoteArticle(id = 11, title = "A", url = "https://example.com/a", summary = "s", content = "body"),
+                            RemoteArticle(id = 12, title = "B", url = "https://example.com/b", summary = "s", content = "body"),
+                        ),
+                        emptyPagination(),
+                    ))
+                } else {
+                    error("a switched source must not request another page")
+                }
+            }
+
+            service.sync(
+                sourceId = env.sourceId, baseUrl = "https://news.example.com", apiToken = "token",
+                sourceDate = "2026-12-06", now = 1_800_000_000_000L, owner = env.owner(),
+                onArticleProgress = { progress ->
+                    if (progress.processed == 1) {
+                        env.remoteSources.setTransport(env.sourceId, com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS)
+                    }
+                },
+            )
+
+            assertEquals(1L, env.remoteItems.countBySource(env.sourceId), "the late article of the old transport is dropped")
+        }
+    }
+
     private class Env(
         val driver: JdbcSqliteDriver,
         val remoteItems: RemoteArticleSyncRepository,
         val articleSync: RemoteArticleSyncService,
         val remoteNews: RemoteNewsService,
         val sourceId: Long,
+        val remoteSources: RemoteNewsSourceRepository,
     ) {
+        fun owner() = remoteSources.ownership().remote(sourceId)!!
+
         fun apiService(
             fetch: suspend (RemoteNewsConfigValues, Int, Int) -> RemoteNewsResult<RemoteArticlesResponse>,
         ) = RemoteNewsApiSyncService(articleSync, remoteNews, fetch)
@@ -109,6 +180,7 @@ class RemoteNewsApiSyncTest {
             RemoteArticleSyncService(ArticleRepository(db), remoteItems),
             remoteNews,
             sourceId,
+            remoteSources,
         )
         try {
             block(env)

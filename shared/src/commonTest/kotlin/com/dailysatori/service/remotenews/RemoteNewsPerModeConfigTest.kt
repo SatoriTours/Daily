@@ -186,7 +186,7 @@ class RemoteNewsPerModeConfigTest {
             // The buggy V58 snapshot: RSS address set, RSS token empty, legacy token still in api_token.
             db.dailySatoriQueries.updateRemoteNewsSourceMode(
                 "legacy", "https://rss.example.com/feed", "rss-secret", 1, "rss",
-                "https://rss.example.com/feed", "", "", now, id,
+                "https://rss.example.com/feed", "", "", 0L, now, id,
             )
             val settings = SettingRepository(db)
             settings.upsert(SettingKeys.schemaVersion, "58")
@@ -198,7 +198,7 @@ class RemoteNewsPerModeConfigTest {
             // A genuinely configured API slot is data: neither moved nor cleared by the repair.
             db.dailySatoriQueries.updateRemoteNewsSourceMode(
                 "legacy", "https://rss.example.com/feed", "real-api", 1, "rss",
-                "https://rss.example.com/feed", "", "https://api.example.com", now, id,
+                "https://rss.example.com/feed", "", "https://api.example.com", 0L, now, id,
             )
             settings.upsert(SettingKeys.schemaVersion, "58")
             DatabaseMigration(driver, settings).runMigrations()

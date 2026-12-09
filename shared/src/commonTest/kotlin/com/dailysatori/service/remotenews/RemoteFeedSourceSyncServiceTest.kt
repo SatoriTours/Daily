@@ -26,6 +26,45 @@ import kotlin.test.assertTrue
  * blocked state. The minimal counterexamples of the review (R1-R4) are encoded here as behaviour.
  */
 class RemoteFeedSourceSyncServiceTest {
+    @Test fun aRemovalAfterTheFirstArticleStopsTheSecondAndTheNextPage() = runBlocking {
+        Harness().use { h ->
+            // Explicit order: id 1 first, id 2 second; a real next link makes a second request a trap.
+            h.page(ENTRY, paged(listOf(1, 2), next = urlOfPath(P2)))
+            h.page(P2, paged(listOf(3)))
+
+            val outcome = h.roundWithProgress { progress ->
+                if (progress.processed == 1) {
+                    assertTrue(h.stored(1), "the first article is committed before the switch")
+                    assertFalse(h.stored(2), "the second article is not written while the page is processed")
+                    h.removeSource()
+                }
+            }
+
+            assertTrue(h.stored(1), "what was committed before the removal stays")
+            assertFalse(h.stored(2), "the second article of the same page never lands")
+            assertEquals(1, h.mappings(), "no mapping for the dropped article")
+            assertNull(h.state(), "no checkpoint or cursor is written for the old configuration")
+            assertTrue(h.requested.none { it.endsWith(P2) }, "the next page is never requested")
+            assertFalse(outcome.entryRead)
+        }
+    }
+
+    @Test fun aRemovedSourceMakesNoRequestAndWritesNothing() = runBlocking {
+        Harness().use { h ->
+            h.page(ENTRY, aiFeed(2 to "Second complete article.", 1 to "First complete article."))
+            // The owner is taken from the live row first; after removal the same owner is passed on.
+            val owner = assertNotNull(h.ownerOrNull())
+            h.removeSource()
+
+            val outcome = h.roundWithOwner(owner)
+
+            assertFalse(outcome.entryRead)
+            assertEquals(0, h.mappings())
+            assertNull(h.state())
+            assertEquals(0, h.requested.size, "a removed source makes no request")
+        }
+    }
+
     @Test fun emptyPlainIncrementKeepsBaselineAndListFirstDoesNotLoseNewAi() = runBlocking {
         Harness().use { h ->
             h.page(ENTRY, aiFeed(2 to "Complete old article.", 1 to "Other old article."))
@@ -659,6 +698,9 @@ class RemoteFeedSourceSyncServiceTest {
             )
         }
 
+        /** Removes the subscription the way the user's delete does (soft removal + stop). */
+        fun removeSource() { sourceRepo.remove(sourceId) }
+
         fun page(path: String, body: String) {
             pages[path] = PageResponse(200, body)
         }
@@ -683,7 +725,42 @@ class RemoteFeedSourceSyncServiceTest {
                 config = RemoteNewsConfigValues(address, ""),
                 sourceDate = "2026-11-15",
                 now = now,
+                owner = sourceRepo.ownership().remote(sourceId)!!,
                 budget = budget,
+            )
+        }
+
+        fun ownerOrNull(): com.dailysatori.service.contentsource.SyncOwnership? =
+            sourceRepo.ownership().remote(sourceId)
+
+        /** One round that keeps the owner captured before the source was removed. */
+        suspend fun roundWithOwner(owner: com.dailysatori.service.contentsource.SyncOwnership): RemoteFeedSyncOutcome {
+            now += 1_000L
+            val address = urlOfPath(ENTRY)
+            return service.sync(
+                remoteSourceId = sourceId,
+                entryUrl = address,
+                config = RemoteNewsConfigValues(address, ""),
+                sourceDate = "2026-11-15",
+                now = now,
+                owner = owner,
+            )
+        }
+
+        /** One round with a progress control point, used to change the source mid-run. */
+        suspend fun roundWithProgress(
+            onArticleProgress: suspend (RemoteArticleSyncProgress) -> Unit,
+        ): RemoteFeedSyncOutcome {
+            now += 1_000L
+            val address = urlOfPath(ENTRY)
+            return service.sync(
+                remoteSourceId = sourceId,
+                entryUrl = address,
+                config = RemoteNewsConfigValues(address, ""),
+                sourceDate = "2026-11-15",
+                now = now,
+                owner = sourceRepo.ownership().remote(sourceId)!!,
+                onArticleProgress = onArticleProgress,
             )
         }
 
@@ -701,7 +778,7 @@ class RemoteFeedSourceSyncServiceTest {
 
         suspend fun storeHistoryFromEntry() {
             val items = parseRemoteFeedArticles(pages.getValue(ENTRY).body, urlOfPath(ENTRY), 50)
-            articleSync.syncSourceArticles(sourceId, REMOTE_FEED_HISTORY_SOURCE_DATE, items, now)
+            articleSync.syncOwned(sourceId, REMOTE_FEED_HISTORY_SOURCE_DATE, items, now)
         }
 
         fun mappingOf(id: Int) = syncRepo.findByRemoteIdentity(sourceId, idOf(id))

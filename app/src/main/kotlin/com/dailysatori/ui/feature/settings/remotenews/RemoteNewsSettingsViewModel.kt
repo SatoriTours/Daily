@@ -14,10 +14,12 @@ import com.dailysatori.data.repository.ContentSourceLinkSide
 import com.dailysatori.data.repository.RemoteFeedSyncStateRepository
 import com.dailysatori.data.repository.RemoteNewsTransportCapability
 import com.dailysatori.data.repository.transportCapability
+import com.dailysatori.data.repository.RemoteNewsSaveResult
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskStatus
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.diagnostics.TaskHttpRedaction
+import com.dailysatori.service.contentsource.ContentSourceRemovalService
 import com.dailysatori.service.remotenews.RemoteFeedHistoryPolicy
 import com.dailysatori.service.remotenews.RemoteFeedHistoryState
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
@@ -52,6 +54,15 @@ data class RemoteNewsDraft(
 
 /** Add-entry marker of a plain custom feed: RSS/Atom only, never the documented JSON API. */
 internal const val CUSTOM_FEED_TRANSPORT = "custom-rss"
+
+/**
+ * Add-entry marker of a personal X timeline subscription. The timeline is its own source: it is not the
+ * same account's bookmarks and not the X hot list, and the stored purpose is what keeps them apart.
+ */
+internal const val X_TIMELINE_TRANSPORT = "x-timeline-rss"
+
+/** Timeline creation through the account's own authorization, no feed address required. */
+internal const val X_TIMELINE_API_TRANSPORT = "x-timeline-api"
 
 data class RemoteNewsSettingsState(
     val sources: List<Remote_news_source> = emptyList(),
@@ -89,6 +100,12 @@ data class RemoteNewsSettingsState(
     val savedModeToken: String = "",
     /** False for a plain custom feed address, which has no documented JSON API of its own. */
     val apiOptionAvailable: Boolean = true,
+    /** What a new subscription is for; only [com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE] differs. */
+    val purpose: String = com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS,
+    /** Bound X account of this timeline's own authorization, shown instead of an API token. */
+    val timelineAccount: String? = null,
+    /** Public OAuth Client ID of the X app, editable from the timeline page itself. */
+    val xOAuthClientId: String = "",
 ) {
     val busy: Boolean get() = isSaving || isTesting || isDeleting
     val draft: RemoteNewsDraft get() = RemoteNewsDraft(name, baseUrl, enabled, historyStrategy)
@@ -138,6 +155,13 @@ class RemoteNewsSettingsViewModel(
     private val syncStateRepo: RemoteFeedSyncStateRepository,
     /** Link knowledge for the current pull side; null in tests that do not model a link. */
     private val linkRepo: ContentSourceLinkRepository? = null,
+    /** One-sided removal: unlink this subscription atomically and keep the account side untouched. */
+    private val removalService: ContentSourceRemovalService,
+    /** Timeline authorization entry; null only in hosts that do not offer it (tests). */
+    private val xOAuthCoordinator: com.dailysatori.service.externalfavorites.XOAuthCoordinator? = null,
+    private val timelineCredentials: com.dailysatori.data.repository.XTimelineCredentialRepository? = null,
+    /** The same public OAuth app configuration the rest of the app uses; no secret is shown. */
+    private val settings: com.dailysatori.data.repository.SettingRepository? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(RemoteNewsSettingsState())
     val state: StateFlow<RemoteNewsSettingsState> = _state.asStateFlow()
@@ -145,24 +169,113 @@ class RemoteNewsSettingsViewModel(
     private val observedTaskIds = mutableSetOf<Long>()
     private val observedHistorySourceIds = mutableSetOf<Long>()
 
-    init { load() }
+    init {
+        load()
+        _state.update {
+            it.copy(xOAuthClientId = settings?.get(com.dailysatori.config.SettingKeys.xOAuthClientId).orEmpty())
+        }
+        // A timeline authorization returns here with its own request id; the editor then shows the bound
+        // account and, for a draft, becomes the row the callback created.
+        viewModelScope.launch {
+            com.dailysatori.core.auth.ExternalAuthEvents.completions.collect { event ->
+                if (event.purpose != "timeline") return@collect
+                if (pendingTimelineRequestId == null || event.requestId != pendingTimelineRequestId) return@collect
+                pendingTimelineRequestId = null
+                if (!event.applied) {
+                    _state.update { it.copy(message = "授权未完成或来源已变更，原配置未改动", isError = true) }
+                    return@collect
+                }
+                _state.update {
+                    it.copy(
+                        editingId = event.sourceId,
+                        purpose = com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE,
+                        transport = REMOTE_NEWS_TRANSPORT_API,
+                        savedTransport = REMOTE_NEWS_TRANSPORT_API,
+                        timelineAccount = timelineAccountOf(event.sourceId),
+                        message = "X 账号已授权",
+                        isError = false,
+                    )
+                }
+                load()
+            }
+        }
+    }
+
+    /** The request id this editor started; only its own callback may update this page. */
+    private var pendingTimelineRequestId: String? = null
 
     /** Optional display name: a blank draft falls back to the feed channel title, then the host. */
+    /** Opens this timeline's own browser authorization; the draft case creates the row in the callback. */
+    fun startTimelineAuthorization(): String? {
+        val coordinator = xOAuthCoordinator ?: return null
+        val snapshot = _state.value
+        val start = runCatching {
+            if (snapshot.editingId != null) {
+                val row = sourceRepo.getById(snapshot.editingId)
+                coordinator.startTimelineAuthorization(snapshot.editingId, row?.config_generation ?: -1L)
+            } else {
+                coordinator.startTimelineDraftAuthorization(snapshot.name)
+            }
+        }.onFailure { error ->
+            _state.update { it.copy(message = error.message.orEmpty().ifBlank { "无法启动 X 授权" }, isError = true) }
+        }.getOrNull()
+        pendingTimelineRequestId = start?.requestId
+        return start?.url
+    }
+
+    /** Reads this timeline's own bound account for the editor; other rows keep the field null. */
+    private fun timelineAccountOf(id: Long?): String? = id?.let { rowId ->
+        val row = sourceRepo.getById(rowId) ?: return@let null
+        if (row.purpose != com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE) return@let null
+        timelineCredentials?.get(rowId)?.let { credential ->
+            credential.account_name.ifBlank { credential.account_id }
+        }
+    }
+
+    fun showMessage(text: String) = _state.update { it.copy(message = text, isError = true) }
+
     fun updateName(value: String) = _state.update { if (it.busy) it else it.copy(name = value, message = null, isError = false) }
+
+    fun updateXClientId(value: String) =
+        _state.update { it.copy(xOAuthClientId = value, message = null, isError = false) }
+
+    /** The public client id is app configuration, never a secret; saving it does not authorize anything. */
+    fun saveXClientId() {
+        val repo = settings ?: return
+        val value = _state.value.xOAuthClientId.trim()
+        runCatching { repo.upsert(com.dailysatori.config.SettingKeys.xOAuthClientId, value) }
+            .onSuccess { _state.update { it.copy(message = "X OAuth Client ID 已保存", isError = false) } }
+            .onFailure { _state.update { it.copy(message = "保存 Client ID 失败", isError = true) } }
+    }
 
     fun updateBaseUrl(value: String) = _state.update { if (it.busy) it else it.copy(baseUrl = value, message = null, isError = false) }
 
     fun updateEnabled(value: Boolean) = _state.update { if (it.busy) it else it.copy(enabled = value, message = null, isError = false) }
 
     fun openAdd(transport: String? = null) = _state.update {
-        // A plain custom feed address is read as RSS only: it must not claim a documented JSON API.
-        val customFeed = transport == CUSTOM_FEED_TRANSPORT
-        val chosen = if (transport == REMOTE_NEWS_TRANSPORT_API) REMOTE_NEWS_TRANSPORT_API else REMOTE_NEWS_TRANSPORT_RSS
-        it.copy(isEditing = true, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true,
+        // A plain custom feed and a timeline subscription are read as RSS only: neither may claim a
+        // documented JSON API it does not have.
+        val timeline = transport == X_TIMELINE_TRANSPORT || transport == X_TIMELINE_API_TRANSPORT
+        val timelineApi = transport == X_TIMELINE_API_TRANSPORT
+        val customFeed = transport == CUSTOM_FEED_TRANSPORT || transport == X_TIMELINE_TRANSPORT
+        val chosen = if (timelineApi) REMOTE_NEWS_TRANSPORT_API
+        else if (transport == REMOTE_NEWS_TRANSPORT_API) REMOTE_NEWS_TRANSPORT_API else REMOTE_NEWS_TRANSPORT_RSS
+        it.copy(
+            isEditing = true, editingId = null,
+            // The user can replace this name before saving; it only pre-fills what the source is.
+            name = if (timeline) "X 时间轴" else "",
+            baseUrl = "", legacyApiToken = "", enabled = true,
             historyStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
             transport = chosen, savedTransport = chosen, apiToken = "",
-            savedModeAddress = "", savedModeToken = "", apiOptionAvailable = !customFeed,
-            message = null, isError = false, savedDraft = RemoteNewsDraft())
+            savedModeAddress = "", savedModeToken = "", apiOptionAvailable = if (timeline) true else !customFeed,
+            purpose = if (timeline) {
+                com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE
+            } else {
+                com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS
+            },
+            timelineAccount = null,
+            message = null, isError = false, savedDraft = RemoteNewsDraft(),
+        )
     }
 
     /** A protocol change is a new pull path, so it always starts from a fresh test/save. */
@@ -221,6 +334,8 @@ class RemoteNewsSettingsViewModel(
         it.copy(
             isEditing = true,
             editingId = source.id,
+            purpose = source.purpose,
+            timelineAccount = timelineAccountOf(source.id),
             name = source.name,
             baseUrl = source.activeNewsConfig().baseUrl,
             legacyApiToken = "",
@@ -228,7 +343,7 @@ class RemoteNewsSettingsViewModel(
             transport = source.transport,
             savedTransport = source.transport,
             // The stored source owns this fact: a plain custom feed stays RSS-only across view models.
-            apiOptionAvailable = source.transportCapability() != RemoteNewsTransportCapability.RSS_ONLY,
+            apiOptionAvailable = source.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE || source.transportCapability() != RemoteNewsTransportCapability.RSS_ONLY,
             apiToken = if (source.transport == REMOTE_NEWS_TRANSPORT_API) source.activeNewsConfig().token else "",
             rssToken = if (source.transport != REMOTE_NEWS_TRANSPORT_API) source.activeNewsConfig().token else "",
             savedModeAddress = source.activeNewsConfig().baseUrl,
@@ -240,12 +355,20 @@ class RemoteNewsSettingsViewModel(
         )
     }
 
-    fun closeEditor() = _state.update {
-        if (it.busy) it else it.copy(
-            isEditing = false, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true,
-            transport = REMOTE_NEWS_TRANSPORT_RSS, savedTransport = REMOTE_NEWS_TRANSPORT_RSS,
-            apiToken = "", rssToken = "", savedModeAddress = "", savedModeToken = "", message = null,
-        )
+    fun closeEditor() {
+        // Closing on purpose (or replacing the draft) makes the pending intent unusable; a browser round
+        // trip never calls this, so a normal return is not treated as a cancellation.
+        pendingTimelineRequestId?.let { requestId ->
+            xOAuthCoordinator?.cancelTimelineAuthorization(requestId)
+            pendingTimelineRequestId = null
+        }
+        _state.update {
+            if (it.busy) it else it.copy(
+                isEditing = false, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true,
+                transport = REMOTE_NEWS_TRANSPORT_RSS, savedTransport = REMOTE_NEWS_TRANSPORT_RSS,
+                apiToken = "", rssToken = "", savedModeAddress = "", savedModeToken = "", message = null,
+            )
+        }
     }
 
     fun load() {
@@ -257,6 +380,31 @@ class RemoteNewsSettingsViewModel(
 
     fun save() {
         if (state.value.busy || !state.value.hasChanges) return
+        // The timeline's API transport exists only through its own authorization; the generic news save
+        // must never fabricate or overwrite that credential.
+        if (state.value.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+            state.value.apiTransport
+        ) {
+            val form = state.value
+            // Renaming an authorized timeline is a label change: it must not be blocked by the guard that
+            // protects the authorization, and it never rewrites the transport or the credential.
+            val nameOnly = form.editingId != null &&
+                form.transport == form.savedTransport &&
+                form.activeModeToken == form.savedModeToken &&
+                form.draft.copy(name = form.savedDraft.name) == form.savedDraft
+            val editing = form.editingId
+            if (nameOnly && editing != null) {
+                val trimmed = form.name.trim()
+                if (trimmed.isNotBlank()) sourceRepo.rename(editing, trimmed)
+                _state.update {
+                    it.copy(isEditing = false, editingId = null, name = "", message = "名称已更新", isError = false)
+                }
+                load()
+                return
+            }
+            _state.update { it.copy(message = "X 时间轴通过账号授权保存，请使用上方的授权按钮", isError = true) }
+            return
+        }
         val form = state.value
         val editingId = form.editingId
         // The RSS address is stored exactly as typed: a feed URL may carry its own query and token.
@@ -321,13 +469,14 @@ class RemoteNewsSettingsViewModel(
                     else remoteNewsEntryTitle(baseUrl, modeToken)
                 }
                 // The range travels with a new subscription only; an edit keeps the stored policy.
-                sourceRepo.saveMode(
+                val saved = sourceRepo.saveModeChecked(
                     id = editingId,
                     name = name,
                     mode = mode,
                     address = baseUrl,
                     token = modeToken,
                     enabled = enabled,
+                    purpose = form.purpose.takeIf { editingId == null },
                     historyPolicy = form.historyStrategy.dbValue,
                     // A new plain custom feed is RSS/Atom only; edits keep whatever the row stores.
                     capability = if (editingId == null && !form.apiOptionAvailable) {
@@ -336,6 +485,18 @@ class RemoteNewsSettingsViewModel(
                         null
                     },
                 )
+                if (saved is RemoteNewsSaveResult.Duplicate) {
+                    // The identity key (purpose + transport + address + that mode's credential) is already
+                    // stored; nothing is created and no second pull is scheduled.
+                    _state.update {
+                        it.copy(
+                            isSaving = false,
+                            message = "已存在同一用途、地址和凭据的来源「" + saved.name + "」，未重复添加",
+                            isError = true,
+                        )
+                    }
+                    return@launch
+                }
                 _state.update {
                     it.copyRemoteNewsSyncCounts().copy(
                         isEditing = false,
@@ -384,7 +545,9 @@ class RemoteNewsSettingsViewModel(
         _state.update { it.copy(isDeleting = true, message = null, isError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                sourceRepo.delete(id)
+                // Only this subscription: its link is released in the same transaction and the account
+                // side keeps its own configuration and content.
+                removalService.remove(externalSourceId = null, remoteSourceId = id)
                 _state.update { current ->
                     val editingDeleted = current.editingId == id
                     current.copyRemoteNewsSyncCounts().copy(
@@ -395,7 +558,7 @@ class RemoteNewsSettingsViewModel(
                         legacyApiToken = if (editingDeleted) "" else current.legacyApiToken,
                         enabled = if (editingDeleted) true else current.enabled,
                         historyBySourceId = current.historyBySourceId - id,
-                        message = "远程新闻已删除",
+                        message = "远程新闻已删除，已导入的文章保留",
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -438,7 +601,8 @@ class RemoteNewsSettingsViewModel(
 
     /** The linked favorites side owns the pull: this subscription is paused and cannot continue by itself. */
     private fun isCurrentSyncSide(id: Long): Boolean {
-        val linked = linkRepo?.all()?.firstOrNull { it.remote_source_id == id } ?: return true
+        // Same effective view as the background: a legacy invalid link never blocks an independent source.
+        val linked = linkRepo?.validByRemote(id) ?: return true
         return linked.active_side == ContentSourceLinkSide.REMOTE.value
     }
 
@@ -567,6 +731,12 @@ class RemoteNewsSettingsViewModel(
     }
 
     fun testConnection() {
+        if (state.value.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+            state.value.apiTransport
+        ) {
+            _state.update { it.copy(message = "X 时间轴通过账号授权校验，请使用上方的授权按钮", isError = true) }
+            return
+        }
         if (state.value.busy) return
         val baseUrl = state.value.baseUrl.trim()
         val form = state.value

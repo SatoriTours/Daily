@@ -56,6 +56,30 @@ class RemoteFeedHistoryControlTest {
     }
 
     @Test
+    fun removingTheSourceDuringAHistoryPageStopsWithoutAdvancingProgress() = runBlocking {
+        Harness().use { h ->
+            h.feed(pages = 4)
+            val inFlight = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            h.gate = { path -> if (path == PAGE2) { inFlight.complete(Unit); release.await() } }
+
+            val round = async { h.round(RemoteFeedHistoryBudget(maxPages = 8)) }
+            withTimeout(10_000) { inFlight.await() }
+            val before = assertNotNull(h.history())
+            h.sourceRepo.remove(h.sourceId)
+            release.complete(Unit)
+            val outcome = withTimeout(10_000) { round.await() }
+
+            val after = assertNotNull(h.history())
+            assertEquals(before.controlEpoch, after.controlEpoch, "the control epoch is untouched")
+            assertEquals(before.pagesRead, after.pagesRead, "pages are not advanced by the late page")
+            assertEquals(before.cursorUrl, after.cursorUrl, "the stored cursor is not advanced")
+            assertEquals(listOf(ENTRY, PAGE1, PAGE2), h.requested, "nothing is requested after the removal")
+            assertFalse(outcome.historyPending, "no continuation is scheduled")
+        }
+    }
+
+    @Test
     fun pauseOnTheLastPageIsNotOverwrittenByCompletion() = runBlocking {
         Harness().use { h ->
             h.feed(pages = 2)
@@ -231,6 +255,7 @@ class RemoteFeedHistoryControlTest {
         }
 
         suspend fun round(budget: RemoteFeedHistoryBudget = RemoteFeedHistoryBudget()): RemoteFeedSyncOutcome {
+            val owner = sourceRepo.ownership().remote(sourceId)!!
             nowForStart()
             val address = urlOfPath(ENTRY)
             return service.sync(
@@ -241,6 +266,7 @@ class RemoteFeedHistoryControlTest {
                 now = now,
                 historyPolicy = RemoteFeedHistoryStrategy.ALL_HISTORY,
                 historyBudget = budget,
+                owner = owner,
             )
         }
 

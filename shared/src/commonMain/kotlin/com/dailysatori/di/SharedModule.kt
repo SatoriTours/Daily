@@ -139,6 +139,8 @@ val sharedModule: Module = module {
     single { com.dailysatori.data.repository.PhoneMessageRepository(get()) }
     single { com.dailysatori.service.phone.PhoneAssistantService(get(), get(), get(), get(), get()) }
     single { RemoteNewsSourceRepository(get()) }
+    single { com.dailysatori.data.repository.XTimelineCredentialRepository(get()) }
+    single { com.dailysatori.service.remotenews.XTimelineAuthorizationService(get(), get(), get()) }
     single { SessionRepository(get()) }
     single { SettingRepository(get()) }
     single { SkillConfigRepository(get()) }
@@ -187,6 +189,12 @@ val sharedModule: Module = module {
     }
     single { com.dailysatori.data.repository.ContentSourceLinkRepository(get()) }
     single { com.dailysatori.service.contentsource.ContentSourceLinkService(get()) }
+    single { com.dailysatori.service.contentsource.ContentSourceOwnershipGate(get()) }
+    single {
+        com.dailysatori.service.contentsource.ContentSourceRemovalService(
+            get(), get(), get(), get(),
+        )
+    }
     single {
         com.dailysatori.service.contentsource.ContentSourceRegistry(
             get(), get(), get(), get(), get(), get(),
@@ -215,6 +223,17 @@ val sharedModule: Module = module {
         )
     }
     single { RemoteFeedSourceSyncService(get(), get(), get(), get()) }
+    single { com.dailysatori.service.remotenews.xTimelineTokenRefresher(get(), get<SettingRepository>()) }
+    single {
+        com.dailysatori.service.remotenews.XTimelineSyncService(
+            get(),
+            get(),
+            get(),
+            com.dailysatori.service.remotenews.XTimelineClient(get()),
+            com.dailysatori.service.contentsource.ContentSourceOwnershipGate(get()),
+            get<com.dailysatori.service.remotenews.XTimelineTokenRefresher>(),
+        )
+    }
     single {
         com.dailysatori.service.remotenews.RemoteNewsApiSyncService(
             com.dailysatori.service.remotenews.RemoteArticleSyncService(

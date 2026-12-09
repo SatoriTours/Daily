@@ -8,6 +8,12 @@ enum class ExternalItemSyncStatus { seen, skipped, stale, deleted_remote_unknown
 enum class ExternalItemImportStatus { not_imported, imported, duplicate_linked, failed }
 enum class ExternalItemAiStatus { not_needed, pending, processing, completed, failed }
 
+/**
+ * A sync run whose source was removed, disabled or reconfigured while a request was in flight. The run
+ * stops without writing items, cursors, queue entries or status for the configuration it no longer owns.
+ */
+internal class ExternalSourceChangedException : IllegalStateException("external source changed during sync")
+
 data class FavoriteConnectorCapabilities(
     val maxPageSize: Int,
     val defaultBackoffMinutes: Int,

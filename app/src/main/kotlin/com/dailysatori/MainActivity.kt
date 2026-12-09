@@ -94,6 +94,14 @@ class MainActivity : StartupActivity() {
                 val koin = GlobalContext.get()
                 val outcome = koin.get<XOAuthCoordinator>().handleCallback(uri)
                 val sourceId = outcome.sourceId
+                // Only a bookmark authorization belongs to the branch below. A timeline callback has its
+                // own purpose and its own task; an unknown purpose ends here instead of being scheduled.
+                if (outcome.purpose != com.dailysatori.service.externalfavorites.XOAuthPURPOSE_FAVORITES) {
+                    if (outcome.purpose == com.dailysatori.service.externalfavorites.XOAuthPURPOSE_TIMELINE) {
+                        finishTimelineCallback(koin, outcome)
+                    }
+                    return@launch
+                }
                 com.dailysatori.core.auth.ExternalAuthEvents.publish(
                     com.dailysatori.core.auth.ExternalAuthCompleted(
                         requestId = outcome.requestId,
@@ -116,6 +124,37 @@ class MainActivity : StartupActivity() {
                 Log.e(TAG, "X OAuth callback handling failed", error)
             }
         }
+    }
+
+    /**
+     * One timeline authorization result: report it to the editor that started it and, only when the
+     * credential was really stored, queue one remote sync. No bookmark repository is touched.
+     */
+    private fun finishTimelineCallback(
+        koin: org.koin.core.Koin,
+        outcome: com.dailysatori.service.externalfavorites.XOAuthCallbackResult,
+    ) {
+        com.dailysatori.core.auth.ExternalAuthEvents.publish(
+            com.dailysatori.core.auth.ExternalAuthCompleted(
+                requestId = outcome.requestId,
+                sourceId = outcome.sourceId,
+                intent = outcome.intent,
+                transportChanged = outcome.transportChanged,
+                created = outcome.created,
+                purpose = com.dailysatori.service.externalfavorites.XOAuthPURPOSE_TIMELINE,
+                applied = outcome.applied,
+            ),
+        )
+        if (!outcome.applied) return
+        val taskId = koin.get<com.dailysatori.data.repository.AsyncTaskRepository>().enqueue(
+            type = com.dailysatori.service.asynctask.AsyncTaskType.remote_article_sync.name,
+            payloadJson = com.dailysatori.core.task.remoteArticleSyncTaskPayloadJson(
+                mode = com.dailysatori.core.task.RemoteArticleSyncTaskHandler.MODE_MANUAL_SOURCE,
+                sourceId = outcome.sourceId,
+            ),
+            uniqueKey = "remote_article_sync:source:" + outcome.sourceId,
+        )
+        koin.get<com.dailysatori.core.worker.AsyncTaskScheduler>().enqueue(taskId)
     }
 
     private fun handleRecordingIntent(intent: Intent?) {

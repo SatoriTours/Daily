@@ -39,7 +39,10 @@ class RemoteNewsApiSyncService(
         maxPages: Int = DEFAULT_MAX_PAGES,
         perPage: Int = DEFAULT_PER_PAGE,
         onArticleProgress: (suspend (RemoteArticleSyncProgress) -> Unit)? = null,
+        /** Required: the configuration this run writes, taken once at the task root. */
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
     ): RemoteNewsApiSyncResult {
+        val runOwner = owner
         val config = when (val resolved = remoteNews.configOrFailure(baseUrl, apiToken)) {
             is RemoteNewsResult.Success -> resolved.value
             is RemoteNewsResult.Failure -> return RemoteNewsApiSyncResult(
@@ -91,14 +94,24 @@ class RemoteNewsApiSyncService(
                             entryRead = true,
                         )
                     }
-                    val stored = articleSync.syncSourceArticles(
-                        remoteSourceId = sourceId,
-                        sourceDate = sourceDate,
-                        articles = articles,
-                        now = now,
-                        onArticleProgress = onArticleProgress,
-                        enqueueAi = true,
-                    )
+                    val stored = try {
+                        articleSync.syncSourceArticles(
+                            remoteSourceId = sourceId,
+                            sourceDate = sourceDate,
+                            articles = articles,
+                            now = now,
+                            onArticleProgress = onArticleProgress,
+                            enqueueAi = true,
+                            owner = runOwner,
+                        )
+                    } catch (lost: com.dailysatori.service.contentsource.SyncOwnership.Lost) {
+                        // A removal or switch during the page: nothing more is stored or queued, and the
+                        // next page is never requested.
+                        return RemoteNewsApiSyncResult(
+                            inserted = inserted, updated = updated, skipped = skipped, failures = failures,
+                            entryRead = inserted + updated + skipped > 0, message = "来源已变更，本轮未继续写入",
+                        )
+                    }
                     inserted += stored.inserted
                     updated += stored.updated
                     skipped += stored.skipped

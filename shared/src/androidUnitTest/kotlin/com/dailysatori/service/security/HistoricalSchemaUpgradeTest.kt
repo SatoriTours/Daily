@@ -520,6 +520,16 @@ class HistoricalSchemaUpgradeTest {
                 0,
             )
         }
+        if (version >= 61) {
+            driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN removed_at INTEGER NOT NULL DEFAULT 0", 0)
+            driver.execute(null, "ALTER TABLE external_favorite_source ADD COLUMN removed_at INTEGER NOT NULL DEFAULT 0", 0)
+        }
+        if (version >= 62) {
+            driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN purpose TEXT NOT NULL DEFAULT 'news'", 0)
+        }
+        if (version >= 63) {
+            driver.execute(null, "ALTER TABLE remote_news_source ADD COLUMN config_generation INTEGER NOT NULL DEFAULT 0", 0)
+        }
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }

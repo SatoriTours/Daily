@@ -11,7 +11,7 @@ import com.dailysatori.shared.db.DailySatoriDatabase
  * generation with its scan progress, the visited documents and the staged candidates. Everything is
  * keyed by source, so deleting the source removes it and a changed entry address starts over.
  */
-class RemoteFeedSyncStateRepository(private val db: DailySatoriDatabase) {
+class RemoteFeedSyncStateRepository(internal val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
     fun find(remoteSourceId: Long): RemoteFeedSyncState? =

@@ -15,7 +15,7 @@ class AtomicV55UpgradeTest {
         assertTrue(PreparationStep.COPY !in steps)
         open(db).use { d ->
             assertEquals(listOf(articleTitleKey("Queued title"), ""), sqlStrings(d, "SELECT title_key FROM article_ai_job ORDER BY id"))
-            assertEquals(listOf("60"), sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'"))
+            assertEquals(listOf("64"), sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'"))
             assertEquals(listOf("untouched"), sqlStrings(d, "SELECT content FROM diary"))
         }
         assertEquals("original envelope", key.readText())
@@ -24,7 +24,7 @@ class AtomicV55UpgradeTest {
     @Test fun failureAfterBackfillAndVersionChangeRollsBackDdlDataAndVersion() = fixture { root, db, key ->
         var verified = false
         assertFails { upgrade(root, db, key, verify = { d ->
-            assertEquals(listOf("60"), sqlStrings(d,"SELECT value FROM setting WHERE key='schema_version'"))
+            assertEquals(listOf("64"), sqlStrings(d,"SELECT value FROM setting WHERE key='schema_version'"))
             verified = true
             error("injected failure before commit")
         }).upgrade() }
@@ -95,11 +95,16 @@ class AtomicV55UpgradeTest {
                 // The generated schema is newer than V55: remove the objects added after it so the
                 // fixture really is the canonical V55 catalog the fast path recognizes.
                 d.execute(null, "DROP TABLE IF EXISTS content_source_link", 0)
+                d.execute(null, "DROP TABLE IF EXISTS x_timeline_credential", 0)
                 d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN transport_capability", 0)
                 d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN transport", 0)
                 d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN rss_url", 0)
                 d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN rss_token", 0)
                 d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN api_base_url", 0)
+                d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN removed_at", 0)
+                d.execute(null, "ALTER TABLE external_favorite_source DROP COLUMN removed_at", 0)
+                d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN purpose", 0)
+                d.execute(null, "ALTER TABLE remote_news_source DROP COLUMN config_generation", 0)
                 d.execute(null, "DROP TABLE article_ai_job", 0)
                 d.execute(null, V55_JOB, 0)
                 d.execute(null, "CREATE INDEX idx_article_ai_job_pick ON article_ai_job(state, priority, id)", 0)
@@ -118,7 +123,7 @@ class AtomicV55UpgradeTest {
         @JvmStatic fun main(args: Array<String>) {
             val root = File(args.single())
             AtomicV55UpgradeTest().upgrade(root, File(root, "db"), File(root, "key"), verify = { d ->
-                check(sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'") == listOf("60"))
+                check(sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'") == listOf("64"))
                 check(sqlStrings(d, "SELECT title_key FROM article_ai_job WHERE state='queued'").single().isNotEmpty())
                 Runtime.getRuntime().halt(79)
             }).upgrade()

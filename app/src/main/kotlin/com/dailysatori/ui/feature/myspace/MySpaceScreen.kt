@@ -231,7 +231,7 @@ private fun MyQuickActions(
                 MyQuickAction(Icons.Outlined.BookmarkBorder, stringResource(R.string.my_space_favorites_shortcut), onFavorites, Modifier.weight(1f))
                 MyQuickAction(Icons.Outlined.TaskAlt, stringResource(R.string.personal_settings_tasks), onTasks,
                     Modifier.weight(1f).semantics { stateDescription = "$taskStatus · $attentionStatus" },
-                    badgeCount = state.taskAttentionCount, activeTaskCount = state.activeTaskCount)
+                    activeTaskCount = state.activeTaskCount)
             }
         }
     }
@@ -243,19 +243,14 @@ private fun MyQuickAction(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier,
-    badgeCount: Int = 0,
     activeTaskCount: Long = 0,
 ) {
     val i18n: I18nService = koinInject()
     Column(modifier.clip(RoundedCornerShape(Radius.m)).clickable(role = Role.Button, onClick = onClick).padding(vertical = Spacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        BadgedBox(badge = {
-            if (badgeCount > 0) Badge(containerColor = MaterialTheme.colorScheme.error) { Text(badgeCount.toString()) }
-        }) {
-            Surface(shape = RoundedCornerShape(Radius.circular), color = MaterialTheme.colorScheme.primaryContainer) {
-                Box(Modifier.size(Spacing.xxl - Spacing.s), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, Modifier.size(IconSize.m), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                }
+        Surface(shape = RoundedCornerShape(Radius.circular), color = MaterialTheme.colorScheme.primaryContainer) {
+            Box(Modifier.size(Spacing.xxl - Spacing.s), contentAlignment = Alignment.Center) {
+                Icon(icon, null, Modifier.size(IconSize.m), tint = MaterialTheme.colorScheme.onPrimaryContainer)
             }
         }
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)

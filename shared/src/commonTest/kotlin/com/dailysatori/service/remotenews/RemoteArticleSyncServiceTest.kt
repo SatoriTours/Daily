@@ -32,7 +32,7 @@ class RemoteArticleSyncServiceTest {
             )
             val service = RemoteArticleSyncService(articleRepo, syncRepo)
 
-            val result = service.syncSourceArticles(sourceId, "2026-06-22", listOf(article), now)
+            val result = service.syncOwned(sourceId, "2026-06-22", listOf(article), now)
 
             assertEquals(1, result.inserted)
             assertEquals(0, result.updated)
@@ -53,7 +53,7 @@ class RemoteArticleSyncServiceTest {
             val sourceId = db.dailySatoriQueries.selectRemoteNewsSources().executeAsList().single().id
             val service = RemoteArticleSyncService(articleRepo, syncRepo)
             val first = RemoteArticle(42, "English title", "https://example.com/revision", "English summary", content = "English body")
-            service.syncSourceArticles(sourceId, "2026-06-22", listOf(first), now)
+            service.syncOwned(sourceId, "2026-06-22", listOf(first), now)
             val saved = syncRepo.getArticlesBySourceDate(sourceId, "2026-06-22").single()
             val firstHash = syncRepo.findByArticleId(saved.id)!!.source_content_hash
             assertTrue(syncRepo.markProcessingSuccess(saved.id, firstHash, "article-general-v2"))
@@ -73,7 +73,7 @@ class RemoteArticleSyncServiceTest {
             )
 
             val changed = first.copy(summary = "Changed English summary", content = "Changed English body")
-            service.syncSourceArticles(sourceId, "2026-06-22", listOf(changed), now + 1_000)
+            service.syncOwned(sourceId, "2026-06-22", listOf(changed), now + 1_000)
 
             val refreshed = articleRepo.getById(saved.id)!!
             val mapping = syncRepo.findByArticleId(saved.id)!!
@@ -111,7 +111,7 @@ class RemoteArticleSyncServiceTest {
             )
             val service = RemoteArticleSyncService(articleRepo, syncRepo)
 
-            val result = service.syncSourceArticles(sourceId, "2026-06-22", listOf(article), now + 1_000)
+            val result = service.syncOwned(sourceId, "2026-06-22", listOf(article), now + 1_000)
 
             assertEquals(0, result.inserted)
             assertEquals(1, result.updated)
@@ -136,7 +136,7 @@ class RemoteArticleSyncServiceTest {
                 content = "The release improves reliability for developers.",
             )
             RemoteArticleSyncService(articleRepo, syncRepo)
-                .syncSourceArticles(sourceId, "2026-06-22", listOf(article), now)
+                .syncOwned(sourceId, "2026-06-22", listOf(article), now)
             val saved = syncRepo.getArticlesBySourceDate(sourceId, "2026-06-22").single()
 
             val result = RemoteArticleFavoriteService(articleRepo, syncRepo).toggleFavorite(article, saved.id)
@@ -168,7 +168,7 @@ class RemoteArticleSyncServiceTest {
         val teaser = RemoteArticle(2, "Short release note", "https://example.com/teaser",
             content = "A short release note in English.", bodyKind = com.dailysatori.service.articleai.ArticleBodyKind.PREVIEW)
 
-        runBlocking { service.syncSourceArticles(sourceId, "2026-11-28", listOf(preview, teaser), now, null, enqueueAi = true) }
+        runBlocking { service.syncOwned(sourceId, "2026-11-28", listOf(preview, teaser), now, enqueueAi = true) }
 
         val previewId = syncRepo.findByRemoteIdentity(sourceId, 1)?.article_id
         assertEquals(listOf(previewId), queued)
@@ -195,7 +195,7 @@ class RemoteArticleSyncServiceTest {
         val teaser = RemoteArticle(2, "Short release note", "https://example.com/teaser",
             content = "A short release note in English.", bodyKind = com.dailysatori.service.articleai.ArticleBodyKind.PREVIEW)
 
-        runBlocking { service.syncSourceArticles(sourceId, "2026-11-28", listOf(preview, teaser), now, null, enqueueAi = true) }
+        runBlocking { service.syncOwned(sourceId, "2026-11-28", listOf(preview, teaser), now, enqueueAi = true) }
 
         assertEquals(listOfNotNull(syncRepo.findByRemoteIdentity(sourceId, 1)?.article_id), queued)
         driver.close()

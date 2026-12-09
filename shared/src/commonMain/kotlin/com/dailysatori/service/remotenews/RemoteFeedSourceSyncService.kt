@@ -1,6 +1,7 @@
 package com.dailysatori.service.remotenews
 
 import com.dailysatori.data.repository.RemoteFeedSyncStateRepository
+import com.dailysatori.service.contentsource.ContentSourceOwnershipGate
 import com.dailysatori.service.externalfavorites.sha256Hex
 import kotlin.time.TimeSource
 
@@ -116,6 +117,8 @@ class RemoteFeedSourceSyncService(
         /** First-import policy of this subscription; null when the source keeps its current articles. */
         historyPolicy: RemoteFeedHistoryStrategy? = null,
         historyBudget: RemoteFeedHistoryBudget = RemoteFeedHistoryBudget(),
+        /** Required: the configuration this run writes, taken once at the task root. */
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
     ): RemoteFeedSyncOutcome = RemoteFeedRun(
         stateRepo = stateRepo,
         articleSync = articleSync,
@@ -130,8 +133,13 @@ class RemoteFeedSourceSyncService(
         now = now,
         budget = budget,
         onArticleProgress = onArticleProgress,
+        ownership = ContentSourceOwnershipGate(stateRepo.db),
+        owner = owner,
     ).sync()
 }
+
+/** The source changed while this run was in flight; nothing more may be written for it. */
+internal class RemoteSourceChangedException : IllegalStateException("remote source changed during sync")
 
 private sealed interface FeedRead {
     class Page(val page: RemoteFeedPage) : FeedRead
@@ -161,6 +169,8 @@ private class RemoteFeedRun(
     private val now: Long,
     private val budget: RemoteFeedSyncBudget,
     private val onArticleProgress: (suspend (RemoteArticleSyncProgress) -> Unit)?,
+    private val ownership: ContentSourceOwnershipGate,
+    private val owner: com.dailysatori.service.contentsource.SyncOwnership,
 ) {
     private val startedAt = TimeSource.Monotonic.markNow()
     private var state = RemoteFeedSyncState(entryUrl = entryUrl)
@@ -181,22 +191,35 @@ private class RemoteFeedRun(
      * decides how far it gets; the next run continues from the stored cursor.
      */
     suspend fun sync(): RemoteFeedSyncOutcome {
-        val base = incremental()
+        val base = try {
+            incremental()
+        } catch (lost: com.dailysatori.service.contentsource.SyncOwnership.Lost) {
+            // The source no longer matches this run: nothing of the late answer is written.
+            return outcome(entryRead = false, message = "来源已变更，本轮未写入")
+        }
+        if (!ownership.isCurrent(owner)) return base
         if (!base.entryRead) return base
         val history = historyImport ?: return base
         val mode = entryMode ?: return base
-        val walked = history.advance(
-            remoteSourceId = remoteSourceId,
-            entryUrl = entryUrl,
-            config = config,
-            mode = mode,
-            entryOlderUrl = entryOlderUrl,
-            autoStrategy = historyPolicy,
-            entryImported = entryImported,
-            now = now,
-            budget = historyBudget,
-            onArticleProgress = onArticleProgress,
-        )
+        val walked = try {
+            history.advance(
+                remoteSourceId = remoteSourceId,
+                entryUrl = entryUrl,
+                config = config,
+                mode = mode,
+                entryOlderUrl = entryOlderUrl,
+                autoStrategy = historyPolicy,
+                entryImported = entryImported,
+                now = now,
+                budget = historyBudget,
+                onArticleProgress = onArticleProgress,
+                owner = owner,
+            )
+        } catch (lost: com.dailysatori.service.contentsource.SyncOwnership.Lost) {
+            // The configuration changed while the walk was in flight: keep what was committed before it,
+            // write no checkpoint for the old generation and report the stop.
+            return outcome(entryRead = true, message = "来源已变更，本轮未继续写入")
+        }
         return base.copy(
             inserted = base.inserted + walked.imported,
             historyStatus = walked.status,
@@ -245,7 +268,7 @@ private class RemoteFeedRun(
         if (!store(entryArticles, enqueueAi = state.baselineReady)) return outcome(entryRead = true, message = "入口文档有文章未能保存")
         entryImported = inserted - insertedBeforeEntry
         if (state.baselineReady && entryBoundary != null) {
-            val mapped = articleSync.refreshMapped(remoteSourceId, sourceDate, page.articles.drop(entryBoundary), now)
+            val mapped = articleSync.refreshMapped(remoteSourceId, sourceDate, page.articles.drop(entryBoundary), now, owner)
             updated += mapped.updated
             failures += mapped.failures
             if (mapped.failures.isNotEmpty()) return outcome(entryRead = true, message = "入口文档已存文章未能更新")
@@ -524,7 +547,15 @@ private class RemoteFeedRun(
     private suspend fun promoteStaged(): Boolean {
         val rows = stateRepo.stagedArticles(remoteSourceId, state.generation)
         for (row in rows) {
-            val result = articleSync.syncSourceArticles(remoteSourceId, sourceDate, listOf(row.article), now, onArticleProgress, enqueueAi = true)
+            val result = articleSync.syncSourceArticles(
+                remoteSourceId = remoteSourceId,
+                sourceDate = sourceDate,
+                articles = listOf(row.article),
+                now = now,
+                owner = owner,
+                onArticleProgress = onArticleProgress,
+                enqueueAi = true,
+            )
             inserted += result.inserted
             updated += result.updated
             skipped += result.skipped
@@ -594,7 +625,17 @@ private class RemoteFeedRun(
 
     private suspend fun store(articles: List<RemoteArticle>, enqueueAi: Boolean): Boolean {
         if (articles.isEmpty()) return true
-        val result = articleSync.syncSourceArticles(remoteSourceId, sourceDate, articles, now, onArticleProgress, enqueueAi)
+        // A page that arrives after the source was removed or reconfigured is never imported.
+        requireCurrent()
+        val result = articleSync.syncSourceArticles(
+                remoteSourceId = remoteSourceId,
+                sourceDate = sourceDate,
+                articles = articles,
+                now = now,
+                owner = owner,
+                onArticleProgress = onArticleProgress,
+                enqueueAi = enqueueAi,
+            )
         inserted += result.inserted
         updated += result.updated
         skipped += result.skipped
@@ -603,6 +644,8 @@ private class RemoteFeedRun(
     }
 
     private suspend fun read(url: String): FeedRead {
+        // No further request once this run no longer owns the configure source.
+        requireCurrent()
         val remainingMillis = budget.maxDurationMillis - startedAt.elapsedNow().inWholeMilliseconds
         if (requests >= budget.maxRequests || remainingMillis <= 0) return FeedRead.Exhausted
         requests += 1
@@ -627,7 +670,13 @@ private class RemoteFeedRun(
         return sha256Hex(page.url + "|" + ids + "|" + older)
     }
 
-    private suspend fun persist() = stateRepo.save(remoteSourceId, state, now)
+    private suspend fun persist() {
+        ownership.write(owner, "remote.checkpoint") { stateRepo.save(remoteSourceId, state, now) }
+    }
+
+    private fun requireCurrent() {
+        if (!ownership.isCurrent(owner)) throw com.dailysatori.service.contentsource.SyncOwnership.Lost("remote.read")
+    }
 
     private suspend fun outcome(
         entryRead: Boolean,

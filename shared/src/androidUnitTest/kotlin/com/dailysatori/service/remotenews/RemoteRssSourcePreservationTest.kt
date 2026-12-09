@@ -96,7 +96,7 @@ class RemoteRssSourcePreservationTest {
     ): RemoteArticleSyncResult {
         val fetched = remote.fetchSourceArticles(config(source))
         assertTrue(fetched is RemoteNewsResult.Success, "fetch failed: " + (fetched as? RemoteNewsResult.Failure)?.message.orEmpty())
-        return sync.syncSourceArticles(source.id, "2026-11-12", fetched.value.articles, NOW)
+        return sync.syncSourceArticles(source.id, "2026-11-12", fetched.value.articles, NOW, owner = sync.liveOwner(source.id)!!)
     }
 
     private fun config(source: com.dailysatori.shared.db.Remote_news_source) =

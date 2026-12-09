@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.contentsource.ContentTransportMode
+import com.dailysatori.service.externalfavorites.usesGitHubPublicTransport
 import com.dailysatori.service.externalfavorites.usesGitHubRssTransport
 import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.ui.feature.settings.contentsources.ContentTransportPicker
@@ -269,6 +270,7 @@ private fun ExternalFavoriteAddServicePage(
             else -> "github"
         }
     val showX = platform == "x"
+    val githubPublicMode = platform == "github-public"
     val githubRssMode = platform == "github-rss" ||
         (editingSource?.provider == ExternalFavoriteProvider.GITHUB.id && editingSource.usesGitHubRssTransport())
     val context = LocalContext.current
@@ -286,6 +288,17 @@ private fun ExternalFavoriteAddServicePage(
             verticalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
             ExternalFavoriteAddHelperCard(editing = editingSource != null)
+            if (editingSource == null) {
+                // The name is chosen before saving; it stays a label and never identifies the account.
+                OutlinedTextField(
+                    value = state.sourceName,
+                    onValueChange = viewModel::updateSourceName,
+                    label = { Text("显示名称（可选）") },
+                    supportingText = { Text("留空时使用账号名；之后也能在内容管理里改名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (showX) {
                 Text("X 收藏 · API", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
@@ -315,7 +328,25 @@ private fun ExternalFavoriteAddServicePage(
                     Text(if (editingSource != null) "重新授权并保存" else "使用 X API 授权并同步")
                 }
             }
-            if (githubRssMode) {
+            if (githubPublicMode) {
+                Text("GitHub Stars · 公开账号", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = state.gitHubPublicLogin,
+                    onValueChange = viewModel::updateGitHubPublicLogin,
+                    label = { Text("GitHub 用户名") },
+                    supportingText = { Text("只读取该账号公开的 Star 仓库，不需要 Token，也不访问私有数据；受官方未认证频率限制") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { viewModel.connectGitHubPublic(onGitHubRssConnected) },
+                    enabled = !state.connectingGitHubPublic,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Bookmark, contentDescription = null)
+                    Text(if (state.connectingGitHubPublic) "正在读取…" else "读取公开 Stars")
+                }
+            } else if (githubRssMode) {
                 Text("GitHub Stars · RSS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 GitHubRssForm(
                     state = state,
@@ -324,7 +355,12 @@ private fun ExternalFavoriteAddServicePage(
                     onDone = onGitHubRssConnected,
                 )
             } else if (!showX) {
-                Text("GitHub Stars · API", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                val publicSource = editingSource?.usesGitHubPublicTransport() == true
+                Text(
+                    if (publicSource) "GitHub Stars · 官方公开 · 无需 Token" else "GitHub Stars · API",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 OutlinedTextField(
                     value = state.gitHubToken,
                     onValueChange = viewModel::updateGitHubToken,
@@ -452,10 +488,12 @@ private fun ExternalFavoriteTransportSection(
     val isGitHub = source.provider == ExternalFavoriteProvider.GITHUB.id
     val isXRss = source.usesXRssTransport()
     val isGitHubRss = isGitHub && source.usesGitHubRssTransport()
+    val isGitHubPublic = isGitHub && source.usesGitHubPublicTransport()
     val isLocalRssAccount = source.account_id.startsWith("github-rss-local-")
     var showRssForm by remember { mutableStateOf(false) }
     var confirmApi by remember { mutableStateOf(false) }
     val transportText = when {
+        isGitHubPublic -> "当前接入：官方公开 · 无需 Token"
         isGitHubRss || isXRss -> "当前接入：RSS 订阅"
         else -> "当前接入：" + if (isGitHub) "GitHub API" else "X API"
     }

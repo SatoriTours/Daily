@@ -1402,7 +1402,7 @@ settings_design:
   tools: "工具与连接"
   tools_hint: "外部工具 · Web"
   sources: "内容管理"
-  sources_hint: "热榜 · 订阅 · 收藏"
+  sources_hint: "添加、改名与删除自己的来源"
   storage: "数据管理"
   storage_hint: "备份 · 恢复"
   privacy: "隐私说明"

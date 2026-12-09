@@ -13,6 +13,7 @@ import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.data.repository.SettingRepository
 import com.dailysatori.service.asynctask.AsyncTaskStatus
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
+import com.dailysatori.service.contentsource.ContentSourceRemovalService
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.ExternalSourceStatus
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
@@ -44,6 +45,11 @@ data class ExternalFavoritesSettingsState(
     val syncingSourceId: Long? = null,
     val syncWorkBySourceId: Map<Long, ExternalFavoriteSyncWorkUi> = emptyMap(),
     val xOAuthClientId: String = "",
+    /** Name the user typed before saving a new source; it never replaces an existing row's name. */
+    val sourceName: String = "",
+    /** Login of a public GitHub account whose starred repositories are read without a token. */
+    val gitHubPublicLogin: String = "",
+    val connectingGitHubPublic: Boolean = false,
     val gitHubToken: String = "",
     val connectingGitHub: Boolean = false,
     val editingSourceId: Long? = null,
@@ -122,6 +128,8 @@ class ExternalFavoritesSettingsViewModel(
     private val gitHubRssSwitchService: GitHubStarsRssSwitchService? = null,
     private val gitHubAuthService: com.dailysatori.service.externalfavorites.ExternalAccountAuthService =
         com.dailysatori.service.externalfavorites.ExternalAccountAuthService(sourceRepo),
+    /** One-sided removal: unlink this account atomically and keep the news side untouched. */
+    private val removalService: ContentSourceRemovalService,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ExternalFavoritesSettingsState())
     val state: StateFlow<ExternalFavoritesSettingsState> = _state.asStateFlow()
@@ -172,6 +180,77 @@ class ExternalFavoritesSettingsViewModel(
     fun updateGitHubToken(value: String) =
         _state.update { it.copy(gitHubToken = value, message = null) }
 
+    fun updateGitHubPublicLogin(value: String) =
+        _state.update { it.copy(gitHubPublicLogin = value, message = null) }
+
+    /**
+     * Adds a public GitHub account's starred repositories. The account is resolved through the official
+     * public endpoint without a credential; nothing private is requested and no token is stored.
+     */
+    fun connectGitHubPublic(onConnected: () -> Unit) {
+        val snapshot = _state.value
+        if (snapshot.connectingGitHubPublic) return
+        val login = snapshot.gitHubPublicLogin.trim().removePrefix("@")
+        if (login.isBlank()) {
+            _state.update { it.copy(message = "请填写 GitHub 用户名") }
+            return
+        }
+        _state.update { it.copy(connectingGitHubPublic = true, message = null) }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val account = gitHubConnector.resolvePublicAccount(login)
+                    // Create only. An account that already has a source keeps its token/RSS settings: the
+                    // user is sent to that source's detail to switch it there.
+                    when (val created = sourceRepo.createGithubPublicOnly(
+                        displayName = snapshot.sourceName.trim().ifBlank { "GitHub Stars" },
+                        accountId = account.id,
+                        accountName = account.login,
+                        configJson = com.dailysatori.service.externalfavorites.githubPublicConfigJson("", account.login),
+                    )) {
+                        is ExternalFavoriteSourceRepository.CreateOnlyResult.Created -> {
+                            sourceRepo.getById(created.id)?.let { saved ->
+                                scheduler.enqueue(saved.id, FavoriteSyncMode.sync.name)
+                                scheduler.enqueuePeriodic(saved)
+                            }
+                            account.login to null
+                        }
+                        is ExternalFavoriteSourceRepository.CreateOnlyResult.Existing ->
+                            account.login to created.id
+                    }
+                }
+            }.onSuccess { (accountLogin, existingId) ->
+                _state.update {
+                    it.copy(
+                        sources = loadUiSources(),
+                        connectingGitHubPublic = false,
+                        editingSourceId = null,
+                        gitHubPublicLogin = "",
+                        // An existing account is never overwritten and gets no new sync: open that source.
+                        message = if (existingId != null) {
+                            "@" + accountLogin + " 已有来源，请在列表打开它并在详情中切换读取方式"
+                        } else {
+                            "正在读取 @" + accountLogin + " 的公开 Stars"
+                        },
+                    )
+                }
+                if (existingId == null) onConnected()
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                _state.update {
+                    it.copy(
+                        connectingGitHubPublic = false,
+                        message = error.message.orEmpty().ifBlank { "公开 Stars 读取失败" },
+                    )
+                }
+            }
+        }
+    }
+
+    /** The row name the user chooses before saving; blank keeps the account-derived default. */
+    fun updateSourceName(value: String) =
+        _state.update { it.copy(sourceName = value, message = null) }
+
     fun updateClaimLocalAccount(value: Boolean) =
         _state.update { it.copy(claimLocalAccount = value, message = null) }
 
@@ -186,6 +265,7 @@ class ExternalFavoritesSettingsViewModel(
             intent = intent,
             transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
             claimLocalAccount = claimLocalAccount,
+            displayName = _state.value.sourceName,
         )
     }.onSuccess { start ->
         _state.update { it.copy(pendingXRequestId = start.requestId, message = null) }
@@ -225,6 +305,8 @@ class ExternalFavoritesSettingsViewModel(
             editingSourceId = null,
             addPlatform = platform,
             gitHubToken = "",
+            sourceName = "",
+            gitHubPublicLogin = "",
             gitHubRssUrl = "",
             gitHubRssToken = "",
             gitHubRssPreview = null,
@@ -421,6 +503,7 @@ class ExternalFavoritesSettingsViewModel(
                         authJson = githubAuthJson(token),
                         transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
                         claimLocalAccount = claimLocalAccount,
+                        displayName = snapshot.sourceName,
                     )
                     val sourceId = when (outcome) {
                         is com.dailysatori.service.externalfavorites.ExternalAuthOutcome.Completed -> outcome.sourceId
@@ -513,13 +596,15 @@ class ExternalFavoritesSettingsViewModel(
 
     fun deleteSource(sourceId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            sourceRepo.delete(sourceId)
+            // Only this account: its link is released in the same transaction and a linked news side
+            // keeps its own configuration and content.
+            removalService.remove(externalSourceId = sourceId, remoteSourceId = null)
             scheduler.cancelPeriodic(sourceId)
             _state.update {
                 it.copy(
                     sources = loadUiSources(),
                     syncedItemCount = itemRepo.count(),
-                    message = "外部收藏来源已删除",
+                    message = "外部收藏来源已删除，已保存的收藏保留",
                     syncingSourceId = if (it.syncingSourceId == sourceId) null else it.syncingSourceId,
                 )
             }

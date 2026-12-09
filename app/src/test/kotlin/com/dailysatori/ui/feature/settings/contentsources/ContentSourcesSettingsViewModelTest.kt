@@ -87,6 +87,7 @@ class ContentSourcesSettingsViewModelTest {
                 remoteArticleRepo = remoteItems,
                 linkRepo = links,
                 linkService = service,
+                removalService = com.dailysatori.service.contentsource.ContentSourceRemovalService(db, favorites, news, links),
                 historyRepo = com.dailysatori.data.repository.RemoteFeedHistoryRepository(db),
                 ioDispatcher = dispatcher,
             ),
@@ -168,6 +169,7 @@ class ContentSourcesSettingsViewModelTest {
                     RemoteArticle(id = 3, title = "t3", url = "https://x.com/jimxl/status/3", summary = "s", content = "b"),
                 ),
                 1_800_000_000_000L,
+                owner = fixture.news.ownership().remote(newsId)!!,
             )
             (1..3).forEach { index ->
                 fixture.favoriteItems.upsertDraft(
@@ -280,5 +282,146 @@ class ContentSourcesSettingsViewModelTest {
         assertTrue(source.contains("ProfileExternalFavoritesRoute(sourceId, addPlatform)"))
         assertTrue(source.contains("RemoteNewsSettingsRoute(sourceId, addTransport)"))
         assertTrue(source.contains("focusSourceId = route.focusSourceId"))
+    }
+
+    @Test
+    fun removalHidesTheRowAndKeepsEveryStoredItem() = runVmTest {
+        val (driver, db) = newDb()
+        lateinit var fixture: Fixture
+        driver.use {
+            fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            val account = saveX(fixture.favorites, "@alice")
+            fixture.favoriteItems.upsertDraft(
+                account,
+                ExternalFavoriteItemDraft(
+                    provider = "x",
+                    externalId = "1",
+                    canonicalUrl = "https://x.com/alice/status/1",
+                    title = "kept",
+                    text = "",
+                    authorName = "alice",
+                    sourceCreatedAt = null,
+                    favoritedAt = null,
+                    normalizedJson = "{}",
+                    contentHash = "h",
+                    aiInputHash = "a",
+                ),
+            )
+            fixture.viewModel.load()
+            advanceUntilIdle()
+            val row = fixture.viewModel.state.value.sources.single()
+            assertEquals(1L, row.itemCount)
+
+            fixture.viewModel.remove(row)
+            advanceUntilIdle()
+
+            assertTrue(fixture.viewModel.state.value.sources.isEmpty(), "a removed source leaves the list")
+            assertNotNull(fixture.favorites.getById(account), "the stored row is kept, not erased")
+            assertEquals(1L, fixture.favoriteItems.countBySource(account), "its saved items are untouched")
+        }
+    }
+
+    @Test
+    fun aRemovedSourceIsNotRevivedByLoadingAgain() = runVmTest {
+        val (driver, db) = newDb()
+        lateinit var fixture: Fixture
+        driver.use {
+            fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            val account = saveX(fixture.favorites, "@alice")
+            fixture.viewModel.load()
+            advanceUntilIdle()
+            fixture.viewModel.remove(fixture.viewModel.state.value.sources.single { it.externalSourceId == account })
+            advanceUntilIdle()
+
+            // Repeated loads and fresh repository reads keep it hidden instead of restoring it.
+            fixture.viewModel.load()
+            advanceUntilIdle()
+            assertTrue(fixture.viewModel.state.value.sources.isEmpty())
+            assertTrue(fixture.favorites.getAll().isEmpty())
+            assertTrue(fixture.favorites.getEnabled().isEmpty())
+        }
+    }
+
+    @Test
+    fun renamingChangesOnlyTheLabel() = runVmTest {
+        val (driver, db) = newDb()
+        lateinit var fixture: Fixture
+        driver.use {
+            fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            val account = saveX(fixture.favorites, "@alice")
+            fixture.viewModel.load()
+            advanceUntilIdle()
+
+            fixture.viewModel.rename(fixture.viewModel.state.value.sources.single(), "我的收藏")
+            advanceUntilIdle()
+
+            val stored = fixture.favorites.getById(account)
+            assertEquals("我的收藏", stored?.display_name)
+            assertEquals("x-@alice", stored?.account_id, "the account identity is untouched")
+            assertEquals("我的收藏", fixture.viewModel.state.value.sources.single().title)
+        }
+    }
+
+    @Test
+    fun theXTimelineIsItsOwnSourceNextToThatAccountsBookmarks() = runVmTest {
+        val (driver, db) = newDb()
+        lateinit var fixture: Fixture
+        driver.use {
+            fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            val account = saveX(fixture.favorites, "@alice")
+            val timeline = fixture.news.saveMode(
+                id = null,
+                name = "我的时间轴",
+                mode = com.dailysatori.service.contentsource.ContentTransportMode.RSS,
+                address = "https://feed.example/timeline",
+                token = "",
+                enabled = true,
+                purpose = com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE,
+            )
+            fixture.viewModel.load()
+            advanceUntilIdle()
+
+            val rows = fixture.viewModel.state.value.sources
+            assertEquals(2, rows.size, "the timeline and the bookmarks of one account are two sources")
+            assertEquals(
+                setOf(ContentSourceKind.X_FAVORITES, ContentSourceKind.X_TIMELINE),
+                rows.map { it.kind }.toSet(),
+            )
+            assertEquals("我的时间轴", rows.single { it.kind == ContentSourceKind.X_TIMELINE }.title)
+            assertEquals(ContentSourceKind.X_TIMELINE, rows.single { it.remoteSourceId == timeline }.kind)
+
+            fixture.viewModel.rename(rows.single { it.kind == ContentSourceKind.X_TIMELINE }, "随手看的时间轴")
+            advanceUntilIdle()
+            assertEquals("随手看的时间轴", fixture.news.getById(timeline)?.name)
+            assertEquals("X 收藏", fixture.favorites.getById(account)?.display_name,
+                "renaming one source never renames the other")
+
+            fixture.viewModel.remove(fixture.viewModel.state.value.sources.single { it.kind == ContentSourceKind.X_TIMELINE })
+            advanceUntilIdle()
+            assertEquals(
+                listOf(ContentSourceKind.X_FAVORITES),
+                fixture.viewModel.state.value.sources.map { it.kind },
+                "removing the timeline leaves the same account's bookmarks in place",
+            )
+            assertTrue(fixture.news.getAll().isEmpty())
+            assertNotNull(fixture.news.getById(timeline), "the removed timeline keeps its row and articles")
+        }
+    }
+
+    @Test
+    fun noHotNewsRowExistsUntilTheUserAddsOne() = runVmTest {
+        val (driver, db) = newDb()
+        driver.use {
+            val fixture = fixture(StandardTestDispatcher(testScheduler), db)
+            fixture.viewModel.load()
+            advanceUntilIdle()
+
+            assertTrue(fixture.viewModel.state.value.platforms.isEmpty(), "no platform placeholder is listed")
+            assertEquals(
+                com.dailysatori.service.hotnews.HotNewsPlatform.entries.size,
+                fixture.viewModel.state.value.platformsToAdd.size,
+                "the add entry is where an unadded platform appears",
+            )
+        }
     }
 }

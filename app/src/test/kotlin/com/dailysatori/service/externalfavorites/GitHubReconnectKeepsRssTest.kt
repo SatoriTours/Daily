@@ -228,6 +228,12 @@ class GitHubReconnectKeepsRssTest {
             settingRepo = SettingRepository(db),
             gitHubConnector = connector,
             gitHubRssSwitchService = switchService,
+            removalService = com.dailysatori.service.contentsource.ContentSourceRemovalService(
+                db,
+                sources,
+                com.dailysatori.data.repository.RemoteNewsSourceRepository(db),
+                com.dailysatori.data.repository.ContentSourceLinkRepository(db),
+            ),
         )
     }
 

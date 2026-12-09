@@ -1,5 +1,8 @@
 package com.dailysatori.ui.feature.settings.contentsources
 
+import com.dailysatori.service.contentsource.ContentSourceRemovalService
+import com.dailysatori.data.repository.ContentSourceLinkRepository
+
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
@@ -106,6 +109,7 @@ class ContentSourceOptionFidelityTest {
             remoteNewsService = RemoteNewsService(HttpClient(MockEngine { error("settings must not fetch") })),
             historyRepo = RemoteFeedHistoryRepository(db),
             syncStateRepo = RemoteFeedSyncStateRepository(db),
+            removalService = ContentSourceRemovalService(db, ExternalFavoriteSourceRepository(db), RemoteNewsSourceRepository(db), ContentSourceLinkRepository(db)),
         )
     }
 

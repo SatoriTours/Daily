@@ -49,7 +49,7 @@ class RemoteArticleSyncBatchTest {
                 // committed article+mapping+snapshot, the interrupted one is rolled back whole.
                 assertFailsWith<CancellationException> {
                     RemoteArticleSyncService(articleRepo, syncRepo)
-                        .syncSourceArticles(sourceId, "2026-06-22", articles, 1)
+                        .syncOwned(sourceId, "2026-06-22", articles, 1)
                 }
                 assertEquals(2, inserts)
                 assertEquals(1L, syncRepo.countBySource(sourceId))
@@ -77,7 +77,7 @@ class RemoteArticleSyncBatchTest {
             val articles = (1L..3L).map { RemoteArticle(it, "标题", "https://example.com/$it", content = "正文") }
 
             val result = RemoteArticleSyncService(ArticleRepository(db), syncRepo)
-                .syncSourceArticles(sourceId, "2026-06-22", articles, 1)
+                .syncOwned(sourceId, "2026-06-22", articles, 1)
 
             assertEquals(2, result.inserted)
             assertEquals(1, result.skipped)
@@ -109,7 +109,7 @@ class RemoteArticleSyncBatchTest {
             }
             query.addListener(listener)
             try {
-                val inserted = service.syncSourceArticles(sourceId, "2026-06-22", articles, now)
+                val inserted = service.syncOwned(sourceId, "2026-06-22", articles, now)
 
                 assertEquals(50, inserted.inserted)
                 assertTrue(inserted.failures.isEmpty())
@@ -120,7 +120,7 @@ class RemoteArticleSyncBatchTest {
                 assertEquals(50, syncRepo.getArticlesBySource(sourceId, 50, 0).size)
 
                 observedPageSizes.clear()
-                val updated = service.syncSourceArticles(sourceId, "2026-06-22",
+                val updated = service.syncOwned(sourceId, "2026-06-22",
                     articles.map { it.copy(content = "更新正文 ${it.id}") }, now + 1_000)
 
                 assertEquals(50, updated.updated)

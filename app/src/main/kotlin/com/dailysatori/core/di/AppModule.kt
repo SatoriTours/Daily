@@ -123,6 +123,7 @@ val appModule: Module = module {
             get<com.dailysatori.data.repository.RemoteFeedHistoryRepository>(),
             get<com.dailysatori.service.contentsource.ContentSourceLinkService>(),
             get<com.dailysatori.service.remotenews.RemoteNewsApiSyncService>(),
+            xTimelineSyncService = get(),
         )
     }
     single { UnifiedNewsArticleQueue(get(), get(), get(), get(), get(), get<AsyncTaskScheduler>()::enqueue) }
@@ -194,6 +195,7 @@ val appModule: Module = module {
                     ?.takeIf { it.isNotBlank() }
                     ?: com.dailysatori.BuildConfig.X_OAUTH_CLIENT_ID
             },
+            timelineAuthorization = get(),
         )
     }
     single { WebServerService(androidContext()) }

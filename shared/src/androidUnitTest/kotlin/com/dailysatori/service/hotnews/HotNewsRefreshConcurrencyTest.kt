@@ -21,6 +21,8 @@ class HotNewsRefreshConcurrencyTest {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
             val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+            store.configure(HotNewsPlatform.GITHUB, true, "https://feed.example/github.rss")
+            store.configure(HotNewsPlatform.V2EX, true, "https://feed.example/v2ex.rss")
             val item = HotNewsItem("acme/docs", HotNewsPlatform.GITHUB, 1, "acme/docs", "https://github.com/acme/docs")
             store.save(HotNewsBoard(HotNewsPlatform.GITHUB, listOf(item), 1L, HotNewsError.TRANSLATION_FAILED))
             val started = CompletableDeferred<Unit>()

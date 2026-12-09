@@ -163,7 +163,9 @@ class HotNewsDiagnosticsTest {
             val database = DailySatoriDatabase(driver)
             val configs = AIConfigRepository(database)
             if (configured) configs.insert("deepseek", "https://api.deepseek.com", "private-token-canary", "deepseek-v4-flash", isDefault = 1)
-            val store = HotNewsStore(SettingRepository(database))
+            val settings = SettingRepository(database)
+            settings.addHotNewsSourcesForTesting(HotNewsPlatform.GITHUB, HotNewsPlatform.HACKER_NEWS)
+            val store = HotNewsStore(settings)
             val item = HotNewsItem("private-id-canary", HotNewsPlatform.GITHUB, 1, "private-title-canary",
                 "https://private-host-canary.invalid/private-path-canary", description = "private-description-canary",
                 chineseTitle = if (completedCache) "已完成的中文标题" else null,

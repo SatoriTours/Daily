@@ -33,6 +33,15 @@ class RemoteArticleSyncService(
     private val articleAi: com.dailysatori.data.repository.ArticleAiRepository? = null,
     private val onNewBody: (com.dailysatori.shared.db.Article) -> Unit = {},
 ) {
+    /** The one write boundary for pull results: the owner is re-read inside each article's transaction. */
+    private val ownership = com.dailysatori.service.contentsource.ContentSourceOwnershipGate(syncRepo.db)
+
+    /** The live owner of one subscription, for callers that did not receive it from the task root. */
+    fun ownerFor(sourceId: Long): com.dailysatori.service.contentsource.SyncOwnership =
+        ownership.remoteSource(sourceId)?.let(ownership::remoteOwnerOf) ?: error("来源已删除或停用")
+
+    internal fun liveOwner(sourceId: Long): com.dailysatori.service.contentsource.SyncOwnership? =
+        ownership.remote(sourceId)
     private enum class FeedAdmission { HISTORICAL, PASSIVE, INCREMENTAL, REFRESH }
 
     /** Reading never depends on the network once an article has been saved. */
@@ -48,8 +57,11 @@ class RemoteArticleSyncService(
         if (local != null) return local
         val downloaded = download()
         if (remoteSourceId != null) {
+            // A user-triggered read is not a sync task: it owns the source for this one write.
+            val owner = ownership.remoteOwnerOf(ownership.remoteSource(remoteSourceId) ?: error("来源已删除或停用"))
+                ?: error("来源已删除或停用")
             val result = syncSourceArticles(remoteSourceId, sourceDate, listOf(downloaded),
-                kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), enqueueAi = true)
+                kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), enqueueAi = true, owner = owner)
             check(result.failures.isEmpty()) { "文章保存失败" }
             return syncRepo.findByRemoteIdentity(remoteSourceId, downloaded.id)?.article_id?.let(articleRepo::getById)
                 ?: error("文章保存失败")
@@ -74,27 +86,37 @@ class RemoteArticleSyncService(
         sourceDate: String,
         articles: List<RemoteArticle>,
         now: Long,
+        /** Required: the configuration this write belongs to, taken once at the sync root. */
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
         onArticleProgress: (suspend (RemoteArticleSyncProgress) -> Unit)? = null,
-    ): RemoteArticleSyncResult = store(remoteSourceId, sourceDate, articles, now, onArticleProgress, FeedAdmission.HISTORICAL)
+    ): RemoteArticleSyncResult = store(
+        remoteSourceId, sourceDate, articles, now, onArticleProgress, FeedAdmission.HISTORICAL, owner,
+    )
 
     suspend fun syncSourceArticles(
         remoteSourceId: Long,
         sourceDate: String,
         articles: List<RemoteArticle>,
         now: Long,
+        /** Required: the configuration this write belongs to, taken once at the sync root. */
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
         onArticleProgress: (suspend (RemoteArticleSyncProgress) -> Unit)? = null,
         enqueueAi: Boolean,
     ): RemoteArticleSyncResult = store(remoteSourceId, sourceDate, articles, now, onArticleProgress,
-        if (enqueueAi) FeedAdmission.INCREMENTAL else FeedAdmission.HISTORICAL)
+        if (enqueueAi) FeedAdmission.INCREMENTAL else FeedAdmission.HISTORICAL, owner)
 
     /** Lists can land data early without claiming the feed cursor or authorizing AI. */
     suspend fun storePassively(remoteSourceId: Long, sourceDate: String, articles: List<RemoteArticle>, now: Long) =
-        store(remoteSourceId, sourceDate, articles, now, null, FeedAdmission.PASSIVE)
+        // A list read is not a sync task: it takes its own owner at entry and is still fenced by it.
+        ownership.remoteSource(remoteSourceId)?.let(ownership::remoteOwnerOf)?.let { owner ->
+            store(remoteSourceId, sourceDate, articles, now, null, FeedAdmission.PASSIVE, owner)
+        } ?: RemoteArticleSyncResult(inserted = 0, updated = 0, skipped = 0, failures = emptyList())
 
     /** Refresh already mapped entries below the boundary; never import a new historical row here. */
     internal suspend fun refreshMapped(
         remoteSourceId: Long, sourceDate: String, articles: List<RemoteArticle>, now: Long,
-    ) = store(remoteSourceId, sourceDate, articles, now, null, FeedAdmission.REFRESH)
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
+    ) = store(remoteSourceId, sourceDate, articles, now, null, FeedAdmission.REFRESH, owner)
 
     private suspend fun store(
         remoteSourceId: Long,
@@ -103,6 +125,7 @@ class RemoteArticleSyncService(
         now: Long,
         onArticleProgress: (suspend (RemoteArticleSyncProgress) -> Unit)?,
         admission: FeedAdmission,
+        owner: com.dailysatori.service.contentsource.SyncOwnership,
     ): RemoteArticleSyncResult {
         var inserted = 0
         var updated = 0
@@ -113,8 +136,13 @@ class RemoteArticleSyncService(
             // Cancellation is honoured at the article boundary, before this article starts a transaction.
             currentCoroutineContext().ensureActive()
             try {
-                val (outcome, row) = syncRepo.transaction { saveArticle(remoteSourceId, sourceDate, article, now, admission) }
-                if (row != null) onNewBody(row)
+                // Article row, mapping, snapshot and the queued AI job are one write group: the owner is
+                // re-read inside it, so a switch or removal between two articles drops the late one.
+                val (outcome, row) = ownership.write(owner, "remote.article") {
+                    val saved = saveArticle(remoteSourceId, sourceDate, article, now, admission)
+                    saved.second?.let(onNewBody)
+                    saved
+                }
                 when (outcome) {
                     SaveOutcome.INSERTED -> inserted += 1
                     SaveOutcome.UPDATED -> updated += 1
@@ -122,6 +150,9 @@ class RemoteArticleSyncService(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (lost: com.dailysatori.service.contentsource.SyncOwnership.Lost) {
+                // The configuration changed under this run: stop without counting a failure or writing more.
+                throw lost
             } catch (error: Exception) {
                 skipped += 1
                 failures += "${article.id}: ${error.message.orEmpty().ifBlank { "save failed" }}"

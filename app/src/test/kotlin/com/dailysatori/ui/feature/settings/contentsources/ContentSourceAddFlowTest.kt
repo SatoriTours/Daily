@@ -38,17 +38,28 @@ class ContentSourceAddFlowTest {
     }
 
     @Test
-    fun theListShowsHotListsNewsAndFavoritesAsThreeCompactGroups() {
+    fun theListIsOneColumnOfTheSourcesTheUserAdded() {
         val screen = screenSource()
 
-        assertTrue(screen.contains("content_sources.group_hot"), "hot lists are their own group")
-        assertTrue(screen.contains("content_sources.group_news"), "news subscriptions are their own group")
-        assertTrue(screen.contains("content_sources.group_favorites"), "favorites are their own group")
-        assertTrue(screen.contains("PlatformSourceGroup("), "platforms use their own compact rows")
-        assertTrue(screen.contains("SourceRowGroup("), "subscriptions and favorites share one row shape")
+        assertFalse(screen.contains("content_sources.group_hot"), "hot lists are not a separate group")
+        assertFalse(screen.contains("content_sources.group_news"), "news subscriptions are not a separate group")
+        assertFalse(screen.contains("content_sources.group_favorites"), "favorites are not a separate group")
+        assertTrue(screen.contains("ContentSourcesEmptyCard("), "the empty state points at the + action")
+        assertTrue(screen.contains("content_sources.empty_list_body"), "the empty state names the real first step")
         assertTrue(screen.contains("row.historyIncomplete"), "an unfinished history is shown on the row")
         assertTrue(screen.contains("ContentSourceAddScreen("), "the single add entry is used")
         assertTrue(screen.contains("onConfirm = { preset, transport ->"), "the picker returns source and protocol")
+    }
+
+    @Test
+    fun thePickerNeverOffersAWayTheSourceCannotBeFetched() {
+        val add = File(
+            "src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourceAddScreen.kt",
+        ).readText()
+
+        assertTrue(add.contains("noPublicEntryReasonKey"), "a missing public entry carries its reason")
+        assertTrue(add.contains("content_sources.type_official_unavailable"), "the missing option is spelled out")
+        assertTrue(add.contains("content_sources.add_name_hint"), "the user is told where the name is set")
     }
 
     @Test

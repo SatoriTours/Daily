@@ -14,13 +14,16 @@ class ContentSourceLinkService(
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
 
-    /** The linked news subscription is the current transport, so the external sync must not run. */
+    /**
+     * The linked news subscription is the current transport, so the external sync must not run. Only a
+     * link whose both sides are live and whose news side is a real subscription may suppress anything.
+     */
     fun suppressesExternalSync(externalSourceId: Long): Boolean =
-        links.byExternal(externalSourceId)?.active_side == ContentSourceLinkSide.REMOTE.value
+        links.validByExternal(externalSourceId)?.active_side == ContentSourceLinkSide.REMOTE.value
 
     /** The linked external account is the current transport, so the news sync must not run. */
     fun suppressesRemoteSync(remoteSourceId: Long): Boolean =
-        links.byRemote(remoteSourceId)?.active_side == ContentSourceLinkSide.EXTERNAL.value
+        links.validByRemote(remoteSourceId)?.active_side == ContentSourceLinkSide.EXTERNAL.value
 
     fun suppressedReasonExternal(externalSourceId: Long): String? =
         if (suppressesExternalSync(externalSourceId)) "同一内容来源已由关联的新闻来源同步，当前接入不会重复拉取" else null

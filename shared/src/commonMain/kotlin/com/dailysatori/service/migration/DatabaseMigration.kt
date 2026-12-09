@@ -196,6 +196,10 @@ class DatabaseMigration(
         if (currentVersion < 58) migrateV57ToV58()
         if (currentVersion < 59) migrateV58ToV59()
         if (currentVersion < 60) migrateV59ToV60()
+        if (currentVersion < 61) migrateV60ToV61()
+        if (currentVersion < 62) migrateV61ToV62()
+        if (currentVersion < 63) migrateV62ToV63()
+        if (currentVersion < 64) migrateV63ToV64()
         DatabaseSchemaInventory.validate(driver, tables = tables)
         afterValidate(driver)
 
@@ -1319,6 +1323,63 @@ class DatabaseMigration(
             addColumnIfMissing("remote_news_source", "transport_capability", "TEXT NOT NULL DEFAULT 'both'")
         } catch (error: Exception) {
             log.e(error) { "Migration V59 -> V60: news transport capability" }
+            throw error
+        }
+    }
+
+    /**
+     * V60 -> V61: a content source can be removed without losing what it already collected. The column
+     * only marks the row: every stored article, favorite item, cursor and generated article stays, and
+     * list queries simply hide the row. Nothing is deleted or rewritten, and no removed row is revived.
+     */
+    internal fun migrateV60ToV61() {
+        try {
+            addColumnIfMissing("remote_news_source", "removed_at", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing("external_favorite_source", "removed_at", "INTEGER NOT NULL DEFAULT 0")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V60 -> V61: content source removal" }
+            throw error
+        }
+    }
+
+    /**
+     * V61 -> V62: a news subscription records what it is for. Only the personal timeline uses a value
+     * other than 'news'; every existing subscription keeps its meaning and stays a news source.
+     */
+    internal fun migrateV61ToV62() {
+        try {
+            addColumnIfMissing("remote_news_source", "purpose", "TEXT NOT NULL DEFAULT 'news'")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V61 -> V62: subscription purpose" }
+            throw error
+        }
+    }
+
+    /**
+     * V62 -> V63: a subscription records a monotonic configuration generation. It changes only when the
+     * effective pull configuration changes (transport, address, credential slot), never with sync
+     * progress, so an in-flight run from an older configuration can be recognised and stopped.
+     */
+    internal fun migrateV62ToV63() {
+        try {
+            addColumnIfMissing("remote_news_source", "config_generation", "INTEGER NOT NULL DEFAULT 0")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V62 -> V63: pull configuration generation" }
+            throw error
+        }
+    }
+
+    internal fun migrateV63ToV64() {
+        try {
+            runSql(
+                """CREATE TABLE IF NOT EXISTS x_timeline_credential (""" +
+                    """remote_source_id INTEGER PRIMARY KEY REFERENCES remote_news_source(id) ON DELETE CASCADE, """ +
+                    """account_id TEXT NOT NULL DEFAULT '', account_name TEXT NOT NULL DEFAULT '', """ +
+                    """auth_json TEXT NOT NULL DEFAULT '', cursor TEXT NOT NULL DEFAULT '', """ +
+                    """created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
+            )
+        } catch (error: Exception) {
+            log.e(error) { "Migration V63 -> V64: timeline credential" }
             throw error
         }
     }

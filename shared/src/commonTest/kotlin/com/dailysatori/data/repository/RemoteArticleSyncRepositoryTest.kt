@@ -106,6 +106,7 @@ class RemoteArticleSyncRepositoryTest {
 
         kotlinx.coroutines.runBlocking { RemoteArticleSyncService(articleRepo, syncRepo).syncSourceArticles(
             remoteSourceId = sourceId,
+            owner = RemoteNewsSourceRepository(db).ownership().remote(sourceId)!!,
             sourceDate = "2026-06-22",
             articles = listOf(
                 RemoteArticle(
@@ -142,6 +143,7 @@ class RemoteArticleSyncRepositoryTest {
 
         kotlinx.coroutines.runBlocking { RemoteArticleSyncService(articleRepo, syncRepo).syncSourceArticles(
             remoteSourceId = sourceId,
+            owner = RemoteNewsSourceRepository(db).ownership().remote(sourceId)!!,
             sourceDate = "2026-06-22",
             articles = listOf(
                 RemoteArticle(

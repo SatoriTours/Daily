@@ -3,6 +3,7 @@ package com.dailysatori.core.task
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
+import com.dailysatori.service.contentsource.pullSignature
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
 import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
@@ -45,6 +46,8 @@ class RemoteArticleSyncTaskHandler(
     private val linkService: ContentSourceLinkService? = null,
     /** JSON API transport of a news source; null keeps the RSS-only behavior of older hosts. */
     private val apiSyncService: RemoteNewsApiSyncService? = null,
+    /** The personal X timeline: its own endpoint and its own credential, never the generic news API. */
+    private val xTimelineSyncService: com.dailysatori.service.remotenews.XTimelineSyncService? = null,
 ) : AsyncTaskHandler {
     override val type: String = TYPE
 
@@ -80,6 +83,8 @@ class RemoteArticleSyncTaskHandler(
         var successfulSources = 0
         var transientFailures = 0
         var pendingCatchUpSources = 0
+        var timelineRetrySources = 0
+        val timelineContinuations = mutableListOf<Long>()
         var gapSources = 0
         val failures = mutableListOf<String>()
         // Sources whose first-import history stored pages and can continue in another bounded round.
@@ -109,6 +114,8 @@ class RemoteArticleSyncTaskHandler(
                     failures += shared.value.failures
                     if (shared.value.transient) transientFailures += 1
                     if (shared.value.pendingCatchUp) pendingCatchUpSources += 1
+                    if (shared.value.timelinePartial) timelineContinuations += source.id
+                    if (shared.value.timelineRetry) timelineRetrySources += 1
                     if (shared.value.gap) gapSources += 1
                     if (shared.value.historyPending) {
                         historyPendingSources += 1
@@ -146,9 +153,20 @@ class RemoteArticleSyncTaskHandler(
             retryable = transientFailures > 0,
             // A readable entry document must not hide a failing history page: the bounded task retry is
             // the recovery path, so it is forced even when every source entry document was stored.
-            forceRetry = historyTransientSources > 0,
+            // A temporary timeline failure must not be hidden by another source's success: the aggregate
+            // is a retry as long as this run really had a retryable timeline page.
+            forceRetry = historyTransientSources > 0 || timelineRetrySources > 0,
             permanentSources = permanentSources,
         )
+        // A single source-scoped task continues itself; a batch enqueues each source that still has a
+        // bounded continuation. Neither depends on an RSS history walk being present.
+        if (timelineContinuations.isNotEmpty()) {
+            // The run identity, not the batch size, decides: a source-directed task continues itself and
+            // never enqueues a copy, while a batch run schedules each source that still has a continuation.
+            val sourceScoped = payload.sourceId != null && payload.mode == MODE_MANUAL_SOURCE
+            if (sourceScoped) return AsyncTaskExecutionResult.Yield(HISTORY_CONTINUATION_DELAY_MS)
+            timelineContinuations.forEach(::enqueueTimelineContinuation)
+        }
         return when (
             val followUp = remoteArticleSyncFollowUp(
                 mode = payload.mode,
@@ -174,6 +192,20 @@ class RemoteArticleSyncTaskHandler(
      * trailing separator, so source 5 can never absorb source 50 and a repeated trigger reuses the task
      * that is already carrying the same walk instead of duplicating it.
      */
+    private fun enqueueTimelineContinuation(sourceId: Long) {
+        val repo = taskRepo ?: return
+        val schedule = scheduleTask ?: return
+        // A timeline continuation is the same source-scoped fetch task: it reuses the stored cursor and
+        // cannot create a second parallel pull for the same source.
+        val taskId = repo.enqueueUniqueFamily(
+            type = TYPE,
+            payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_MANUAL_SOURCE, sourceId = sourceId),
+            uniqueKey = "remote_article_sync:source:" + sourceId,
+            uniqueKeyPrefix = "remote_article_sync:source:" + sourceId + ":",
+        )
+        schedule(taskId)
+    }
+
     private fun enqueueHistoryContinuation(sourceId: Long) {
         val repo = taskRepo ?: return
         val schedule = scheduleTask ?: return
@@ -200,6 +232,10 @@ class RemoteArticleSyncTaskHandler(
         val transient: Boolean = false,
         /** Older documents are still unread; the next run continues the bounded catch-up. */
         val pendingCatchUp: Boolean = false,
+        /** A bounded timeline continuation remains for this source and is scheduled separately. */
+        val timelinePartial: Boolean = false,
+        /** This source's timeline run failed on something that can heal by waiting. */
+        val timelineRetry: Boolean = false,
         /** The paging/archive chain could not be verified, so the stored history has a known hole. */
         val gap: Boolean = false,
         /** The first-import history walk still has unread documents and may continue. */
@@ -233,11 +269,61 @@ class RemoteArticleSyncTaskHandler(
         sourceIndex: Int,
         sourceCount: Int,
     ): SourceFetch {
+        // The timeline branch must come before the generic news API check: an authorized timeline row
+        // stores transport=api, but its endpoint and token are its own.
+        if (source.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+            RemoteNewsApiSyncService.isApiTransport(source.transport)
+        ) {
+            return fetchXTimelineSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
+        }
         if (RemoteNewsApiSyncService.isApiTransport(source.transport)) return fetchApiSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
         return fetchFeedSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
     }
 
     /** One bounded JSON API run; it stores through the same article pipeline as the feed transport. */
+    /** The authorized user's own following timeline; no generic news API and no bookmark credential. */
+    private suspend fun fetchXTimelineSource(
+        source: com.dailysatori.shared.db.Remote_news_source,
+        sourceDate: String,
+        now: Long,
+        reporter: AsyncTaskProgressReporter,
+        sourceIndex: Int,
+        sourceCount: Int,
+    ): SourceFetch {
+        val timeline = xTimelineSyncService
+            ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 时间轴同步不可用"), transient = false)
+        val ownership = sourceRepo.ownership()
+        val owner = ownership.remoteOwnerOf(source)
+            ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已删除或停用"), transient = false)
+        if (!ownership.isCurrent(owner)) {
+            return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已更新，本轮未开始"), transient = false)
+        }
+        val result = timeline.sync(sourceId = source.id, sourceDate = sourceDate, now = now, owner = owner)
+        // The task decides by what the run achieved: a completed window is a success, a bounded
+        // continuation is pending catch-up, a failed page is a retry, a lost authorization is final.
+        return SourceFetch(
+            successful = if (result.status == com.dailysatori.service.remotenews.XTimelineSyncStatus.COMPLETED) 1 else 0,
+            inserted = result.inserted,
+            updated = result.updated,
+            skipped = result.skipped,
+            pendingCatchUp = result.status == com.dailysatori.service.remotenews.XTimelineSyncStatus.PARTIAL,
+            // Progress is the stored position, never the article counters: a page of already known posts
+            // still moves the continuation token forward.
+            timelinePartial = result.status == com.dailysatori.service.remotenews.XTimelineSyncStatus.PARTIAL &&
+                result.cursorAdvanced,
+            failures = result.failures.map { source.name + ": " + it } +
+                (result.message?.takeIf {
+                    result.failures.isEmpty() && result.status != com.dailysatori.service.remotenews.XTimelineSyncStatus.PARTIAL
+                }?.let { listOf(source.name + ": " + it) }.orEmpty()),
+            transient = result.status == com.dailysatori.service.remotenews.XTimelineSyncStatus.RETRYABLE ||
+                (result.status == com.dailysatori.service.remotenews.XTimelineSyncStatus.PARTIAL &&
+                    !result.cursorAdvanced),
+            timelineRetry = result.status == com.dailysatori.service.remotenews.XTimelineSyncStatus.RETRYABLE ||
+                (result.status == com.dailysatori.service.remotenews.XTimelineSyncStatus.PARTIAL &&
+                    !result.cursorAdvanced),
+        )
+    }
+
     private suspend fun fetchApiSource(
         source: com.dailysatori.shared.db.Remote_news_source,
         sourceDate: String,
@@ -249,12 +335,22 @@ class RemoteArticleSyncTaskHandler(
         val api = apiSyncService
             ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": API 传输不可用"), transient = false)
         syncStage("api_fetch_start")
+        // One owner for the whole run: acquired from the row the task read, never re-acquired per page.
+        // One snapshot (this row) decides the address, the credential and the owner. If the row changed
+        // since it was read, no request is sent at all.
+        val ownership = sourceRepo.ownership()
+        val owner = ownership.remoteOwnerOf(source)
+            ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已删除或停用"), transient = false)
+        if (!ownership.isCurrent(owner)) {
+            return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已更新，本轮未开始"), transient = false)
+        }
         val result = api.sync(
             sourceId = source.id,
             baseUrl = source.activeNewsConfig().baseUrl,
             apiToken = source.activeNewsConfig().token,
             sourceDate = sourceDate,
             now = now,
+            owner = owner,
             onArticleProgress = { progress: RemoteArticleSyncProgress ->
                 reporter.report(
                     current = sourceIndex.toLong(),
@@ -291,12 +387,21 @@ class RemoteArticleSyncTaskHandler(
             syncStage("fetch_start")
             // The entry page is read first on every run; the bounded RFC 5005 catch-up follows afterwards,
             // and it resumes from the stored position instead of restarting the subscription history.
+            // One owner for the whole run: acquired from the row the task read, never re-acquired per page.
+            // One snapshot decides address, credential and owner; a changed row sends no request.
+            val ownership = sourceRepo.ownership()
+            val owner = ownership.remoteOwnerOf(source)
+                ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已删除或停用"), transient = false)
+            if (!ownership.isCurrent(owner)) {
+                return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已更新，本轮未开始"), transient = false)
+            }
             val sync = remoteFeedSyncService.sync(
                 remoteSourceId = source.id,
                 entryUrl = source.activeNewsConfig().baseUrl,
                 config = config.value,
                 sourceDate = sourceDate,
                 now = now,
+                owner = owner,
                 // A source that was just added imports its chosen range; an existing source keeps its
                 // articles until the user explicitly starts a history backfill.
                 historyPolicy = RemoteFeedHistoryPolicy.strategyOf(source.history_policy),

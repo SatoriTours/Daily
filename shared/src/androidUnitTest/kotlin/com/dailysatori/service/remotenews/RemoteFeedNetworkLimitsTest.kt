@@ -36,10 +36,11 @@ class RemoteFeedNetworkLimitsTest {
             else TestResponse.NotFound
         }
         server.use {
-            withSync(server) { service, sourceId, syncRepo, stateRepo ->
+            withSync(server) { service, sourceId, syncRepo, stateRepo, owner ->
                 val started = System.currentTimeMillis()
                 val outcome = service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -72,6 +73,7 @@ class RemoteFeedNetworkLimitsTest {
                 // with a real per-document budget reads the same document and stores its entries.
                 val recovered = service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -90,9 +92,10 @@ class RemoteFeedNetworkLimitsTest {
     fun theByteBudgetCountsDecodedBytesNotCharacters() = runBlocking {
         val server = TestFeedServer { TestResponse.Body(feed(listOf(1, 2, 3), padding = "汉".repeat(1_500))) }
         server.use {
-            withSync(server) { service, sourceId, syncRepo, _ ->
+            withSync(server) { service, sourceId, syncRepo, _, owner ->
                 val tooSmall = service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -104,6 +107,7 @@ class RemoteFeedNetworkLimitsTest {
 
                 val enough = service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -129,9 +133,10 @@ class RemoteFeedNetworkLimitsTest {
             }
         }
         server.use {
-            withSync(server) { service, sourceId, syncRepo, stateRepo ->
+            withSync(server) { service, sourceId, syncRepo, stateRepo, owner ->
                 service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -140,6 +145,7 @@ class RemoteFeedNetworkLimitsTest {
                 val started = System.currentTimeMillis()
                 val outcome = service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -176,9 +182,10 @@ class RemoteFeedNetworkLimitsTest {
             }
         }
         server.use {
-            withSync(server) { service, sourceId, _, _ ->
+            withSync(server) { service, sourceId, _, _, owner ->
                 service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -186,6 +193,7 @@ class RemoteFeedNetworkLimitsTest {
                 )
                 val outcome = service.sync(
                     remoteSourceId = sourceId,
+                    owner = owner,
                     entryUrl = server.url("/feed"),
                     config = RemoteNewsConfigValues(server.url("/feed"), ""),
                     sourceDate = "2026-11-15",
@@ -213,9 +221,10 @@ class RemoteFeedNetworkLimitsTest {
         }
         entry.use {
             other.use {
-                withSync(entry) { service, sourceId, syncRepo, _ ->
+                withSync(entry) { service, sourceId, syncRepo, _s, owner ->
                     val outcome = service.sync(
                         remoteSourceId = sourceId,
+                        owner = owner,
                         entryUrl = entry.url("/feed"),
                         config = RemoteNewsConfigValues(entry.url("/feed"), "secret-token"),
                         sourceDate = "2026-11-15",
@@ -248,9 +257,10 @@ class RemoteFeedNetworkLimitsTest {
         }
         entry.use {
             other.use {
-                withSync(entry) { service, sourceId, syncRepo, _ ->
+                withSync(entry) { service, sourceId, syncRepo, _s, owner ->
                     service.sync(
                         remoteSourceId = sourceId,
+                        owner = owner,
                         entryUrl = entry.url("/feed"),
                         config = RemoteNewsConfigValues(entry.url("/feed"), "secret-token"),
                         sourceDate = "2026-11-15",
@@ -258,6 +268,7 @@ class RemoteFeedNetworkLimitsTest {
                     )
                     val outcome = service.sync(
                         remoteSourceId = sourceId,
+                        owner = owner,
                         entryUrl = entry.url("/feed"),
                         config = RemoteNewsConfigValues(entry.url("/feed"), "secret-token"),
                         sourceDate = "2026-11-15",
@@ -281,6 +292,7 @@ class RemoteFeedNetworkLimitsTest {
             Long,
             RemoteArticleSyncRepository,
             RemoteFeedSyncStateRepository,
+            com.dailysatori.service.contentsource.SyncOwnership,
         ) -> Unit,
     ) {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
@@ -296,7 +308,7 @@ class RemoteFeedNetworkLimitsTest {
                     RemoteArticleSyncService(ArticleRepository(db), syncRepo),
                     RemoteNewsService(client),
                 )
-                block(service, sourceId, syncRepo, RemoteFeedSyncStateRepository(db))
+                block(service, sourceId, syncRepo, RemoteFeedSyncStateRepository(db), sources.ownership().remote(sourceId)!!)
             }
         }
     }

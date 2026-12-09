@@ -39,10 +39,22 @@ enum class RemoteNewsTransportCapability(val dbValue: String) {
 fun Remote_news_source.transportCapability(): RemoteNewsTransportCapability =
     RemoteNewsTransportCapability.ofDbValue(transport_capability)
 
+/** Result of adding or editing one subscription; a duplicate is named instead of silently created. */
+sealed interface RemoteNewsSaveResult {
+    data class Created(val id: Long) : RemoteNewsSaveResult
+    data class Updated(val id: Long) : RemoteNewsSaveResult
+    /** The same purpose, transport, address and credential are already stored as [id]/[name]. */
+    data class Duplicate(val id: Long, val name: String) : RemoteNewsSaveResult
+}
+
 class RemoteNewsSourceRepository(
-    private val db: DailySatoriDatabase,
+    internal val db: DailySatoriDatabase,
 ) {
     private val q get() = db.dailySatoriQueries
+
+    /** The shared ownership boundary for this database; used by sync entry points. */
+    fun ownership(): com.dailysatori.service.contentsource.ContentSourceOwnershipGate =
+        com.dailysatori.service.contentsource.ContentSourceOwnershipGate(db)
 
     fun getAll(): List<Remote_news_source> =
         q.selectRemoteNewsSources().executeAsList()
@@ -60,6 +72,21 @@ class RemoteNewsSourceRepository(
 
     fun getById(id: Long): Remote_news_source? =
         q.selectRemoteNewsSourceById(id).executeAsOneOrNull()
+
+    /**
+     * Removes the subscription from every list and stops its sync. The row stays with all imported
+     * articles, so removal never deletes what was already read.
+     */
+    fun remove(id: Long) {
+        val now = Clock.System.now().toEpochMilliseconds()
+        q.removeRemoteNewsSource(now, now, id)
+    }
+
+    /** The name is only a label: two subscriptions may share one and stay separate sources. */
+    fun rename(id: Long, name: String) {
+        val value = name.trim().takeIf { it.isNotBlank() } ?: return
+        q.renameRemoteNewsSource(value, Clock.System.now().toEpochMilliseconds(), id)
+    }
 
     /**
      * Adds or edits a subscription. A new source keeps the chosen first-import range (the product default
@@ -81,13 +108,15 @@ class RemoteNewsSourceRepository(
         val enabledValue = if (enabled) 1L else 0L
         val token = apiToken.trim()
         if (id == null) {
-            q.insertRemoteNewsSourceWithHistoryPolicy(
-                name.trim(), baseUrl.trim(), token, enabledValue, historyPolicy,
-                transport ?: REMOTE_NEWS_TRANSPORT_RSS, now, now,
-            )
-            if (capability != RemoteNewsTransportCapability.BOTH) {
-                q.selectRemoteNewsSources().executeAsList().maxByOrNull { it.id }?.let { created ->
-                    q.setRemoteNewsSourceCapability(capability.dbValue, created.id)
+            // Insert and its optional capability stay in one transaction, and the created row is read
+            // back by the connection that inserted it rather than by guessing the highest id.
+            q.transaction {
+                q.insertRemoteNewsSourceWithHistoryPolicy(
+                    name.trim(), baseUrl.trim(), token, enabledValue, historyPolicy,
+                    transport ?: REMOTE_NEWS_TRANSPORT_RSS, now, now,
+                )
+                if (capability != RemoteNewsTransportCapability.BOTH) {
+                    q.setRemoteNewsSourceCapability(capability.dbValue, q.lastInsertedRowId().executeAsOne())
                 }
             }
             return
@@ -123,7 +152,29 @@ class RemoteNewsSourceRepository(
      * Saves one protocol's address and credential and makes it the active transport. The other slot,
      * the imported history and the sync position are untouched; base_url mirrors the active address.
      */
+    /**
+     * Compatibility entry: returns the row id, and a duplicate never creates a second row. Callers that
+     * need to tell the user about a duplicate use [saveModeChecked].
+     */
     fun saveMode(
+        id: Long?,
+        name: String,
+        mode: com.dailysatori.service.contentsource.ContentTransportMode,
+        address: String,
+        token: String,
+        enabled: Boolean,
+        historyPolicy: String = RemoteFeedHistoryStrategy.ALL_HISTORY.dbValue,
+        capability: RemoteNewsTransportCapability? = null,
+        purpose: String? = null,
+    ): Long = when (
+        val result = saveModeChecked(id, name, mode, address, token, enabled, historyPolicy, capability, purpose)
+    ) {
+        is RemoteNewsSaveResult.Created -> result.id
+        is RemoteNewsSaveResult.Updated -> result.id
+        is RemoteNewsSaveResult.Duplicate -> result.id
+    }
+
+    fun saveModeChecked(
         id: Long?,
         name: String,
         mode: com.dailysatori.service.contentsource.ContentTransportMode,
@@ -133,38 +184,99 @@ class RemoteNewsSourceRepository(
         historyPolicy: String = RemoteFeedHistoryStrategy.ALL_HISTORY.dbValue,
         /** Null keeps the stored capability of an existing source. */
         capability: RemoteNewsTransportCapability? = null,
-    ): Long {
+        /** Only a new subscription stores its purpose; editing never rewrites what a source is for. */
+        purpose: String? = null,
+    ): RemoteNewsSaveResult {
         val now = Clock.System.now().toEpochMilliseconds()
         val apiMode = mode == com.dailysatori.service.contentsource.ContentTransportMode.API
         val cleanAddress = address.trim()
         val cleanToken = token.trim()
-        val current = id?.let(::getById)
-        val rssUrl = if (apiMode) current?.rss_url.orEmpty() else cleanAddress
-        val rssToken = if (apiMode) current?.rss_token.orEmpty() else cleanToken
-        val apiBase = if (apiMode) cleanAddress else current?.api_base_url.orEmpty()
-        // The API token column is the API slot only; an RSS save never overwrites it.
-        // api_token is the API slot only; it is never overwritten by an RSS save and never used as a mirror.
-        val apiToken = if (apiMode) cleanToken else current?.api_token.orEmpty()
         val transport = if (apiMode) REMOTE_NEWS_TRANSPORT_API else REMOTE_NEWS_TRANSPORT_RSS
-        if (id == null) {
-            q.insertRemoteNewsSourceMode(
-                name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, historyPolicy, transport,
-                rssUrl, rssToken, apiBase, now, now,
-            )
-            val createdId = getAll().maxByOrNull { it.id }!!.id
-            if (capability != null) q.setRemoteNewsSourceCapability(capability.dbValue, createdId)
-            return createdId
+        // Adding and editing share one transaction: the identity check, the write and the returned row are
+        // serialized with any concurrent add or edit.
+        return q.transactionWithResult {
+            val current = id?.let { q.selectRemoteNewsSourceById(it).executeAsOneOrNull() }
+            if (id != null && current == null) {
+                return@transactionWithResult RemoteNewsSaveResult.Duplicate(id, name.trim())
+            }
+            // An edit keeps what the row *is*: its stored purpose, never a caller-supplied one.
+            val resolvedPurpose = current?.purpose?.takeIf { it.isNotBlank() }
+                ?: purpose?.takeIf { it.isNotBlank() }
+                ?: com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS
+            val duplicate = q.selectLiveRemoteNewsSourcesByPurposeAddress(
+                resolvedPurpose, cleanAddress, transport,
+            ).executeAsList().firstOrNull { existing ->
+                // Every *other* live row is a duplicate candidate: editing a row into another row's
+                // identity is refused, while editing the row itself is not a collision.
+                existing.id != (id ?: -1L) &&
+                    (if (apiMode) existing.api_token == cleanToken else existing.rss_token == cleanToken)
+            }
+            if (duplicate != null) {
+                return@transactionWithResult RemoteNewsSaveResult.Duplicate(duplicate.id, duplicate.name)
+            }
+            val rssUrl = if (apiMode) current?.rss_url.orEmpty() else cleanAddress
+            val rssToken = if (apiMode) current?.rss_token.orEmpty() else cleanToken
+            val apiBase = if (apiMode) cleanAddress else current?.api_base_url.orEmpty()
+            // api_token is the API slot only; an RSS save never overwrites it and never mirrors it.
+            val apiToken = if (apiMode) cleanToken else current?.api_token.orEmpty()
+            val nextGeneration = if (current == null) {
+                0L
+            } else {
+                val pullChanged = current.transport != transport || current.base_url != cleanAddress ||
+                    current.api_token != apiToken || current.rss_url != rssUrl ||
+                    current.rss_token != rssToken || current.api_base_url != apiBase
+                current.config_generation + if (pullChanged) 1L else 0L
+            }
+            if (id == null) {
+                q.insertRemoteNewsSourceMode(
+                    name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, historyPolicy, transport,
+                    rssUrl, rssToken, apiBase, resolvedPurpose,
+                    (capability ?: RemoteNewsTransportCapability.BOTH).dbValue,
+                    now, now,
+                )
+                RemoteNewsSaveResult.Created(q.lastInsertedRowId().executeAsOne())
+            } else {
+                q.updateRemoteNewsSourceMode(
+                    name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, transport,
+                    rssUrl, rssToken, apiBase, nextGeneration, now, id,
+                )
+                RemoteNewsSaveResult.Updated(id)
+            }
         }
-        q.updateRemoteNewsSourceMode(
-            name.trim(), cleanAddress, apiToken, if (enabled) 1L else 0L, transport,
-            rssUrl, rssToken, apiBase, now, id,
-        )
-        return id
     }
 
+    /**
+     * A live source with the same purpose, effective address and transport. Only an exact match counts:
+     * a different account, purpose, address or credential slot is a real second source, never a duplicate.
+     */
+    fun liveSourcesWithAddress(purpose: String, address: String, transport: String): List<Remote_news_source> =
+        q.selectLiveRemoteNewsSourcesByPurposeAddress(purpose, address.trim(), transport).executeAsList()
+
     /** Switches only the pull protocol; the stored address, token, policy and history stay untouched. */
+    /** Advances the pull generation without touching any configuration (re-authorization). */
+    fun bumpGeneration(id: Long) {
+        val now = Clock.System.now().toEpochMilliseconds()
+        q.transaction {
+            val current = q.selectRemoteNewsSourceById(id).executeAsOneOrNull() ?: return@transaction
+            q.updateRemoteNewsSourceMode(
+                current.name, current.base_url, current.api_token, current.enabled, current.transport,
+                current.rss_url, current.rss_token, current.api_base_url,
+                current.config_generation + 1L, now, id,
+            )
+        }
+    }
+
     fun setTransport(id: Long, transport: String) {
-        q.updateRemoteNewsSourceTransport(transport, Clock.System.now().toEpochMilliseconds(), id)
+        val now = Clock.System.now().toEpochMilliseconds()
+        q.transaction {
+            val current = q.selectRemoteNewsSourceById(id).executeAsOneOrNull() ?: return@transaction
+            if (current.transport == transport) return@transaction
+            q.updateRemoteNewsSourceMode(
+                current.name, current.base_url, current.api_token, current.enabled, transport,
+                current.rss_url, current.rss_token, current.api_base_url,
+                current.config_generation + 1L, now, id,
+            )
+        }
     }
 
     /** The first-import range of an existing source; editing a source keeps its current policy. */

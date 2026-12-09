@@ -516,6 +516,7 @@ class ExternalFavoritesSettingsTextTest {
                 auth_json = "",
                 config_json = configJson,
                 capabilities_json = "",
+                removed_at = 0,
                 created_at = 0,
                 updated_at = 0,
         ),

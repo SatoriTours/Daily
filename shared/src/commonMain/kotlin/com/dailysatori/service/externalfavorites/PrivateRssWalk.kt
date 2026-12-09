@@ -176,6 +176,9 @@ internal class PrivateRssWalk(
                 reader.read(document)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
+            } catch (lost: com.dailysatori.service.contentsource.SyncOwnership.Lost) {
+                // Losing the source is not a chain miss: never swallow it and never retry the walk.
+                throw lost
             } catch (_: Exception) {
                 return null
             }

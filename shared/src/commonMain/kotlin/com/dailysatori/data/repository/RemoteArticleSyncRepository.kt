@@ -10,7 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.datetime.Clock
 
-class RemoteArticleSyncRepository(private val db: DailySatoriDatabase) {
+class RemoteArticleSyncRepository(internal val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
     internal fun <T> transaction(block: () -> T): T = q.transactionWithResult { block() }

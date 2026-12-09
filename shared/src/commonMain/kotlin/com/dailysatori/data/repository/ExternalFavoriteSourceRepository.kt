@@ -4,6 +4,7 @@ import com.dailysatori.service.externalfavorites.ExternalSourceStatus
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
 import com.dailysatori.service.externalfavorites.X_RSS_OLD_CURSOR_KEYS
 import com.dailysatori.service.externalfavorites.X_RSS_PROTECTED_CONFIG_KEYS
+import com.dailysatori.service.externalfavorites.bumpedPullGenerationConfigJson
 import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.External_favorite_source
@@ -17,7 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.Clock
 
-class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
+class ExternalFavoriteSourceRepository(internal val db: DailySatoriDatabase) {
 
     private val q get() = db.dailySatoriQueries
 
@@ -79,12 +80,20 @@ class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
         }
 
         q.transaction {
+            val wasRemoved = q.selectExternalFavoriteSourceById(resolvedId).executeAsOneOrNull()
+                ?.let { it.removed_at != 0L } == true
+            // Explicitly saving this account again is the only thing that brings a removed source back.
+            // Sync, upgrades and background work never clear the mark.
+            q.restoreExternalFavoriteSource(now, resolvedId)
             val current = q.selectExternalFavoriteSourceById(resolvedId).executeAsOneOrNull()
                 ?: return@transaction
             // An RSS row's subscription and retained OAuth are changed only by the dedicated,
             // gated switch. A stale editor snapshot must not rewrite either.
             val safeAuth = if (current.usesXRssTransport()) current.auth_json else auth
-            val safeConfig = if (current.usesXRssTransport()) current.config_json else configJson
+            // A revived source advances its pull generation, so an answer still in flight from before the
+            // removal can never be written back onto the re-added source.
+            val requestedConfig = if (wasRemoved) bumpedPullGenerationConfigJson(configJson) else configJson
+            val safeConfig = if (current.usesXRssTransport()) current.config_json else requestedConfig
             q.updateExternalFavoriteSource(
                 displayName.trim(),
                 accountName.trim(),
@@ -101,7 +110,66 @@ class ExternalFavoriteSourceRepository(private val db: DailySatoriDatabase) {
         return resolvedId
     }
 
+    /** Creating one source only, never touching an account that is already stored. */
+    sealed interface CreateOnlyResult {
+        data class Created(val id: Long) : CreateOnlyResult
+        /** The account already exists; the caller must open it instead of overwriting it. */
+        data class Existing(val id: Long) : CreateOnlyResult
+    }
+
+    /**
+     * Adds a public GitHub account as a new source. The account check and the insert share one
+     * transaction, so a concurrent add cannot overwrite an existing token/RSS source: an existing row is
+     * reported back untouched, with its credentials, address and schedule preserved.
+     */
+    fun createGithubPublicOnly(
+        displayName: String,
+        accountId: String,
+        accountName: String,
+        configJson: String,
+    ): CreateOnlyResult {
+        val now = Clock.System.now().toEpochMilliseconds()
+        return q.transactionWithResult {
+            q.selectExternalFavoriteSourceByProviderAccount(
+                com.dailysatori.service.externalfavorites.ExternalFavoriteProvider.GITHUB.id,
+                accountId.trim(),
+            ).executeAsOneOrNull()?.let { existing ->
+                return@transactionWithResult CreateOnlyResult.Existing(existing.id)
+            }
+            q.insertExternalFavoriteSource(
+                com.dailysatori.service.externalfavorites.ExternalFavoriteProvider.GITHUB.id,
+                displayName.trim(),
+                accountId.trim(),
+                accountName.trim(),
+                1L,
+                720L,
+                com.dailysatori.service.externalfavorites.ExternalSourceStatus.idle.name,
+                "",
+                configJson,
+                "{}",
+                now,
+                now,
+            )
+            CreateOnlyResult.Created(q.lastInsertedRowId().executeAsOne())
+        }
+    }
+
     fun delete(id: Long) = q.deleteExternalFavoriteSource(id)
+
+    /**
+     * Removes the source from every list and stops its sync. The row stays: its items, cursors and
+     * credentials are untouched, so nothing the user collected is deleted.
+     */
+    fun remove(id: Long) {
+        val now = Clock.System.now().toEpochMilliseconds()
+        q.removeExternalFavoriteSource(now, now, id)
+    }
+
+    /** The display name is only a label; it is never used to identify the account behind it. */
+    fun rename(id: Long, displayName: String) {
+        val value = displayName.trim().takeIf { it.isNotBlank() } ?: return
+        q.renameExternalFavoriteSource(value, Clock.System.now().toEpochMilliseconds(), id)
+    }
 
     fun markPaused(id: Long) {
         q.transaction {

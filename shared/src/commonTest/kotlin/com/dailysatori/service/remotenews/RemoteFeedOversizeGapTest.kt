@@ -67,6 +67,7 @@ class RemoteFeedOversizeGapTest {
                     config = RemoteNewsConfigValues(ENTRY, ""),
                     sourceDate = TODAY,
                     now = now,
+                    owner = sourceRepo.ownership().remote(sourceId)!!,
                     budget = RemoteFeedSyncBudget(maxBytes = 5_000),
                 )
             }
@@ -137,6 +138,7 @@ class RemoteFeedOversizeGapTest {
 
             val first = service.sync(
                 remoteSourceId = sourceId,
+                owner = sourceRepo.ownership().remote(sourceId)!!,
                 entryUrl = ENTRY,
                 config = RemoteNewsConfigValues(ENTRY, ""),
                 sourceDate = TODAY,

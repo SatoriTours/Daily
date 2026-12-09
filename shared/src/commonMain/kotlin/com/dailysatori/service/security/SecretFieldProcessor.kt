@@ -21,6 +21,7 @@ object SecretFieldRegistry {
         SecretFieldSpec(table = "mcp_server", column = "api_key"),
         SecretFieldSpec(table = "remote_news_source", column = "api_token"),
         SecretFieldSpec(table = "external_favorite_source", column = "auth_json"),
+        SecretFieldSpec(table = "x_timeline_credential", column = "auth_json", optionalTable = true),
         SecretFieldSpec(table = "skill_config", column = "api_token"),
         SecretFieldSpec(table = "setting", column = "value", whereClause = "key = '${SettingKeys.weReadApiKey}'"),
         SecretFieldSpec(table = "setting", column = "value", whereClause = "key = '${SettingKeys.speechConfig}'"),

@@ -6,9 +6,12 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -63,6 +66,191 @@ class HotNewsRssOnlyTest {
                 HotNewsStore(settings).preferences.value.source(HotNewsPlatform.X).feedUrl)
         }
     }
+
+    @Test
+    fun aFreshInstallHasNoAddedPlatformAndNothingIsFetched() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val store = HotNewsStore(SettingRepository(db))
+
+            assertTrue(store.preferences.value.sources.isEmpty(), "no platform is added by default")
+            assertTrue(store.preferences.value.addedPlatforms(HotNewsPlatform.entries).isEmpty())
+            HotNewsPlatform.entries.forEach { platform ->
+                assertFalse(store.preferences.value.source(platform).enabled, platform.key + " is never enabled by default")
+                assertTrue(store.preferences.value.source(platform).feedUrl.isBlank(), platform.key + " implies no address")
+            }
+        }
+    }
+
+    @Test
+    fun removingAPlatformForgetsOnlyItsConfiguration() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val settings = SettingRepository(db)
+            val store = HotNewsStore(settings)
+            store.configure(HotNewsPlatform.GITHUB, true, "https://feed.example/gh.rss", "GitHub 热点")
+            store.save(HotNewsBoard(HotNewsPlatform.GITHUB, listOf(
+                HotNewsItem("gh-1", HotNewsPlatform.GITHUB, 1, "Repo", "https://github.com/a/b", fromFeed = true),
+            ), fetchedAt = 10))
+
+            store.remove(HotNewsPlatform.GITHUB)
+
+            val reloaded = HotNewsStore(settings)
+            assertFalse(reloaded.preferences.value.isAdded(HotNewsPlatform.GITHUB), "the platform is no longer added")
+            assertEquals("", reloaded.preferences.value.source(HotNewsPlatform.GITHUB).feedUrl)
+            assertEquals("", reloaded.preferences.value.source(HotNewsPlatform.GITHUB).name)
+            assertEquals(listOf("gh-1"), reloaded.load(HotNewsPlatform.GITHUB)!!.items.map { it.id },
+                "the already fetched board stays stored")
+        }
+    }
+
+    @Test
+    fun anAddedPlatformKeepsTheNameTheUserGaveIt() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val settings = SettingRepository(db)
+            HotNewsStore(settings).configure(HotNewsPlatform.GITHUB, true, "https://feed.example/gh.rss", "GitHub 热点")
+
+            assertEquals("GitHub 热点", HotNewsStore(settings).preferences.value.source(HotNewsPlatform.GITHUB).name)
+        }
+    }
+
+    @Test
+    fun officialRankingIsStoredWithoutAnAddressAndOnlyWhereSupported() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val settings = SettingRepository(DailySatoriDatabase(driver))
+            val store = HotNewsStore(settings)
+
+            store.configure(HotNewsPlatform.GITHUB, true, "", "我的热点", HOT_NEWS_MODE_OFFICIAL)
+            val github = store.preferences.value.source(HotNewsPlatform.GITHUB)
+            assertEquals(HOT_NEWS_MODE_OFFICIAL, github.mode)
+            assertTrue(github.feedUrl.isBlank(), "the official entry needs no address of its own")
+            assertEquals("我的热点", github.name)
+            assertTrue(github.usesOfficialRanking(HotNewsPlatform.GITHUB))
+
+            // A platform without a readable official page never keeps the official flag by accident.
+            store.configure(HotNewsPlatform.ZHIHU, true, "", "知乎热点", HOT_NEWS_MODE_OFFICIAL)
+            val zhihu = store.preferences.value.source(HotNewsPlatform.ZHIHU)
+            assertEquals(HOT_NEWS_MODE_RSS, zhihu.mode)
+            assertFalse(zhihu.usesOfficialRanking(HotNewsPlatform.ZHIHU))
+            assertTrue(zhihu.feedUrl.isBlank())
+        }
+    }
+
+    @Test
+    fun refreshReadsTheOfficialPageInItsOwnOrder() = runBlocking {
+        val requests = mutableListOf<Pair<String, String?>>()
+        HttpClient(MockEngine { request ->
+            requests += request.url.toString() to request.headers[HttpHeaders.Accept]
+            respond(trendingPage())
+        }).use { http ->
+            JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+                DailySatoriDatabase.Schema.create(driver)
+                val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+                store.configure(HotNewsPlatform.GITHUB, true, "", "GitHub 热点", HOT_NEWS_MODE_OFFICIAL)
+                val service = HotNewsService(HotNewsClient(http), store, { items ->
+                    items.map { it.copy(chineseTitle = "中文 " + it.id, chineseSummary = "中文简介") }
+                })
+
+                service.refresh(HotNewsPlatform.GITHUB, force = true)
+
+                val board = service.boards.value.first { it.platform == HotNewsPlatform.GITHUB }
+                assertEquals(listOf("acme/rocket", "beta/orbit"), board.items.map { it.id })
+                assertEquals(listOf(1, 2), board.items.map { it.rank })
+                assertEquals(listOf("https://github.com/trending?since=daily"), requests.map { it.first })
+                assertEquals(null, board.error)
+            }
+        }
+    }
+
+    @Test
+    fun aRemovalDuringAnInFlightRefreshDropsTheLateAnswer() = runBlocking {
+        val scope = this
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        HttpClient(MockEngine {
+            started.complete(Unit)
+            release.await()
+            respond(trendingPage())
+        }).use { http ->
+            JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+                DailySatoriDatabase.Schema.create(driver)
+                val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+                store.configure(HotNewsPlatform.GITHUB, true, "", "GitHub 热点", HOT_NEWS_MODE_OFFICIAL)
+                val service = HotNewsService(HotNewsClient(http), store, { items ->
+                    items.map { it.copy(chineseTitle = "中文标题", chineseSummary = "中文简介") }
+                })
+                val job = scope.launch { service.refresh(HotNewsPlatform.GITHUB, force = true) }
+                started.await()
+                service.remove(HotNewsPlatform.GITHUB)
+                release.complete(Unit)
+                job.join()
+
+                val board = service.boards.value.first { it.platform == HotNewsPlatform.GITHUB }
+                assertTrue(board.items.isEmpty(), "a late answer for a removed source is not stored")
+                assertFalse(store.preferences.value.isAdded(HotNewsPlatform.GITHUB))
+            }
+        }
+    }
+
+    @Test
+    fun removingAndReAddingTheSamePlatformUsesANewGeneration() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+            store.configure(HotNewsPlatform.GITHUB, true, "", "热点", HOT_NEWS_MODE_OFFICIAL)
+            val first = store.preferences.value.source(HotNewsPlatform.GITHUB).version
+            store.remove(HotNewsPlatform.GITHUB)
+            store.configure(HotNewsPlatform.GITHUB, true, "", "热点", HOT_NEWS_MODE_OFFICIAL)
+            val second = store.preferences.value.source(HotNewsPlatform.GITHUB).version
+            assertTrue(second > first, "a re-add must not reuse the generation that was running")
+        }
+    }
+
+    @Test
+    fun anAnswerThatArrivesAfterRemovalAndReAddIsNotStored() = runBlocking {
+        val scope = this
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        HttpClient(MockEngine {
+            started.complete(Unit)
+            release.await()
+            respond(trendingPage())
+        }).use { http ->
+            JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+                DailySatoriDatabase.Schema.create(driver)
+                val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+                store.configure(HotNewsPlatform.GITHUB, true, "", "热点", HOT_NEWS_MODE_OFFICIAL)
+                val service = HotNewsService(HotNewsClient(http), store, { items ->
+                    items.map { it.copy(chineseTitle = "中文标题", chineseSummary = "中文简介") }
+                })
+                val job = scope.launch { service.refresh(HotNewsPlatform.GITHUB, force = true) }
+                started.await()
+                service.remove(HotNewsPlatform.GITHUB)
+                service.configure(HotNewsPlatform.GITHUB, true, "", "热点", HOT_NEWS_MODE_OFFICIAL)
+                release.complete(Unit)
+                job.join()
+
+                val board = service.boards.value.first { it.platform == HotNewsPlatform.GITHUB }
+                assertTrue(board.items.isEmpty(), "the previous generation's answer is dropped")
+            }
+        }
+    }
+
+    private fun trendingPage(): String =
+        """<html><body>
+            <article class="Box-row"><h2 class="h3 lh-condensed"><a href="/acme/rocket">acme / rocket</a></h2>
+              <p class="col-9 color-fg-muted my-1 pr-4">A tiny tool</p>
+              <span itemprop="programmingLanguage">Kotlin</span>
+              <span class="d-inline-block float-sm-right">1,234 stars today</span></article>
+            <article class="Box-row"><h2 class="h3 lh-condensed"><a href="/beta/orbit">orbit</a></h2>
+              <span itemprop="programmingLanguage">Rust</span>
+              <span class="d-inline-block float-sm-right">56 stars today</span></article>
+        </body></html>"""
 
     private fun feed(): String =
         """<rss version="2.0"><channel><title>RSS</title>

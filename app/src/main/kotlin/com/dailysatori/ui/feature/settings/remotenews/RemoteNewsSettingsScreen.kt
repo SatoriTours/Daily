@@ -685,6 +685,68 @@ private fun RemoteNewsChip(text: String) {
     }
 }
 
+/** The timeline's own authorization: an account, not an API token, is what this source needs. */
+@Composable
+private fun TimelineAuthorizationCard(
+    state: RemoteNewsSettingsState,
+    viewModel: RemoteNewsSettingsViewModel,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val account = state.timelineAccount
+    Surface(
+        shape = RoundedCornerShape(Radius.m),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(Spacing.m), verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Text(
+                "X 时间轴 · 正在关注",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                if (account.isNullOrBlank()) "尚未授权。授权后只读取你自己关注的时间轴，不会读取收藏。"
+                else "已绑定 @" + account.trimStart('@') + "，同步你自己的关注时间轴。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = state.xOAuthClientId,
+                onValueChange = viewModel::updateXClientId,
+                label = { Text("X OAuth Client ID（公开应用配置，不含 secret）") },
+                singleLine = true,
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+                supportingText = { Text("与 X 收藏共用同一个公开 Client ID；这里不需要密码或 secret。") },
+            )
+            TextButton(onClick = viewModel::saveXClientId, enabled = !state.busy) {
+                Text("保存 Client ID")
+            }
+            Button(
+                onClick = {
+                    viewModel.startTimelineAuthorization()?.let { url ->
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)),
+                            )
+                        }.onFailure { viewModel.showMessage("无法打开授权页面，请确认设备已安装浏览器") }
+                    }
+                },
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (account.isNullOrBlank()) "授权 X 账号" else "重新授权 X 账号")
+            }
+            Text(
+                "自备订阅地址与账号授权二选一；切回 RSS 会保留已保存的地址与凭据。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun RemoteNewsSourceEditorPage(
     state: RemoteNewsSettingsState,
@@ -757,6 +819,11 @@ private fun RemoteNewsSourceEditorPage(
             verticalArrangement = Arrangement.spacedBy(Spacing.s),
         ) {
             RemoteNewsSourceHint(apiTransport = state.apiTransport)
+            if (state.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+                state.apiTransport
+            ) {
+                TimelineAuthorizationCard(state = state, viewModel = viewModel)
+            }
             OutlinedTextField(
                 value = state.name,
                 onValueChange = viewModel::updateName,

@@ -1,7 +1,6 @@
 package com.dailysatori.ui.feature.settings.contentsources
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,19 +20,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Switch
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -48,7 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
@@ -94,10 +93,10 @@ internal fun sourceTargetOf(row: LogicalContentSource): SourceTarget {
     val remoteSourceId = row.remoteSourceId
     return when {
         platformKey != null -> SourceTarget.Platform(platformKey)
-        // An X row opens its own detail in both directions: that page is where the stored protocol and
-        // the two real actions (authorize API / preview RSS) live.
-        row.kind == ContentSourceKind.X_FAVORITES || row.kind == ContentSourceKind.X_TIMELINE ->
-            SourceTarget.XSource(row.externalSourceId)
+        // An X bookmark row opens its own detail in both directions: that page is where the stored
+        // protocol and the two real actions (authorize API / preview RSS) live. A timeline row is a
+        // separate subscription, so it opens that subscription instead.
+        row.kind == ContentSourceKind.X_FAVORITES -> SourceTarget.XSource(row.externalSourceId)
         row.opensExternalDetail() -> SourceTarget.External(row.externalSourceId)
         remoteSourceId != null -> SourceTarget.News(remoteSourceId)
         else -> SourceTarget.External(row.externalSourceId)
@@ -105,7 +104,7 @@ internal fun sourceTargetOf(row: LogicalContentSource): SourceTarget {
 }
 
 /** One preset plus the protocol the user picked is exactly one create screen. */
-private fun createTarget(preset: ContentSourcePreset, transport: ContentTransportMode): SourceTarget = when (preset) {
+internal fun createTarget(preset: ContentSourcePreset, transport: ContentTransportMode): SourceTarget = when (preset) {
     ContentSourcePreset.X_FAVORITES -> when (transport) {
         ContentTransportMode.API -> SourceTarget.External(null, "x")
         ContentTransportMode.RSS -> SourceTarget.XSource(null)
@@ -119,6 +118,12 @@ private fun createTarget(preset: ContentSourcePreset, transport: ContentTranspor
     ContentSourcePreset.NEWS_SERVICE -> SourceTarget.News(null, if (transport == ContentTransportMode.API) "api" else "rss")
     // A custom address is a plain RSS/Atom subscription, never the JSON API form.
     ContentSourcePreset.CUSTOM_FEED -> SourceTarget.News(null, "custom-rss")
+    // The personal timeline is its own subscription: a self-provided feed or its own account
+    // authorization, never a bookmark row and never a silent transport choice.
+    ContentSourcePreset.X_TIMELINE -> SourceTarget.News(
+        null,
+        if (transport == ContentTransportMode.API) "x-timeline-api" else "x-timeline-rss",
+    )
 }
 
 @Composable
@@ -129,7 +134,9 @@ fun ContentSourcesSettingsScreen(
     onOpenExternalSource: ((Long?, String?) -> Unit)? = null,
     onOpenNewsSource: ((Long?, String?) -> Unit)? = null,
     onOpenHotNews: ((String?) -> Unit)? = null,
-    onAddPlatformSource: ((String) -> Unit)? = null,
+    /** Opens the read-only ranking of one added platform, which is not the same page as its settings. */
+    onOpenHotNewsRanking: ((String) -> Unit)? = null,
+    onAddPlatformSource: ((String, Boolean) -> Unit)? = null,
     viewModel: ContentSourcesSettingsViewModel = koinViewModel(),
 ) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
@@ -177,10 +184,14 @@ fun ContentSourcesSettingsScreen(
             onUnlink = viewModel::unlink,
             onOpenArticleAiTasks = onOpenArticleAiTasks,
             onOpenPlatform = { item ->
-                if (item.hasFeed) onOpenHotNews?.invoke(item.platformKey)
-                else onAddPlatformSource?.invoke(item.platformKey)
+                if (item.hasFeed) onOpenHotNewsRanking?.invoke(item.platformKey)
+                else onAddPlatformSource?.invoke(item.platformKey, false)
             },
-            onTogglePlatform = viewModel::setPlatformEnabled,
+            onOpenPlatformSettings = { item -> onOpenHotNews?.invoke(item.platformKey) },
+            onRenameSubscription = viewModel::rename,
+            onRemoveSubscription = viewModel::remove,
+            onRenamePlatform = viewModel::renamePlatform,
+            onRemovePlatform = viewModel::removePlatform,
         )
 
         ContentSourceDestination.ADD_SOURCE -> ContentSourceAddScreen(
@@ -190,9 +201,13 @@ fun ContentSourcesSettingsScreen(
                 openTarget(createTarget(preset, transport))
             },
             platformsToAdd = state.platformsToAdd,
-            onPickPlatform = { platformKey ->
+            onPickPlatform = { platformKey, official ->
                 returnToList()
-                onAddPlatformSource?.invoke(platformKey)
+                onAddPlatformSource?.invoke(platformKey, official)
+            },
+            onAddPublicGithub = {
+                returnToList()
+                openTarget(SourceTarget.External(null, "github-public"))
             },
         )
     }
@@ -213,13 +228,21 @@ private fun ContentSourcesListPage(
     onUnlink: (LogicalContentSource) -> Unit,
     onOpenArticleAiTasks: (() -> Unit)?,
     onOpenPlatform: (PlatformSourceUi) -> Unit,
-    onTogglePlatform: (String, Boolean) -> Unit,
+    onOpenPlatformSettings: (PlatformSourceUi) -> Unit,
+    onRenameSubscription: (LogicalContentSource, String) -> Unit,
+    onRemoveSubscription: (LogicalContentSource) -> Unit,
+    onRenamePlatform: (String, String) -> Unit,
+    onRemovePlatform: (String) -> Unit,
 ) {
     val i18n: I18nService = koinInject()
     val snackbarHost = remember { SnackbarHostState() }
     var linkingRow by remember { mutableStateOf<LogicalContentSource?>(null) }
     var pendingLink by remember { mutableStateOf<Pair<LogicalContentSource, LinkCandidateUi>?>(null) }
     var unlinkRow by remember { mutableStateOf<LogicalContentSource?>(null) }
+    var renamingRow by remember { mutableStateOf<LogicalContentSource?>(null) }
+    var removingRow by remember { mutableStateOf<LogicalContentSource?>(null) }
+    var renamingPlatform by remember { mutableStateOf<PlatformSourceUi?>(null) }
+    var removingPlatform by remember { mutableStateOf<PlatformSourceUi?>(null) }
 
     LaunchedEffect(state.notice) {
         val notice = state.notice ?: return@LaunchedEffect
@@ -243,37 +266,37 @@ private fun ContentSourcesListPage(
                 .performanceContent(),
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
-            // Three compact groups in reading order: hot lists stay first so a failing or unused board
-            // is one tap away, subscriptions and favorites follow with their own rows.
-            PlatformSourceGroup(
-                platforms = state.platforms,
-                enabledCount = state.hotNewsEnabledCount,
-                togglingPlatformKey = state.togglingPlatformKey,
-                onOpen = onOpenPlatform,
-                onToggle = onTogglePlatform,
-            )
-            SourceRowGroup(
-                title = i18n.t("content_sources.group_news"),
-                rows = state.sources.filter { it.kind == ContentSourceKind.NEWS_FEED },
-                emptyText = i18n.t("content_sources.empty_news_group"),
-                state = state,
-                openTarget = openTarget,
-                onOpen = onOpen,
-                onSetActiveSide = onSetActiveSide,
-                onStartLink = { linkingRow = it },
-                onStartUnlink = { unlinkRow = it },
-            )
-            SourceRowGroup(
-                title = i18n.t("content_sources.group_favorites"),
-                rows = state.sources.filter { it.kind != ContentSourceKind.NEWS_FEED },
-                emptyText = i18n.t("content_sources.empty_favorites_group"),
-                state = state,
-                openTarget = openTarget,
-                onOpen = onOpen,
-                onSetActiveSide = onSetActiveSide,
-                onStartLink = { linkingRow = it },
-                onStartUnlink = { unlinkRow = it },
-            )
+            // One flat list of the sources the user added, in reading order. Nothing appears here that
+            // the user did not add, and the page action is the only way to add one.
+            if (state.sources.isEmpty() && state.platforms.isEmpty()) {
+                ContentSourcesEmptyCard(onAddSource = onAddSource)
+            } else {
+                SettingsCard {
+                    state.sources.forEachIndexed { index, row ->
+                        ContentSourceRow(
+                            row = row,
+                            showDivider = index < state.sources.lastIndex || state.platforms.isNotEmpty(),
+                            onOpen = { openTarget(onOpen(row)) },
+                            canLink = if (row.externalSourceId != null) state.canLinkAccountRow else state.canLinkNewsRow,
+                            onStartLink = { linkingRow = row },
+                            onSetActiveSide = { side -> onSetActiveSide(row, side) },
+                            onStartUnlink = { unlinkRow = row },
+                            onRename = { renamingRow = row },
+                            onRemove = { removingRow = row },
+                        )
+                    }
+                    state.platforms.forEachIndexed { index, item ->
+                        PlatformSourceRow(
+                            item = item,
+                            showDivider = index < state.platforms.lastIndex,
+                            onOpen = { onOpenPlatform(item) },
+                            onOpenSettings = { onOpenPlatformSettings(item) },
+                            onRename = { renamingPlatform = item },
+                            onRemove = { removingPlatform = item },
+                        )
+                    }
+                }
+            }
 
             ContentSourceManageSection(onOpenArticleAiTasks = onOpenArticleAiTasks)
 
@@ -326,6 +349,48 @@ private fun ContentSourcesListPage(
                 }
             },
             dismissButton = { TextButton(onClick = { unlinkRow = null }) { Text(i18n.t("content_sources.cancel")) } },
+        )
+    }
+    renamingRow?.let { row ->
+        RenameSourceDialog(
+            currentName = row.title,
+            onDismiss = { renamingRow = null },
+            onConfirm = { name ->
+                renamingRow = null
+                onRenameSubscription(row, name)
+            },
+        )
+    }
+    renamingPlatform?.let { item ->
+        RenameSourceDialog(
+            currentName = item.title,
+            onDismiss = { renamingPlatform = null },
+            onConfirm = { name ->
+                renamingPlatform = null
+                onRenamePlatform(item.platformKey, name)
+            },
+        )
+    }
+    removingRow?.let { row ->
+        ConfirmRemoveSourceDialog(
+            title = i18n.t("content_sources.remove_title"),
+            body = i18n.t("content_sources.remove_body", row.title),
+            onDismiss = { removingRow = null },
+            onConfirm = {
+                removingRow = null
+                onRemoveSubscription(row)
+            },
+        )
+    }
+    removingPlatform?.let { item ->
+        ConfirmRemoveSourceDialog(
+            title = i18n.t("content_sources.remove_title"),
+            body = i18n.t("content_sources.remove_body", item.title),
+            onDismiss = { removingPlatform = null },
+            onConfirm = {
+                removingPlatform = null
+                onRemovePlatform(item.platformKey)
+            },
         )
     }
 }
@@ -423,46 +488,25 @@ private fun LinkSideDialog(
     )
 }
 
-@Composable
-private fun PlatformSourceGroup(
-    platforms: List<PlatformSourceUi>,
-    enabledCount: Int,
-    togglingPlatformKey: String?,
-    onOpen: (PlatformSourceUi) -> Unit,
-    onToggle: (String, Boolean) -> Unit,
-) {
-    val i18n: I18nService = koinInject()
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        GroupHeader(
-            title = i18n.t("content_sources.group_hot"),
-            summary = i18n.t("content_sources.enabled_count", enabledCount, platforms.size),
-        )
-        SettingsCard {
-            platforms.forEachIndexed { index, item ->
-                PlatformSourceRow(
-                    item = item,
-                    toggling = togglingPlatformKey == item.platformKey,
-                    onOpen = { onOpen(item) },
-                    onToggle = { onToggle(item.platformKey, it) },
-                    showDivider = index < platforms.lastIndex,
-                )
-            }
-        }
-    }
-}
-
+/**
+ * One added platform feed. The line carries the user's own name and one short status; enabling,
+ * editing and removal belong to the platform's own detail page, not to the list.
+ */
 @Composable
 private fun PlatformSourceRow(
     item: PlatformSourceUi,
-    toggling: Boolean,
-    onOpen: () -> Unit,
-    onToggle: (Boolean) -> Unit,
     showDivider: Boolean,
+    onOpen: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onRename: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val i18n: I18nService = koinInject()
+    var menuExpanded by remember { mutableStateOf(false) }
     val meta = buildList {
-        add(i18n.t(item.statusKey))
+        if (item.hasFeed) add(i18n.t(item.modeKey))
         if (item.itemCount > 0) add(i18n.t("content_sources.count", item.itemCount))
+        if (item.statusKey !in ContentSourceRegistry.NORMAL_STATUSES) add(i18n.t(item.statusKey))
     }.joinToString(" · ")
     Surface(onClick = onOpen, color = MaterialTheme.colorScheme.surface) {
         Column {
@@ -497,34 +541,22 @@ private fun PlatformSourceRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                when {
-                    toggling -> CircularProgressIndicator(
-                        modifier = Modifier.size(IconSize.m).padding(end = Spacing.s),
-                        strokeWidth = BorderWidth.m,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    item.hasFeed -> Switch(
-                        checked = item.enabled,
-                        onCheckedChange = onToggle,
-                        modifier = Modifier.scale(0.8f).padding(end = Spacing.xs),
-                    )
-                    else -> Row(
-                        modifier = Modifier.padding(end = Spacing.s),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
-                    ) {
-                        Text(
-                            i18n.t("content_sources.platform_configure"),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
                         Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(IconSize.s),
-                            tint = MaterialTheme.colorScheme.primary,
+                            Icons.Default.MoreVert,
+                            contentDescription = i18n.t("content_sources.menu_more"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    SourceRowMenu(
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onOpen = onOpenSettings,
+                        openLabelKey = "content_sources.menu_settings",
+                        onRename = onRename,
+                        onRemove = onRemove,
+                    )
                 }
             }
             if (showDivider) {
@@ -539,72 +571,6 @@ private fun PlatformSourceRow(
 }
 
 @Composable
-private fun SourceRowGroup(
-    title: String,
-    rows: List<LogicalContentSource>,
-    emptyText: String,
-    state: ContentSourcesSettingsState,
-    openTarget: (SourceTarget) -> Unit,
-    onOpen: (LogicalContentSource) -> SourceTarget,
-    onSetActiveSide: (LogicalContentSource, ContentSourceLinkSide) -> Unit,
-    onStartLink: (LogicalContentSource) -> Unit,
-    onStartUnlink: (LogicalContentSource) -> Unit,
-) {
-    val i18n: I18nService = koinInject()
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        GroupHeader(
-            title = title,
-            summary = rows.size.takeIf { it > 0 }?.let { i18n.t("content_sources.count", it) },
-        )
-        SettingsCard {
-            if (rows.isEmpty()) {
-                Text(
-                    emptyText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
-                )
-            } else {
-                rows.forEachIndexed { index, row ->
-                    ContentSourceRow(
-                        row = row,
-                        showDivider = index < rows.lastIndex,
-                        onOpen = { openTarget(onOpen(row)) },
-                        canLink = if (row.externalSourceId != null) state.canLinkAccountRow else state.canLinkNewsRow,
-                        onStartLink = { onStartLink(row) },
-                        onSetActiveSide = { side -> onSetActiveSide(row, side) },
-                        onStartUnlink = { onStartUnlink(row) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GroupHeader(title: String, summary: String?) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (summary != null) {
-            Text(
-                summary,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
 private fun ContentSourceRow(
     row: LogicalContentSource,
     showDivider: Boolean,
@@ -613,6 +579,8 @@ private fun ContentSourceRow(
     onStartLink: () -> Unit,
     onSetActiveSide: (ContentSourceLinkSide) -> Unit,
     onStartUnlink: () -> Unit,
+    onRename: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val i18n: I18nService = koinInject()
     var menuExpanded by remember { mutableStateOf(false) }
@@ -645,7 +613,7 @@ private fun ContentSourceRow(
                         Text(
                             text = contentSourceDetailText(
                                 row = row,
-                                activeTransportText = row.activeTransportText(i18n),
+                                activeTransportText = row.modeLabel ?: row.activeTransportText(i18n),
                                 protocolText = row.protocolChoiceText(i18n),
                                 countText = { i18n.t("content_sources.count", it) },
                                 currentText = { i18n.t("content_sources.current_prefix", it) },
@@ -678,7 +646,11 @@ private fun ContentSourceRow(
                 }
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = i18n.t("content_sources.menu_more"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                         DropdownMenuItem(
@@ -726,6 +698,18 @@ private fun ContentSourceRow(
                                 onClick = { menuExpanded = false; onStartUnlink() },
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text(i18n.t("content_sources.menu_rename")) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = { menuExpanded = false; onRename() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(i18n.t("content_sources.menu_remove"), color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            },
+                            onClick = { menuExpanded = false; onRemove() },
+                        )
                     }
                 }
             }
@@ -800,3 +784,127 @@ private fun ContentSourceManageSection(onOpenArticleAiTasks: (() -> Unit)?) {
         }
     }
 }
+
+
+/** The one overflow menu both row kinds share: open, rename, and removal last. */
+@Composable
+private fun SourceRowMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    openLabelKey: String = "content_sources.menu_open",
+    onRename: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(i18n.t(openLabelKey)) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+            onClick = { onDismiss(); onOpen() },
+        )
+        DropdownMenuItem(
+            text = { Text(i18n.t("content_sources.menu_rename")) },
+            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+            onClick = { onDismiss(); onRename() },
+        )
+        DropdownMenuItem(
+            text = { Text(i18n.t("content_sources.menu_remove"), color = MaterialTheme.colorScheme.error) },
+            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            onClick = { onDismiss(); onRemove() },
+        )
+    }
+}
+
+/** Nothing added yet: the only useful action is the page action, so the card says exactly that. */
+@Composable
+private fun ContentSourcesEmptyCard(onAddSource: () -> Unit) {
+    val i18n: I18nService = koinInject()
+    SettingsCard {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.l),
+            verticalArrangement = Arrangement.spacedBy(Spacing.s),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                Icons.Default.Add,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(IconSize.m),
+            )
+            Text(
+                i18n.t("content_sources.empty_list_title"),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                i18n.t("content_sources.empty_list_body"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** The name is only a label: this dialog never touches credentials or collected content. */
+@Composable
+private fun RenameSourceDialog(
+    currentName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    var draft by rememberSaveable(currentName) { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(Radius.xl),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(i18n.t("content_sources.rename_title"), style = MaterialTheme.typography.titleMedium) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                label = { Text(i18n.t("content_sources.rename_label")) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = draft.isNotBlank(), onClick = { onConfirm(draft) }) {
+                Text(i18n.t("content_sources.rename_confirm"))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(i18n.t("content_sources.cancel")) } },
+    )
+}
+
+/**
+ * Removal stops the sync and hides the row. The dialog states what stays, so nobody expects the saved
+ * articles to disappear with it.
+ */
+@Composable
+private fun ConfirmRemoveSourceDialog(
+    title: String,
+    body: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val i18n: I18nService = koinInject()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(Radius.xl),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = { Text(body) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(i18n.t("content_sources.remove_confirm"), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(i18n.t("content_sources.cancel")) } },
+    )
+}
+

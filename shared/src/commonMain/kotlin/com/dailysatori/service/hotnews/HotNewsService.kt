@@ -36,18 +36,32 @@ class HotNewsService(
     private val translationSlots = Semaphore(2)
     val preferences get() = store.preferences
 
-    suspend fun configure(platform: HotNewsPlatform, enabled: Boolean, feedUrl: String) = configMutex.withLock {
-        val previous = preferences.value.source(platform)
-        store.configure(platform, enabled, feedUrl)
-        val changedUrl = previous.feedUrl != preferences.value.source(platform).feedUrl
-        update(platform) {
-            if (changedUrl) HotNewsBoard(platform) else it.copy(refreshing = false, error = null)
-        }
-        if (changedUrl) store.save(board(platform))
+    suspend fun configure(
+        platform: HotNewsPlatform,
+        enabled: Boolean,
+        feedUrl: String,
+        name: String = "",
+        mode: String = HOT_NEWS_MODE_RSS,
+    ) = configMutex.withLock {
+        store.configure(platform, enabled, feedUrl, name, mode)
+        // Switching how a platform is read keeps what was already read: the board is not emptied, and
+        // the next refresh decides by itself whether the cached items are still fresh.
+        update(platform) { it.copy(refreshing = false, error = null, fetchedAt = 0) }
+        store.save(board(platform))
+    }
+
+    /**
+     * Removes the platform from the content list and stops its sync. The cached board and everything
+     * already derived from it stay stored; removal is never reversed by an upgrade or a refresh.
+     */
+    suspend fun remove(platform: HotNewsPlatform) = configMutex.withLock {
+        store.remove(platform)
     }
 
     suspend fun refresh(platform: HotNewsPlatform? = null, force: Boolean = false) {
-        val platforms = (platform?.let(::listOf) ?: HotNewsPlatform.entries)
+        // Only added platforms that the user left enabled are fetched; a platform that was never
+        // added has no configuration entry at all and is therefore skipped by construction.
+        val platforms = (platform?.let(::listOf) ?: preferences.value.addedPlatforms(HotNewsPlatform.entries))
             .filter { preferences.value.source(it).enabled }
         coroutineScope {
             platforms.map { source -> async {
@@ -76,7 +90,8 @@ class HotNewsService(
     private suspend fun refreshBoard(platform: HotNewsPlatform, force: Boolean, translationsOnly: Boolean = false) {
         val config = preferences.value.source(platform)
         if (!config.enabled) return
-        if (!translationsOnly && config.feedUrl.isBlank()) {
+        val official = config.usesOfficialRanking(platform)
+        if (!translationsOnly && !official && config.feedUrl.isBlank()) {
             // Missing configuration is a fact, not a cache hit. Keep items/fetchedAt untouched and do
             // not let a fresh/translated legacy cache hide FEED_NOT_CONFIGURED. A translation-only
             // retry never fetches and may still operate on the existing cached items.
@@ -99,7 +114,11 @@ class HotNewsService(
         commit(platform, config) { update(platform) { it.copy(refreshing = true, error = null) } }
         try {
             val useCache = translationsOnly || (!force && fresh)
-            val raw = if (useCache) previous.items else client.fetch(platform, config.feedUrl)
+            val raw = when {
+                useCache -> previous.items
+                official -> client.fetchOfficial(platform)
+                else -> client.fetch(platform, config.feedUrl)
+            }
             val cached = board(platform).items.associateBy { it.id }
             val merged = raw.map { item ->
                 cached[item.id]?.takeIf { it.fingerprint == item.fingerprint }?.let {

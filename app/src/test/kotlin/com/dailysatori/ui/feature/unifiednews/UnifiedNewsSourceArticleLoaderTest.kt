@@ -56,6 +56,7 @@ class UnifiedNewsSourceArticleLoaderTest {
                     RemoteArticle(id = id.toLong(), title = "文章" + id, url = "https://feed.test/" + id, content = "正文")
                 },
                 now = 1_000L,
+                owner = sources.ownership().remote(sourceId)!!,
             )
             val articlesBefore = articleRepo.count()
             val loader = UnifiedNewsSourceArticleLoader(sources, syncRepo)

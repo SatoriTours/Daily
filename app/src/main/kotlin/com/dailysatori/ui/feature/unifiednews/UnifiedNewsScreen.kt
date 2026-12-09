@@ -84,6 +84,26 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+/**
+ * Per-entry effects kept out of the routing function: a content row opens that platform's ranking, and
+ * an open hot-news detail owns the back/bottom-bar state for as long as it is visible.
+ */
+@Composable
+private fun HotNewsScreenEntryEffects(
+    platformKey: String?,
+    viewModel: UnifiedNewsViewModel,
+    isDetailOpen: Boolean,
+    onDetailVisibleChange: (Boolean) -> Unit,
+) {
+    LaunchedEffect(platformKey) {
+        if (platformKey != null) viewModel.selectHotNewsSource(platformKey)
+    }
+    DisposableEffect(isDetailOpen) {
+        onDetailVisibleChange(isDetailOpen)
+        onDispose { if (isDetailOpen) onDetailVisibleChange(false) }
+    }
+}
+
 @Composable
 fun UnifiedNewsScreen(
     settingsViewModel: SettingsViewModel,
@@ -97,15 +117,17 @@ fun UnifiedNewsScreen(
     onOpenHotNewsSettings: (String?) -> Unit = {},
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     onHotNewsDetailVisibleChange: (Boolean) -> Unit = {},
+    initialHotNewsPlatform: String? = null,
 ) {
     val viewModel: UnifiedNewsViewModel = koinViewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    val isHotNewsDetailOpen = state.selectedHotNews != null
-    DisposableEffect(isHotNewsDetailOpen) {
-        onHotNewsDetailVisibleChange(isHotNewsDetailOpen)
-        onDispose { if (isHotNewsDetailOpen) onHotNewsDetailVisibleChange(false) }
-    }
+    HotNewsScreenEntryEffects(
+        platformKey = initialHotNewsPlatform,
+        viewModel = viewModel,
+        isDetailOpen = state.selectedHotNews != null,
+        onDetailVisibleChange = onHotNewsDetailVisibleChange,
+    )
 
     LaunchedEffect(state.navigationTarget) {
         val target = state.navigationTarget as? UnifiedNewsNavigationTarget.LocalArticle ?: return@LaunchedEffect

@@ -358,6 +358,10 @@ val viewModelModule: Module = module {
             historyRepo = get(),
             syncStateRepo = get(),
             linkRepo = get(),
+            removalService = get(),
+            xOAuthCoordinator = get(),
+            timelineCredentials = get(),
+            settings = get(),
         )
     }
     viewModel {
@@ -368,6 +372,7 @@ val viewModelModule: Module = module {
             remoteArticleRepo = get(),
             linkRepo = get(),
             linkService = get(),
+            removalService = get(),
             historyRepo = get(),
             hotNewsService = get(),
         )
@@ -398,6 +403,7 @@ val viewModelModule: Module = module {
             settingRepo = get<SettingRepository>(),
             gitHubConnector = get(),
             gitHubRssSwitchService = get(),
+            removalService = get(),
         )
     }
     viewModel {

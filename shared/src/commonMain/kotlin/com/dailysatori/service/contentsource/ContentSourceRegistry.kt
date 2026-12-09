@@ -9,6 +9,7 @@ import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
+import com.dailysatori.service.externalfavorites.usesGitHubPublicTransport
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
 import com.dailysatori.service.externalfavorites.sourceHealth
 import com.dailysatori.shared.db.Content_source_link
@@ -36,7 +37,12 @@ class ContentSourceRegistry(
     fun load(): List<LogicalContentSource> {
         val external = favoriteSources.getAll()
         val remote = remoteSources.getAll()
-        val linkRows = links.all()
+        val remoteById = remote.associateBy { it.id }
+        // A stored association only counts between an account and a real news subscription. A timeline
+        // is its own source, so a legacy or hand-made link can never fold it into another row.
+        val linkRows = links.validLinks().filter { link ->
+            remoteById[link.remote_source_id]?.let { twin -> !twin.isXTimelineSource() } == true
+        }
         val linkByExternal = linkRows.associateBy { it.external_source_id }
         val linkByRemote = linkRows.associateBy { it.remote_source_id }
 
@@ -110,15 +116,18 @@ class ContentSourceRegistry(
             linkedLabel = twin?.name,
             syncSuppressed = remoteActive,
             historyIncomplete = historyIncomplete(if (remoteActive) twin?.id else null),
+            // A public star list is the official endpoint without a token, not a token-backed API source.
+            modeLabel = if (source.usesGitHubPublicTransport()) "官方公开 · 无需 Token" else null,
         )
     }
 
     private fun remoteRow(source: Remote_news_source): LogicalContentSource {
         val enabled = source.enabled == 1L
+        val timeline = source.isXTimelineSource()
         return LogicalContentSource(
             key = "remote-" + source.id,
-            kind = ContentSourceKind.NEWS_FEED,
-            title = source.name.ifBlank { "新闻订阅" },
+            kind = if (timeline) ContentSourceKind.X_TIMELINE else ContentSourceKind.NEWS_FEED,
+            title = source.name.ifBlank { if (timeline) "X 时间轴" else "新闻订阅" },
             accountLabel = "",
             externalSourceId = null,
             remoteSourceId = source.id,

@@ -14,6 +14,10 @@ data class ExternalAuthCompleted(
     val intent: ExternalAuthIntent,
     val transportChanged: Boolean,
     val created: Boolean,
+    /** "favorites" or "timeline"; a page reacts only to its own purpose and request id. */
+    val purpose: String = "favorites",
+    /** Timeline only: false when the verified result was not stored (stale/removed row). */
+    val applied: Boolean = true,
 )
 
 object ExternalAuthEvents {

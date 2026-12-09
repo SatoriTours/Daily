@@ -9,30 +9,100 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import io.ktor.http.Url
 
+/**
+ * One hot-list platform the user added. Nothing is added by default: without an entry here a platform
+ * is neither listed nor fetched, and [name] is only the row label the user chose.
+ */
+/** How a hot-list platform is read: a feed the user brings, or the platform's own public ranking. */
+const val HOT_NEWS_MODE_RSS = "rss"
+const val HOT_NEWS_MODE_OFFICIAL = "official"
+
+/**
+ * [enabled] keeps the released on-disk default (true) on purpose: configurations written by earlier
+ * versions may omit the field, and reading such a record as disabled would silently switch off a
+ * source the user had enabled. "Not added" is expressed by the absence of an entry, never by this
+ * default, and every write stores the value explicitly.
+ */
 @Serializable
-data class HotNewsSourceConfig(val enabled: Boolean = true, val feedUrl: String = "", val version: Long = 0)
+data class HotNewsSourceConfig(
+    val enabled: Boolean = true,
+    val feedUrl: String = "",
+    val version: Long = 0,
+    val name: String = "",
+    val mode: String = HOT_NEWS_MODE_RSS,
+) {
+    /** Official ranking only counts for a platform that really publishes a readable public page. */
+    fun usesOfficialRanking(platform: HotNewsPlatform): Boolean =
+        mode == HOT_NEWS_MODE_OFFICIAL && platform.supportsOfficialRanking
+}
 
 @Serializable
-data class HotNewsSourcePreferences(val sources: Map<String, HotNewsSourceConfig> = emptyMap()) {
-    fun source(platform: HotNewsPlatform): HotNewsSourceConfig {
-        return sources[platform.key] ?: HotNewsSourceConfig(enabled = platform.core, feedUrl = platform.defaultFeedUrl)
-    }
+data class HotNewsSourcePreferences(
+    val sources: Map<String, HotNewsSourceConfig> = emptyMap(),
+    /**
+     * Highest generation retired per platform. Absence of an entry means "not added"; this record keeps
+     * a removal and a later re-add from reusing a generation, so an in-flight answer of the old
+     * configuration can never match the new one.
+     */
+    val retiredGenerations: Map<String, Long> = emptyMap(),
+) {
+    /** An unadded platform has no configuration at all; the platform's own defaults are never implied. */
+    fun source(platform: HotNewsPlatform): HotNewsSourceConfig =
+        sources[platform.key] ?: HotNewsSourceConfig(enabled = false, feedUrl = "", name = "", mode = HOT_NEWS_MODE_RSS)
+
+    fun isAdded(platform: HotNewsPlatform): Boolean = sources.containsKey(platform.key)
+
+    /** Added platforms in the order the picker lists them, never an unadded placeholder. */
+    fun addedPlatforms(platforms: List<HotNewsPlatform>): List<HotNewsPlatform> =
+        platforms.filter(::isAdded)
 }
 
 class HotNewsStore(private val settings: SettingRepository) {
-    private val json = Json { ignoreUnknownKeys = true }
+    // Every field is written explicitly, so a stored record never depends on a reader's default and an
+    // older file without "enabled" is read by the released rule (enabled) rather than guessed.
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val settingsMutex = Mutex()
     private val mutablePreferences = MutableStateFlow(settings.getLargeValue(SOURCES_KEY)?.let {
         runCatching { json.decodeFromString<HotNewsSourcePreferences>(it) }.getOrNull()
     } ?: HotNewsSourcePreferences())
     val preferences = mutablePreferences.asStateFlow()
 
-    suspend fun configure(platform: HotNewsPlatform, enabled: Boolean, feedUrl: String) = settingsMutex.withLock {
+    suspend fun configure(
+        platform: HotNewsPlatform,
+        enabled: Boolean,
+        feedUrl: String,
+        name: String = "",
+        mode: String = HOT_NEWS_MODE_RSS,
+    ) = settingsMutex.withLock {
+        val chosen = if (mode == HOT_NEWS_MODE_OFFICIAL && platform.supportsOfficialRanking) {
+            HOT_NEWS_MODE_OFFICIAL
+        } else {
+            HOT_NEWS_MODE_RSS
+        }
+        // The address is kept whatever the active mode is: switching to the official entry and back must
+        // not lose a working subscription, and the official mode simply does not read it.
         val url = normalizeNewsFeedUrl(feedUrl)
         val current = mutablePreferences.value
         val previous = current.source(platform)
+        val generation = maxOf(previous.version, current.retiredGenerations[platform.key] ?: 0L) + 1
         val next = current.copy(sources = current.sources + (platform.key to
-            HotNewsSourceConfig(enabled, url, previous.version + 1)))
+            HotNewsSourceConfig(enabled, url, generation, name.trim(), chosen)))
+        settings.upsert(SOURCES_KEY, json.encodeToString(next))
+        mutablePreferences.value = next
+    }
+
+    /** Removal deletes only the configuration: the cached board and any saved article stay untouched. */
+    suspend fun remove(platform: HotNewsPlatform) = settingsMutex.withLock {
+        val current = mutablePreferences.value
+        if (!current.isAdded(platform)) return@withLock
+        val retired = maxOf(
+            current.source(platform).version,
+            current.retiredGenerations[platform.key] ?: 0L,
+        ) + 1
+        val next = current.copy(
+            sources = current.sources - platform.key,
+            retiredGenerations = current.retiredGenerations + (platform.key to retired),
+        )
         settings.upsert(SOURCES_KEY, json.encodeToString(next))
         mutablePreferences.value = next
     }
@@ -45,7 +115,7 @@ class HotNewsStore(private val settings: SettingRepository) {
         settings.upsert("hot_news.v1:${board.platform.key}", json.encodeToString(board.copy(refreshing = false)))
     }
 
-    private companion object { const val SOURCES_KEY = "hot_news.sources.v1" }
+    internal companion object { const val SOURCES_KEY = "hot_news.sources.v1" }
 }
 
 fun normalizeNewsFeedUrl(value: String): String {

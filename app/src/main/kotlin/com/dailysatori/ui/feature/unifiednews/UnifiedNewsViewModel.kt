@@ -88,6 +88,8 @@ data class UnifiedNewsState(
     val searchQuery: String = "",
     val hotNewsBoards: List<HotNewsBoard> = emptyList(),
     val selectedHotNewsPlatform: HotNewsPlatform? = null,
+    /** Platform requested by navigation; applied as soon as its board is known, then cleared. */
+    val pendingHotNewsPlatform: HotNewsPlatform? = null,
     val selectedHotNews: HotNewsItem? = null,
     val selectedHotNewsArticle: Article? = null,
     val hotNewsDetailLoading: Boolean = false,
@@ -237,10 +239,19 @@ class UnifiedNewsViewModel(
                 boards.filter { prefs.source(it.platform).enabled }
             }.collect { boards ->
                 _state.update { current ->
-                    val selectedPlatform = current.selectedHotNewsPlatform?.takeIf { selected ->
+                    // A navigation request wins once, so opening one ranking never depends on how fast
+                    // the boards flow arrives; afterwards the user's own choice is kept.
+                    val pending = current.pendingHotNewsPlatform?.takeIf { requested ->
+                        boards.any { it.platform == requested }
+                    }
+                    val selectedPlatform = (pending ?: current.selectedHotNewsPlatform)?.takeIf { selected ->
                         boards.any { it.platform == selected }
                     }
-                    current.copy(hotNewsBoards = boards, selectedHotNewsPlatform = selectedPlatform)
+                    current.copy(
+                        hotNewsBoards = boards,
+                        selectedHotNewsPlatform = selectedPlatform,
+                        pendingHotNewsPlatform = if (pending != null) null else current.pendingHotNewsPlatform,
+                    )
                 }
             }
         }
@@ -265,10 +276,17 @@ class UnifiedNewsViewModel(
         _state.update { it.copy(sourceSelection = UnifiedNewsSourceSelection.Opportunities, searchQuery = "") }
     }
 
-    fun selectHotNewsSource() {
+    fun selectHotNewsSource(platformKey: String? = null) {
         invalidateSourceArticleRequest()
         observeHotNews()
-        _state.update { it.copy(sourceSelection = UnifiedNewsSourceSelection.Hotlists, searchQuery = "") }
+        val requested = platformKey?.let { key -> HotNewsPlatform.entries.firstOrNull { it.key == key } }
+        _state.update {
+            it.copy(
+                sourceSelection = UnifiedNewsSourceSelection.Hotlists,
+                searchQuery = "",
+                pendingHotNewsPlatform = requested,
+            )
+        }
         refreshHotNews()
     }
 

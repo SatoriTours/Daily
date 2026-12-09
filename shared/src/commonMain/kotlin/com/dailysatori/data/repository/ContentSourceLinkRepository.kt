@@ -39,6 +39,27 @@ class ContentSourceLinkRepository(private val db: DailySatoriDatabase) {
     fun observeAll(): Flow<List<Content_source_link>> =
         q.selectContentSourceLinks().asFlow().mapToList(Dispatchers.IO)
 
+    /**
+     * The only view of a link that display and background suppression may use: both stored sides still
+     * exist and are not removed, and the news side is a real news subscription (never a timeline). A
+     * legacy or malformed row is simply absent here, so it can neither hide nor silence another source.
+     */
+    fun validLinks(): List<Content_source_link> = q.selectContentSourceLinks().executeAsList().filter(::isUsable)
+
+    fun validByExternal(externalSourceId: Long): Content_source_link? =
+        q.selectContentSourceLinkByExternal(externalSourceId).executeAsOneOrNull()?.takeIf(::isUsable)
+
+    fun validByRemote(remoteSourceId: Long): Content_source_link? =
+        q.selectContentSourceLinkByRemote(remoteSourceId).executeAsOneOrNull()?.takeIf(::isUsable)
+
+    private fun isUsable(link: Content_source_link): Boolean {
+        val external = q.selectExternalFavoriteSourceById(link.external_source_id).executeAsOneOrNull()
+        val remote = q.selectRemoteNewsSourceById(link.remote_source_id).executeAsOneOrNull()
+        return external != null && external.removed_at == 0L &&
+            remote != null && remote.removed_at == 0L &&
+            remote.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS
+    }
+
     fun byExternal(externalSourceId: Long): Content_source_link? =
         q.selectContentSourceLinkByExternal(externalSourceId).executeAsOneOrNull()
 
@@ -57,6 +78,18 @@ class ContentSourceLinkRepository(private val db: DailySatoriDatabase) {
         activeSide: ContentSourceLinkSide = ContentSourceLinkSide.REMOTE,
         now: Long = Clock.System.now().toEpochMilliseconds(),
     ): ContentSourceLinkResult = q.transactionWithResult {
+        val external = q.selectExternalFavoriteSourceById(externalSourceId).executeAsOneOrNull()
+        val remote = q.selectRemoteNewsSourceById(remoteSourceId).executeAsOneOrNull()
+        // A timeline is its own personal source: it can never be folded into an account's bookmarks.
+        // A removed or missing side cannot be linked either, so a stale row never hides a live source.
+        when {
+            external == null || external.removed_at != 0L ->
+                return@transactionWithResult ContentSourceLinkResult.Rejected("该收藏来源不存在或已删除")
+            remote == null || remote.removed_at != 0L ->
+                return@transactionWithResult ContentSourceLinkResult.Rejected("该新闻来源不存在或已删除")
+            remote.purpose != com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS ->
+                return@transactionWithResult ContentSourceLinkResult.Rejected("时间轴是独立来源，不能与收藏关联")
+        }
         val existingExternal = q.selectContentSourceLinkByExternal(externalSourceId).executeAsOneOrNull()
         val existingRemote = q.selectContentSourceLinkByRemote(remoteSourceId).executeAsOneOrNull()
         when {

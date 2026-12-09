@@ -60,7 +60,7 @@ diary_tag_catalog_state:id,format_version,pending_names_json,suggestions_json,me
 diary_thread_revision:root_diary_id,revision,updated_at
 diary_thread_summary:diary_id,source_revision,summary_revision,summary,status,error_message,generated_at,updated_at
 external_favorite_item:id,source_id,provider,external_id,canonical_url,title,text,author_name,source_created_at,favorited_at,normalized_json,debug_json,content_hash,ai_input_hash,article_id,sync_status,import_status,ai_status,last_error_code,last_error_message,first_seen_at,last_seen_at,created_at,updated_at
-external_favorite_source:id,provider,display_name,account_id,account_name,enabled,sync_interval_minutes,last_sync_started_at,last_sync_completed_at,last_success_at,last_sync_window_started_at,last_items_seen_count,last_pages_seen_count,last_error,last_error_code,last_error_message,status,last_sync_mode,rate_limit_reset_at,auth_json,config_json,capabilities_json,created_at,updated_at
+external_favorite_source:id,provider,display_name,account_id,account_name,enabled,sync_interval_minutes,last_sync_started_at,last_sync_completed_at,last_success_at,last_sync_window_started_at,last_items_seen_count,last_pages_seen_count,last_error,last_error_code,last_error_message,status,last_sync_mode,rate_limit_reset_at,auth_json,config_json,capabilities_json,removed_at,created_at,updated_at
 idea_topic:id,title,description,provenance_summary,conclusions,next_action,status,merged_into_topic_id,context_revision,created_at,updated_at
 idea_topic_event:id,topic_id,original_topic_id,kind,payload_json,payload_version,created_at
 idea_source_snapshot:id,format_version,payload_json,sha256,created_at
@@ -90,6 +90,7 @@ reminder_ai_draft_legacy:id,batch_id,source_index,source_text,draft_json,overrid
 reminder_event:id,reminder_id,event_type,scheduled_at,actual_at,metadata_json
 reminder_profile:id,name,kind,profile_json,created_at,updated_at
 reminder_policy_snapshot:id,format_version,payload_json,sha256,created_at
+x_timeline_credential:remote_source_id,account_id,account_name,auth_json,cursor,created_at,updated_at
 remote_article_sync_item:id,remote_source_id,remote_article_id,article_id,url,source_date,source_content_hash,processed_content_hash,processing_state,processing_error,processing_version,favorited_at,first_seen_at,last_seen_at,ai_feed_admission
 remote_feed_sync_state:remote_source_id,entry_url,paging_mode,baseline_ready,checkpoint_ids,target_entry_ids,confirmed_anchor_url,confirmed_at,generation,gap_open,scan_start_url,scan_start_fingerprint,cursor_url,last_page_url,last_page_fingerprint,scan_pages,staged_bytes,closure_reached,blocked,blocked_reason,updated_at
 remote_feed_staged_article:id,remote_source_id,generation,remote_article_id,page_url,sequence,stale,title,url,summary,content,published_at,bytes,created_at,body_kind,summary_language
@@ -99,7 +100,7 @@ article_ai_source:article_id,body_hash,body_kind,upstream_summary,cache_hits
 article_ai_result:body_hash,kind,version,target,markdown,partial
 article_ai_job:id,article_id,body_hash,title_key,mode,version,target,priority,state,code,not_before,requests,cache_hits
 article_ai_attempt:id,job_id,started_at,outcome,input_tokens,output_tokens,cached_input_tokens
-remote_news_source:id,name,base_url,api_token,enabled,history_policy,transport,transport_capability,rss_url,rss_token,api_base_url,created_at,updated_at
+remote_news_source:id,name,base_url,api_token,enabled,history_policy,transport,transport_capability,rss_url,rss_token,api_base_url,removed_at,purpose,config_generation,created_at,updated_at
 content_source_link:id,external_source_id,remote_source_id,active_side,created_at,updated_at
 session:id,session_id,is_authenticated,username,last_accessed_at,created_at,updated_at
 setting:id,key,value,created_at,updated_at
@@ -167,6 +168,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
             (version>=51 || it!="remote_feed_history_state") &&
             (version>=53 || !it.startsWith("article_ai_")) &&
             (version>=57 || it!="content_source_link") &&
+            (version>=64 || it!="x_timeline_credential") &&
             (version>=47 || it!="remote_feed_sync_state") &&
             (version>=46 || it!="reminder_ai_draft_legacy") &&
             (version>=45 || it!="diary_record") && (version>=41 || !it.startsWith("diary_tag_")) &&
@@ -181,7 +183,14 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                 .add(checkNotNull(c.getString(1)))
             QueryResult.Value(result)
         }, 0).value
-        required.forEach { (table, all) ->
+        required.forEach { (table, columnsForVersion) ->
+            // Removed only in V61, purpose only in V62: no earlier shape can be required to have them.
+            val all = buildSet {
+                addAll(columnsForVersion)
+                if (version < 61) remove("removed_at")
+                if (version < 62) remove("purpose")
+                if (version < 63) remove("config_generation")
+            }
             val found = actual[table].orEmpty()
             val expected=when {
                 // Schema 47 and 48 shipped earlier shapes of the sync position table; V49 rebuilds it.
@@ -229,6 +238,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
         val actual = strings(driver, "SELECT type || ':' || name FROM sqlite_master").toSet()
         val missing = requiredSchemaObjects.filterTo(mutableSetOf()) { name -> name !in actual && !(
             (version<57 && name=="table:content_source_link") ||
+            (version<64 && name=="table:x_timeline_credential") ||
             (version<47 && name=="table:remote_feed_sync_state") ||
             (version<51 && name=="table:remote_feed_history_state") ||
             (version<53 && name.substringAfter(':').removePrefix("idx_").startsWith("article_ai_")) ||

@@ -9,8 +9,13 @@ enum class HotNewsPlatform(
     val boardUrl: String,
     val defaultFeedUrl: String = "",
     val core: Boolean = true,
+    /**
+     * The platform publishes its ranking on an official page that needs no credential and can be read
+     * as published. Only a platform whose real page this app can parse sets this.
+     */
+    val supportsOfficialRanking: Boolean = false,
 ) {
-    GITHUB("github", "GitHub", "https://github.com/trending?since=daily"),
+    GITHUB("github", "GitHub", "https://github.com/trending?since=daily", supportsOfficialRanking = true),
     HACKER_NEWS("hackernews", "Hacker News", "https://news.ycombinator.com/", "https://rsshub.app/hackernews/index"),
     X("x", "X", "https://x.com/explore"),
     XIAOHONGSHU("xiaohongshu", "小红书", "https://www.xiaohongshu.com/explore"),
@@ -20,6 +25,10 @@ enum class HotNewsPlatform(
     LINUX_DO("linuxdo", "Linux DO", "https://linux.do/top", "https://linux.do/top/daily.rss"),
     CHINA_NEWS("chinanews", "中新网", "https://www.chinanews.com.cn/", "https://www.chinanews.com.cn/rss/importnews.xml", false),
     IT_HOME("ithome", "IT之家", "https://www.ithome.com/", "https://www.ithome.com/rss/", false),
+    ;
+
+    /** The name a hot-list source has before the user renames it; it stays a label, never an identity. */
+    val hotListTitle: String get() = displayName + " 热点"
 }
 
 @Serializable

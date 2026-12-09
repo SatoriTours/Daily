@@ -3,16 +3,59 @@ package com.dailysatori.service.contentsource
 import com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.externalfavorites.githubFavoriteTransport
+import com.dailysatori.service.externalfavorites.githubPublicLogin
+import com.dailysatori.service.externalfavorites.githubTransportGeneration
+import com.dailysatori.service.externalfavorites.xFavoriteTransport
+import com.dailysatori.service.externalfavorites.xTransportGeneration
 import com.dailysatori.service.externalfavorites.usesGitHubRssTransport
 import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.service.externalfavorites.xFavoriteTransport
 import com.dailysatori.shared.db.External_favorite_source
+import com.dailysatori.shared.db.Remote_news_source
 
 /** What a logical content source actually is; the transport protocol is never part of this identity. */
 enum class ContentSourceKind { X_FAVORITES, X_TIMELINE, GITHUB_STARS, NEWS_FEED, PLATFORM_FEED }
 
 /** A protocol a logical source can pull content with. */
 enum class ContentTransportMode { API, RSS }
+
+/** What a stored news subscription is for; the transport and the display name never decide this. */
+const val REMOTE_SOURCE_PURPOSE_NEWS = "news"
+const val REMOTE_SOURCE_PURPOSE_X_TIMELINE = "x_timeline"
+
+/**
+ * True for the personal X timeline. It is one account's own stream, so it is a separate source from the
+ * same account's bookmarks and from any hot list; only the stored purpose says so, never its name.
+ */
+fun Remote_news_source.isXTimelineSource(): Boolean = purpose == REMOTE_SOURCE_PURPOSE_X_TIMELINE
+
+/**
+ * Identity of one configured pull. A run captures it before its first request and compares it before
+ * every write: removal, disabling, a transport switch or a credential/address change all change it, so
+ * a late response from the previous configuration is dropped instead of being stored.
+ */
+fun External_favorite_source.pullSignature(): String = listOf(
+    id,
+    provider,
+    account_id,
+    removed_at,
+    enabled,
+    // Only the pull-relevant configuration: refreshable credentials and sync-progress bookkeeping in
+    // config_json change during a run and must not cancel it.
+    xFavoriteTransport(config_json) ?: "-",
+    githubFavoriteTransport(config_json) ?: "-",
+    xTransportGeneration(config_json),
+    githubTransportGeneration(config_json),
+    githubPublicLogin(config_json).orEmpty(),
+    // A removal and a later re-add of the same account must not look like the generation that was
+    // already running, so the stored pull generation is part of the identity.
+    com.dailysatori.service.externalfavorites.sourcePullGeneration(config_json),
+).joinToString("|")
+
+fun Remote_news_source.pullSignature(): String =
+    // Only identity and the monotonic pull generation: a token or private query in the address never
+    // appears in an owner, log line or error message, and A -> B -> A cannot reuse an old generation.
+    listOf(id, purpose, removed_at, enabled, config_generation).joinToString("|")
 
 /** One row of the content source list: a logical source, not a protocol. */
 data class LogicalContentSource(
@@ -44,6 +87,8 @@ data class LogicalContentSource(
     val historyIncomplete: Boolean = false,
     /** Hot-news platform key when this row is one platform feed; null for account and news rows. */
     val platformKey: String? = null,
+    /** Wording that replaces the protocol label when the real way of reading is not plain API/RSS. */
+    val modeLabel: String? = null,
 )
 
 fun externalSourceKind(provider: String): ContentSourceKind = when (provider) {

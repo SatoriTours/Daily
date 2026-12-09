@@ -201,6 +201,24 @@ class GitHubStarsRssReader(
     }
 }
 
+/** Pull generation of any external source; bumped when a removed source is added again. */
+const val SOURCE_PULL_GENERATION_KEY = "pull_generation"
+
+fun sourcePullGeneration(configJson: String): Long = runCatching {
+    Json.parseToJsonElement(configJson).jsonObject[SOURCE_PULL_GENERATION_KEY]
+        ?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+}.getOrNull() ?: 0L
+
+/** Keeps the stored transport markers and only advances the pull generation. */
+fun bumpedPullGenerationConfigJson(configJson: String): String {
+    val values = runCatching { Json.parseToJsonElement(configJson).jsonObject }
+        .getOrNull()
+        ?.toMutableMap()
+        ?: mutableMapOf()
+    values[SOURCE_PULL_GENERATION_KEY] = JsonPrimitive(sourcePullGeneration(configJson) + 1)
+    return JsonObject(values).toString()
+}
+
 fun githubTransportGeneration(configJson: String): Long = runCatching {
     Json.parseToJsonElement(configJson).jsonObject[GITHUB_RSS_TRANSPORT_GENERATION_KEY]
         ?.jsonPrimitive?.contentOrNull?.toLongOrNull()
@@ -213,6 +231,31 @@ fun githubFavoriteTransport(configJson: String): String? = runCatching {
 
 fun External_favorite_source.usesGitHubRssTransport(): Boolean =
     provider == ExternalFavoriteProvider.GITHUB.id && githubFavoriteTransport(config_json) == GITHUB_RSS_TRANSPORT
+
+/**
+ * Public starred repositories are readable from GitHub's own endpoint without any credential. The
+ * login lives in the non-secret config and stays the account identity; no token is stored or read.
+ */
+const val GITHUB_PUBLIC_TRANSPORT = "public"
+const val GITHUB_PUBLIC_LOGIN_KEY = "public_login"
+
+fun githubPublicLogin(configJson: String): String? = runCatching {
+    Json.parseToJsonElement(configJson).jsonObject[GITHUB_PUBLIC_LOGIN_KEY]
+        ?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotBlank)
+}.getOrNull()
+
+fun githubPublicConfigJson(existingConfigJson: String, login: String): String {
+    val values = runCatching { Json.parseToJsonElement(existingConfigJson).jsonObject }
+        .getOrNull()
+        ?.toMutableMap()
+        ?: mutableMapOf()
+    values[GITHUB_RSS_TRANSPORT_SCHEMA_KEY] = JsonPrimitive(GITHUB_PUBLIC_TRANSPORT)
+    values[GITHUB_PUBLIC_LOGIN_KEY] = JsonPrimitive(login.trim())
+    return JsonObject(values).toString()
+}
+
+fun External_favorite_source.usesGitHubPublicTransport(): Boolean =
+    provider == ExternalFavoriteProvider.GITHUB.id && githubFavoriteTransport(config_json) == GITHUB_PUBLIC_TRANSPORT
 
 fun gitHubStarsRssSubscription(authJson: String): GitHubStarsRssSubscription? {
     val root = runCatching { Json.parseToJsonElement(authJson).jsonObject }.getOrNull() ?: return null

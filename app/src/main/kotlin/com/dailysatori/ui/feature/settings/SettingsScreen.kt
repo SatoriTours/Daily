@@ -53,6 +53,29 @@ import org.koin.compose.koinInject
 
 /** Section marker of a platform opened from the add entry, so saving also enables it. */
 private const val ADD_PLATFORM_PREFIX = "add:"
+/** The add entry picked the platform's official public ranking instead of an RSS feed. */
+private const val ADD_PLATFORM_OFFICIAL_SUFFIX = ":official"
+
+/** Where the hot-list page opens: one platform's editor, or the add entry for one platform. */
+internal data class HotNewsSectionTarget(
+    val platformKey: String? = null,
+    val adding: Boolean = false,
+    val official: Boolean = false,
+)
+
+/**
+ * A bare platform key edits that platform directly; only the add entry carries the prefix. Neither form
+ * may fall back to the full platform list, which would make one row open a second management page.
+ */
+internal fun hotNewsSectionTarget(section: String?): HotNewsSectionTarget {
+    val addSection = section?.takeIf { it.startsWith(ADD_PLATFORM_PREFIX) }?.removePrefix(ADD_PLATFORM_PREFIX)
+    val editSection = section?.takeIf { !it.startsWith(ADD_PLATFORM_PREFIX) && it.isNotBlank() }
+    return HotNewsSectionTarget(
+        platformKey = (addSection ?: editSection)?.substringBefore(':')?.takeIf { it.isNotBlank() },
+        adding = addSection != null,
+        official = addSection?.endsWith(ADD_PLATFORM_OFFICIAL_SUFFIX) == true,
+    )
+}
 
 @Composable
 fun SettingsScreen(
@@ -62,6 +85,8 @@ fun SettingsScreen(
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     onOpenExternalSource: ((Long?, String?) -> Unit)? = null,
     onOpenNewsSource: ((Long?, String?) -> Unit)? = null,
+    /** Opens one platform's read-only ranking instead of its settings. */
+    onOpenHotNewsRanking: ((String) -> Unit)? = null,
     xRssSwitchedNotice: String? = null,
     onConsumeXRssSwitchedNotice: () -> Unit = {},
 ) {
@@ -141,15 +166,25 @@ fun SettingsScreen(
                         navigate(SettingsDestination(SettingsPage.HOT_NEWS, platformKey))
                     }
                 },
-                onAddPlatformSource = { platformKey ->
-                    navigate(SettingsDestination(SettingsPage.HOT_NEWS, ADD_PLATFORM_PREFIX + platformKey))
+                onOpenHotNewsRanking = onOpenHotNewsRanking,
+                onAddPlatformSource = { platformKey, official ->
+                    navigate(
+                        SettingsDestination(
+                            SettingsPage.HOT_NEWS,
+                            ADD_PLATFORM_PREFIX + platformKey + if (official) ADD_PLATFORM_OFFICIAL_SUFFIX else "",
+                        ),
+                    )
                 },
             )
-            SettingsPage.HOT_NEWS -> HotNewsSettingsScreen(
-                onBack = childBack,
-                initialPlatform = section?.removePrefix(ADD_PLATFORM_PREFIX)?.takeIf { it.isNotBlank() },
-                adding = section?.startsWith(ADD_PLATFORM_PREFIX) == true,
-            )
+            SettingsPage.HOT_NEWS -> {
+                val target = hotNewsSectionTarget(section)
+                HotNewsSettingsScreen(
+                    onBack = childBack,
+                    initialPlatform = target.platformKey,
+                    adding = target.adding,
+                    addingOfficial = target.official,
+                )
+            }
             SettingsPage.REMOTE_NEWS -> RemoteNewsSettingsScreen(
                 onBack = childBack,
                 onOpenArticleAiTasks = onOpenArticleAiTasks,

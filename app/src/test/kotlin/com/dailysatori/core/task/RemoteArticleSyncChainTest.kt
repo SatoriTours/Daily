@@ -322,7 +322,7 @@ class RemoteArticleSyncChainTest {
             var syncJob: kotlinx.coroutines.Job? = null
             val child = launch {
                 syncJob = currentCoroutineContext()[kotlinx.coroutines.Job]
-                service.syncSourceArticles(sourceId, "2026-11-14", feedArticles, 1L) { progress ->
+                service.syncSourceArticles(sourceId, "2026-11-14", feedArticles, 1L, owner = service.ownerFor(sourceId)) { progress ->
                     if (progress.processed == 1) syncJob?.cancel()
                 }
             }
@@ -332,7 +332,7 @@ class RemoteArticleSyncChainTest {
             assertNull(articles.getByUrl("https://news.example.com/2"), "cancellation starts no new transaction")
             assertEquals(1L, mappingCount(driver))
 
-            val rerun = service.syncSourceArticles(sourceId, "2026-11-14", feedArticles, 1L)
+            val rerun = service.syncSourceArticles(sourceId, "2026-11-14", feedArticles, 1L, owner = service.ownerFor(sourceId))
             assertEquals(0, rerun.failures.size)
             assertEquals(3L, mappingCount(driver), "the rerun completes without duplicating mappings")
         }

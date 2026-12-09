@@ -49,6 +49,13 @@ data class XOAuthPendingSession(
     val transport: String? = null,
     /** True only when the user explicitly confirmed that a local RSS row is the same account. */
     val claimLocalAccount: Boolean = false,
+    /** Name typed before saving a new source; only a create intent uses it. */
+    val displayName: String? = null,
+    /** Which feature started this authorization: the bookmark row or one timeline subscription. */
+    val purpose: String = XOAuthPURPOSE_FAVORITES,
+    /** Timeline only: the row and its configuration generation the callback must still match. */
+    val timelineSourceId: Long? = null,
+    val timelineGeneration: Long? = null,
 )
 
 /** A started authorization: the browser URL plus the request id this app must match on completion. */
@@ -61,6 +68,10 @@ data class XOAuthCallbackResult(
     val intent: ExternalAuthIntent,
     val transportChanged: Boolean,
     val created: Boolean,
+    /** "favorites" or "timeline"; the caller must route by this, never by the numeric id alone. */
+    val purpose: String = XOAuthPURPOSE_FAVORITES,
+    /** Timeline only: true when the verified credential really was stored for that row. */
+    val applied: Boolean = true,
 )
 
 interface XOAuthSessionStore {
@@ -81,6 +92,10 @@ class SharedPreferencesXOAuthSessionStore(context: Context) : XOAuthSessionStore
             .putString(KEY_INTENT, session.intent)
             .putString(KEY_TRANSPORT, session.transport)
             .putBoolean(KEY_CLAIM, session.claimLocalAccount)
+            .putString(KEY_NAME, session.displayName)
+            .putString(KEY_PURPOSE, session.purpose)
+            .putLong(KEY_TIMELINE_ID, session.timelineSourceId ?: NO_SOURCE_ID)
+            .putLong(KEY_TIMELINE_GEN, session.timelineGeneration ?: NO_SOURCE_ID)
             .apply()
     }
 
@@ -94,7 +109,14 @@ class SharedPreferencesXOAuthSessionStore(context: Context) : XOAuthSessionStore
             ?: ExternalAuthIntent.create
         val transport = prefs.getString(KEY_TRANSPORT, null)?.takeIf { it.isNotBlank() }
         val claim = prefs.getBoolean(KEY_CLAIM, false)
-        return XOAuthPendingSession(state, verifier, clientId, sourceId, intent.name, transport, claim)
+        val displayName = prefs.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
+        val purpose = prefs.getString(KEY_PURPOSE, null) ?: XOAuthPURPOSE_FAVORITES
+        val timelineId = prefs.getLong(KEY_TIMELINE_ID, NO_SOURCE_ID).takeIf { it != NO_SOURCE_ID }
+        val timelineGeneration = prefs.getLong(KEY_TIMELINE_GEN, NO_SOURCE_ID).takeIf { it != NO_SOURCE_ID }
+        return XOAuthPendingSession(
+            state, verifier, clientId, sourceId, intent.name, transport, claim, displayName,
+            purpose = purpose, timelineSourceId = timelineId, timelineGeneration = timelineGeneration,
+        )
     }
 
     override fun clear() {
@@ -108,6 +130,10 @@ class SharedPreferencesXOAuthSessionStore(context: Context) : XOAuthSessionStore
         const val KEY_SOURCE_ID = "source_id"
         const val KEY_INTENT = "intent"
         const val KEY_TRANSPORT = "transport"
+        const val KEY_NAME = "display_name"
+        const val KEY_PURPOSE = "purpose"
+        const val KEY_TIMELINE_ID = "timeline_source_id"
+        const val KEY_TIMELINE_GEN = "timeline_generation"
         const val KEY_CLAIM = "claim_local_account"
         const val NO_SOURCE_ID = -1L
     }
@@ -123,7 +149,12 @@ class XOAuthCoordinator(
     private val clientIdProvider: () -> String = { clientId },
     /** Single write boundary for verified authorizations; defaults to the repository-backed service. */
     private val authService: ExternalAccountAuthService? = null,
+    /** Timeline authorizations write only the timeline credential, never a bookmark row. */
+    private val timelineAuthorization: com.dailysatori.service.remotenews.XTimelineAuthorizationService? = null,
 ) {
+    /** One local owner for the pending authorization: identity, commit and consumption share it. */
+    private val pendingLock = Any()
+
     /**
      * Starts an authorization for one explicit intent. The intent, the requested transport and the
      * same-account confirmation travel with the pending state, so the callback writes exactly what the
@@ -134,13 +165,17 @@ class XOAuthCoordinator(
         intent: ExternalAuthIntent,
         transport: com.dailysatori.service.contentsource.ContentTransportMode? = null,
         claimLocalAccount: Boolean = false,
+        displayName: String? = null,
+        purpose: String = XOAuthPURPOSE_FAVORITES,
+        timelineGeneration: Long? = null,
+        scopes: List<String> = X_OAUTH_SCOPES,
     ): XOAuthStart {
         val resolvedClientId = currentClientId()
         val sessionIntent = if (sourceId == null) ExternalAuthIntent.create else intent
         return runCatching {
-            val request = appAuthAuthorizationRequest(resolvedClientId)
+            val request = appAuthAuthorizationRequest(resolvedClientId, scopes)
             val state = request.state.orEmpty()
-            sessionStore?.save(
+            replacePending(
                 XOAuthPendingSession(
                     state = state,
                     codeVerifier = request.codeVerifier.orEmpty(),
@@ -149,13 +184,17 @@ class XOAuthCoordinator(
                     intent = sessionIntent.name,
                     transport = transport?.name,
                     claimLocalAccount = claimLocalAccount,
+                    displayName = displayName?.trim()?.takeIf { it.isNotBlank() },
+                    purpose = purpose,
+                    timelineSourceId = if (purpose == XOAuthPURPOSE_TIMELINE) sourceId else null,
+                    timelineGeneration = timelineGeneration,
                 ),
             )
             XOAuthStart(request.toUri().toString(), state)
         }.getOrElse {
             val verifier = xOAuthCodeVerifier()
             val state = xOAuthState()
-            sessionStore?.save(
+            replacePending(
                 XOAuthPendingSession(
                     state = state,
                     codeVerifier = verifier,
@@ -164,9 +203,21 @@ class XOAuthCoordinator(
                     intent = sessionIntent.name,
                     transport = transport?.name,
                     claimLocalAccount = claimLocalAccount,
+                    displayName = displayName?.trim()?.takeIf { it.isNotBlank() },
+                    purpose = purpose,
+                    timelineSourceId = if (purpose == XOAuthPURPOSE_TIMELINE) sourceId else null,
+                    timelineGeneration = timelineGeneration,
                 ),
             )
-            XOAuthStart(authorizationUrl(state = state, codeChallenge = xOAuthCodeChallenge(verifier), clientId = resolvedClientId), state)
+            XOAuthStart(
+                authorizationUrl(
+                    state = state,
+                    codeChallenge = xOAuthCodeChallenge(verifier),
+                    clientId = resolvedClientId,
+                    scopes = scopes,
+                ),
+                state,
+            )
         }
     }
 
@@ -175,13 +226,72 @@ class XOAuthCoordinator(
         return startAuthorization(sourceId, intent).url
     }
 
-    fun authorizationUrl(state: String, codeChallenge: String, clientId: String = currentClientId()): String {
+    /** Starts a timeline authorization with the minimal scopes (no bookmark access). */
+    fun startTimelineAuthorization(sourceId: Long, generation: Long): XOAuthStart =
+        startAuthorization(
+            sourceId = sourceId,
+            intent = ExternalAuthIntent.reauthorize,
+            transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
+            purpose = XOAuthPURPOSE_TIMELINE,
+            timelineGeneration = generation,
+            scopes = X_TIMELINE_OAUTH_SCOPES,
+        )
+
+    /** Cancels one timeline authorization that has not been consumed by its callback yet. */
+    fun cancelTimelineAuthorization(requestId: String) {
+        clearPendingIfMatches(requestId, XOAuthPURPOSE_TIMELINE)
+    }
+
+    private fun replacePending(session: XOAuthPendingSession) = synchronized(pendingLock) {
+        sessionStore?.save(session)
+    }
+
+    /** Only the request that still owns the pending state may clear it; a replacement is untouched. */
+    private fun clearPendingIfMatches(state: String, purpose: String) = synchronized(pendingLock) {
+        val current = sessionStore?.load()
+        if (current != null && current.state == state && current.purpose == purpose) sessionStore.clear()
+    }
+
+    /**
+     * The verified answer is applied and its pending state consumed under one local monitor. The network
+     * and the browser never run inside it, and a callback that lost its pending entry writes nothing.
+     */
+    private fun <T> consumeTimelinePending(pending: XOAuthPendingSession, action: () -> T): Pair<Boolean, T?> =
+        synchronized(pendingLock) {
+            val current = sessionStore?.load()
+            if (current == null || current.state != pending.state || current.purpose != pending.purpose) {
+                false to null
+            } else {
+                val result = action()
+                sessionStore?.clear()
+                true to result
+            }
+        }
+
+    /** Starts a timeline authorization for a draft that has no stored row yet. */
+    fun startTimelineDraftAuthorization(name: String): XOAuthStart =
+        startAuthorization(
+            sourceId = null,
+            intent = ExternalAuthIntent.create,
+            transport = com.dailysatori.service.contentsource.ContentTransportMode.API,
+            displayName = name,
+            purpose = XOAuthPURPOSE_TIMELINE,
+            timelineGeneration = null,
+            scopes = X_TIMELINE_OAUTH_SCOPES,
+        )
+
+    fun authorizationUrl(
+        state: String,
+        codeChallenge: String,
+        clientId: String = currentClientId(),
+        scopes: List<String> = X_OAUTH_SCOPES,
+    ): String {
         require(clientId.isNotBlank()) { "X OAuth client id is not configured" }
         val params = linkedMapOf(
             "response_type" to "code",
             "client_id" to clientId,
             "redirect_uri" to config.redirectUri,
-            "scope" to X_OAUTH_SCOPES.joinToString(" "),
+            "scope" to scopes.joinToString(" "),
             "state" to state,
             "code_challenge" to codeChallenge,
             "code_challenge_method" to "S256",
@@ -200,6 +310,42 @@ class XOAuthCoordinator(
             val clientId = pending.clientId.ifBlank { currentClientId() }
             val token = exchangeCodeForToken(callback.code, pending.codeVerifier, clientId)
             val user = fetchCurrentUser(token.accessToken)
+            val accountName = user.username.ifBlank { user.name }.let { if (it.startsWith("@")) it else "@" + it }
+            if (pending.purpose == XOAuthPURPOSE_TIMELINE) {
+                // Identity check, the synchronous store write and consuming the pending entry share one
+                // local monitor; the network and the browser already finished above.
+                val (owned, outcome) = consumeTimelinePending(pending) {
+                    val service = timelineAuthorization ?: error("时间轴授权服务未配置")
+                    val authJson = xOAuthAuthJson(token, clientId)
+                    if (pending.timelineSourceId == null) {
+                        service.create(
+                            name = pending.displayName.orEmpty(),
+                            accountId = user.id,
+                            accountName = accountName,
+                            authJson = authJson,
+                        )
+                    } else {
+                        service.apply(
+                            sourceId = pending.timelineSourceId,
+                            expectedGeneration = pending.timelineGeneration ?: -1L,
+                            accountId = user.id,
+                            accountName = accountName,
+                            authJson = authJson,
+                        )
+                    }
+                }
+                val applied = outcome as? com.dailysatori.service.remotenews.XTimelineAuthOutcome.Applied
+                return XOAuthCallbackResult(
+                    sourceId = applied?.sourceId ?: pending.timelineSourceId ?: 0L,
+                    requestId = pending.state,
+                    intent = if (pending.timelineSourceId == null) ExternalAuthIntent.create
+                    else ExternalAuthIntent.reauthorize,
+                    transportChanged = owned && applied != null,
+                    created = owned && pending.timelineSourceId == null && applied != null,
+                    purpose = XOAuthPURPOSE_TIMELINE,
+                    applied = owned && applied != null,
+                )
+            }
             val repo = sourceRepo ?: error("X OAuth source repository is not configured")
             val intent = runCatching { ExternalAuthIntent.valueOf(pending.intent) }
                 .getOrDefault(if (pending.sourceId == null) ExternalAuthIntent.create else ExternalAuthIntent.reauthorize)
@@ -216,10 +362,11 @@ class XOAuthCoordinator(
                 authJson = xOAuthAuthJson(token, clientId),
                 transport = transport,
                 claimLocalAccount = pending.claimLocalAccount,
+                displayName = pending.displayName,
             )
             when (outcome) {
                 is ExternalAuthOutcome.Completed -> {
-                    sessionStore?.clear()
+                    clearPendingIfMatches(pending.state, pending.purpose)
                     return XOAuthCallbackResult(
                         sourceId = outcome.sourceId,
                         requestId = pending.state,
@@ -234,7 +381,7 @@ class XOAuthCoordinator(
             if (xOAuthCallbackHasMatchingProviderError(callbackUrl, pending.state) ||
                 xOAuthCallbackHasMatchingCode(callbackUrl, pending.state)
             ) {
-                sessionStore?.clear()
+                clearPendingIfMatches(pending.state, pending.purpose)
             }
             throw error
         }
@@ -279,7 +426,10 @@ class XOAuthCoordinator(
     private fun currentClientId(): String =
         clientIdProvider().ifBlank { config.clientId }.trim()
 
-    private fun appAuthAuthorizationRequest(clientId: String): AuthorizationRequest {
+    private fun appAuthAuthorizationRequest(
+        clientId: String,
+        scopes: List<String> = X_OAUTH_SCOPES,
+    ): AuthorizationRequest {
         require(clientId.isNotBlank()) { "X OAuth client id is not configured" }
         val serviceConfig = AuthorizationServiceConfiguration(
             Uri.parse(config.authorizationUrl),
@@ -291,7 +441,7 @@ class XOAuthCoordinator(
             ResponseTypeValues.CODE,
             Uri.parse(config.redirectUri),
         )
-            .setScope(X_OAUTH_SCOPES.joinToString(" "))
+            .setScope(scopes.joinToString(" "))
             .build()
     }
 }
@@ -420,3 +570,8 @@ private fun String.urlDecoded(): String =
 private val xOAuthJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
 private val X_OAUTH_SCOPES = listOf("users.read", "tweet.read", "bookmark.read", "offline.access")
+
+/** The timeline needs the following feed and a refresh token; it never asks for bookmark access. */
+internal val X_TIMELINE_OAUTH_SCOPES = listOf("users.read", "tweet.read", "offline.access")
+internal const val XOAuthPURPOSE_FAVORITES = "favorites"
+internal const val XOAuthPURPOSE_TIMELINE = "timeline"

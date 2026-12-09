@@ -82,6 +82,7 @@ class HotNewsTranslatorRepairTest {
         } }.use { fixture ->
             val items = listOf(item, item.copy(id = "2", originalTitle = "Local reading"))
             val store = HotNewsStore(SettingRepository(fixture.database))
+            store.configure(HotNewsPlatform.HACKER_NEWS, true, "https://feed.example/hn.rss")
             store.save(HotNewsBoard(HotNewsPlatform.HACKER_NEWS, items, 1L, HotNewsError.TRANSLATION_FAILED))
             val service = HotNewsService(HotNewsClient(fixture.http), store, fixture.translator::translate)
             service.retryTranslations(HotNewsPlatform.HACKER_NEWS)

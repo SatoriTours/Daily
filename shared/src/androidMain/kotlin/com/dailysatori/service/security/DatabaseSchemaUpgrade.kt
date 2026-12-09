@@ -176,15 +176,18 @@ internal class DatabaseSchemaUpgrade(
         // V56-V60 only rewrote the news transport slots (including the added capability column). Keep
         // this opt-in per target: a later schema must not inherit the shortcut for migrations that
         // rewrite or discard other tables.
-        private const val NEWS_ONLY_TARGET = 60L
-        private val NEWS_ONLY_SOURCES = 56L..59L
-        /** The only tables V56-V59 rewrite; their constraints, references and rows are still verified. */
-        private val NEWS_TABLES = setOf("remote_news_source", "content_source_link")
+        private const val NEWS_ONLY_TARGET = 64L
+        private val NEWS_ONLY_SOURCES = 56L..63L
+        /**
+         * The only tables V56-V62 touch; their constraints, references and rows are still verified.
+         * V61 and V62 add one column each without rewriting any row.
+         */
+        private val NEWS_TABLES = setOf("remote_news_source", "content_source_link", "external_favorite_source")
         /**
          * Tables the in-place path actually writes rows to: the news subscription and the
          * schema_version setting. content_source_link is only created, which fires no trigger.
          */
-        private val IN_PLACE_WRITE_TABLES = setOf("remote_news_source", "setting")
+        private val IN_PLACE_WRITE_TABLES = setOf("remote_news_source", "external_favorite_source", "setting")
 
         fun forContext(context: PlatformContext): DatabaseSchemaUpgrade {
             val factory = DatabaseDriverFactory(context)

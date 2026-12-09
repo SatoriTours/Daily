@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.map
  * while it still presents that epoch, so a snapshot taken before a pause/restart can never revive or
  * overwrite the newer intent, and an update never re-creates a removed subscription's row.
  */
-class RemoteFeedHistoryRepository(private val db: DailySatoriDatabase) {
+class RemoteFeedHistoryRepository(internal val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
     fun find(remoteSourceId: Long): RemoteFeedHistoryState? = select(remoteSourceId)

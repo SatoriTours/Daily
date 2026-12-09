@@ -71,7 +71,7 @@ fun DailySatoriNavHost(navController: NavHostController, settingsViewModel: Sett
 private fun DailySatoriNavigationGraph(navController: NavHostController, settingsViewModel: SettingsViewModel,
     openAssistant: (AssistantOpenRequest) -> Unit) {
     val performance = rememberNavigationPerformance(navController)
-    NavHost(navController, startDestination = HomeRoute) {
+    NavHost(navController, startDestination = HomeRoute()) {
         measuredDestination<LifeArchiveRoute>(performance) {
             com.dailysatori.ui.feature.lifearchive.LifeArchiveScreen(
                 onBack = { navController.popBackStack() },
@@ -90,6 +90,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 ) + fadeOut(animationSpec = tween(ANIM_DURATION))
             },
         ) { backStackEntry ->
+            val homeRoute = backStackEntry.toRoute<HomeRoute>()
             val selectedBookId by backStackEntry.savedStateHandle
                 .getStateFlow<Long?>(SELECTED_BOOK_ID_KEY, null)
                 .collectAsState()
@@ -133,6 +134,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onLedger = { navController.navigate(LedgerRoute) },
                 onOpenHotNewsSettings = { platformKey -> navController.navigate(HotNewsSettingsRoute(platform = platformKey)) },
                 onOpenXFavoritesRss = { sourceId -> navController.navigate(XFavoritesRssSettingsRoute(sourceId)) },
+                initialHotNewsPlatform = homeRoute.hotNewsPlatform,
                 settingsViewModel = settingsViewModel,
             )
         }
@@ -149,7 +151,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
             val viewModel: DiaryThoughtViewModel = koinViewModel()
             DiaryThoughtScreen(viewModel, onBack = { navController.popBackStack() }, onDiaryClick = {
                 com.dailysatori.core.recording.DiaryRecordingOpenRequest.open(it)
-                navController.popBackStack(HomeRoute, inclusive = false)
+                navController.popBackStack(HomeRoute(), inclusive = false)
             }, onDiscuss = { openAssistant(AssistantOpenRequest("thought", thoughtChatKey(it))) },
                 focusThoughtKey = entry.toRoute<MyThoughtsRoute>().thoughtKey)
         }
@@ -204,6 +206,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onOpenNewsSource = { sourceId, addTransport ->
                     navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
                 },
+                onOpenHotNewsRanking = { platformKey -> navController.navigate(HomeRoute(hotNewsPlatform = platformKey)) },
                 xRssSwitchedNotice = xRssSwitchedNotice,
                 onConsumeXRssSwitchedNotice = {
                     backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
@@ -460,6 +463,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onOpenNewsSource = { sourceId, addTransport ->
                     navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
                 },
+                onOpenHotNewsRanking = { platformKey -> navController.navigate(HomeRoute(hotNewsPlatform = platformKey)) },
                 xRssSwitchedNotice = xRssSwitchedNotice,
                 onConsumeXRssSwitchedNotice = {
                     backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
@@ -564,7 +568,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                     snapshot.originalRecordId?.toLongOrNull()?.let { recordId ->
                         if (snapshot.key.type == com.dailysatori.service.ideatopic.IdeaSourceTypes.Diary) {
                             com.dailysatori.core.recording.DiaryRecordingOpenRequest.open(recordId)
-                            navController.popBackStack(HomeRoute, inclusive = false)
+                            navController.popBackStack(HomeRoute(), inclusive = false)
                         } else navController.navigate(ArticleDetailRoute(recordId))
                     }
                 },

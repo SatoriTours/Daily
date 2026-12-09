@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -2354,6 +2355,221 @@ class FavoriteSyncServiceTest {
             assertEquals(1, organized)
             assertEquals("completed", items.getBySource(sourceId).single().ai_status)
             assertTrue(articles.getById(articleId)!!.ai_markdown_content.orEmpty().contains("Retry AI markdown"))
+        }
+    }
+
+    @Test
+    fun aPageThatArrivesAfterTheSourceWasRemovedIsNotStored() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources)
+            val removed = mutableListOf<Long>()
+            val connector = RemovingDuringFetchConnector(
+                onFetch = { removed += sourceId; sources.remove(sourceId) },
+                page = FavoriteFetchPage(listOf(xDraft("late-1")), nextCursor = null),
+            )
+            val service = FavoriteSyncService(sources, items, FavoriteConnectorRegistry(listOf(connector)))
+
+            service.syncSource(sourceId, FavoriteSyncMode.sync)
+
+            assertEquals(1, connector.fetchCalls, "the run stops instead of requesting another page")
+            assertEquals(0, items.countBySource(sourceId).toInt(), "a late page is written nowhere")
+            assertTrue(removed.isNotEmpty())
+            assertTrue(sources.getEnabled().isEmpty(), "the removed source is not revived by the run")
+            assertTrue((sources.getById(sourceId)?.removed_at ?: 0L) > 0L, "the row keeps its removal mark")
+        }
+    }
+
+    @Test
+    fun xLatestPageAfterRemovalWritesNoItemAndKeepsTheCursor() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources, configJson = "\"{\\\"transport\\\":\\\"api\\\"}\"")
+            val before = sources.getById(sourceId)!!.config_json
+            val connector = RemovingDuringFetchConnector(
+                onFetch = { sources.remove(sourceId) },
+                page = FavoriteFetchPage(listOf(xDraft("x-1"), xDraft("x-2")), nextCursor = "page-2"),
+            )
+            val service = FavoriteSyncService(sources, items, FavoriteConnectorRegistry(listOf(connector)))
+
+            service.syncSource(sourceId, FavoriteSyncMode.sync)
+
+            assertEquals(1, connector.fetchCalls, "no next page is requested")
+            assertEquals(0, items.countBySource(sourceId).toInt(), "old items are never written")
+            assertEquals(before, sources.getById(sourceId)?.config_json, "the old cursor/config is untouched")
+        }
+    }
+
+    @Test
+    fun xPrivateRssDocumentAfterRemovalWritesNoItemsAndKeepsThePendingCheckpoint() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val subscription = "https://feeds.example/x.rss"
+            val authJson = xFavoritesRssAuthJson("""{"access_token":"kept"}""", subscription, "rss-token")
+            val sourceId = saveXSource(
+                sources,
+                authJson = authJson,
+                configJson = xFavoritesRssConfigJson("", generation = 1),
+            )
+            assertTrue(sources.getById(sourceId)!!.usesXRssTransport(), "the source really is on the private RSS branch")
+            val entryFingerprint = sha256Hex(subscription)
+            var pendingAtRemoval: RssWalkCheckpoint? = null
+            val cursors = mutableListOf<String?>()
+            val connector = object : FavoriteConnector {
+                override val provider: String = ExternalFavoriteProvider.X.id
+                override val capabilities: FavoriteConnectorCapabilities = xCapabilities()
+                var fetchCalls = 0
+
+                override suspend fun fetchPage(
+                    source: External_favorite_source,
+                    cursor: String?,
+                    pageSize: Int,
+                    httpLogger: FavoriteSyncHttpLogger,
+                    taskId: Long?,
+                    shouldFetchDetail: FavoriteFetchDetailPolicy,
+                    sinceExternalId: String?,
+                ): FavoriteFetchPage {
+                    fetchCalls += 1
+                    cursors += cursor
+                    // The walk starts at the subscription address itself.
+                    assertEquals(subscription, cursor)
+                    pendingAtRemoval = readRssWalkCheckpoint(sources.getById(sourceId)!!.config_json, entryFingerprint)
+                    sources.remove(sourceId)
+                    return FavoriteFetchPage(
+                        items = listOf(xDraft("rss-1"), xDraft("rss-2")),
+                        nextCursor = "https://feeds.example/x-2.rss",
+                    )
+                }
+            }
+            val service = FavoriteSyncService(sources, items, FavoriteConnectorRegistry(listOf(connector)))
+
+            service.syncSource(sourceId, FavoriteSyncMode.sync)
+
+            assertEquals(listOf<String?>(subscription), cursors.toList(), "only the entry document is requested")
+            assertEquals(0, items.countBySource(sourceId).toInt(), "old page items are never written")
+            val after = readRssWalkCheckpoint(sources.getById(sourceId)!!.config_json, entryFingerprint)
+            assertEquals<RssWalkCheckpoint?>(pendingAtRemoval, after, "the pending checkpoint is not advanced by the late page")
+        }
+    }
+
+    @Test
+    fun anOldAuthFailureNeverMarksTheReplacedSource() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources, configJson = xFavoritesApiConfigJson("", 1))
+            assertFalse(sources.getById(sourceId)!!.usesXRssTransport(), "the fixture really is on the API transport")
+            val connector = FailingAfterFetchConnector(
+                onFetch = { sources.remove(sourceId) },
+                error = FavoriteAuthException(401, "old 401"),
+            )
+            val service = FavoriteSyncService(sources, items, FavoriteConnectorRegistry(listOf(connector)))
+
+            assertFailsWith<com.dailysatori.service.contentsource.SyncOwnership.Lost> {
+                service.syncSource(sourceId, FavoriteSyncMode.sync)
+            }
+
+            val row = sources.getById(sourceId)!!
+            assertNotEquals("auth_required", row.status, "the new configuration is not marked as needing auth")
+            assertEquals("", row.last_error_code)
+        }
+    }
+
+    @Test
+    fun anOldRateLimitNeitherMarksNorSchedulesTheReplacedSource() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources, configJson = xFavoritesApiConfigJson("", 1))
+            assertFalse(sources.getById(sourceId)!!.usesXRssTransport())
+            val connector = FailingAfterFetchConnector(
+                onFetch = { sources.remove(sourceId) },
+                error = FavoriteRateLimitException(429, 1_900_000_000_000L, "old 429"),
+            )
+            val service = FavoriteSyncService(sources, items, FavoriteConnectorRegistry(listOf(connector)))
+
+            assertFailsWith<com.dailysatori.service.contentsource.SyncOwnership.Lost> {
+                service.syncSource(sourceId, FavoriteSyncMode.sync)
+            }
+
+            val row = sources.getById(sourceId)!!
+            assertNotEquals("rate_limited", row.status)
+            assertEquals(null, row.rate_limit_reset_at, "no retry time is stored for the replaced source")
+        }
+    }
+
+    @Test
+    fun aCancellationOfAnOldConfigurationStillPropagatesAndWritesNoStatus() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources, configJson = xFavoritesApiConfigJson("", 1))
+            assertFalse(sources.getById(sourceId)!!.usesXRssTransport())
+            val connector = FailingAfterFetchConnector(
+                onFetch = { sources.remove(sourceId) },
+                error = kotlinx.coroutines.CancellationException("cancelled elsewhere"),
+            )
+            val service = FavoriteSyncService(sources, items, FavoriteConnectorRegistry(listOf(connector)))
+
+            assertFailsWith<kotlinx.coroutines.CancellationException> {
+                service.syncSource(sourceId, FavoriteSyncMode.sync)
+            }
+
+            val row = sources.getById(sourceId)!!
+            assertNotEquals("failed", row.status)
+        }
+    }
+
+    @Test
+    fun aCurrentAuthFailureIsStillReported() = runBlocking {
+        withRepositories { _, sources, items, _ ->
+            val sourceId = saveXSource(sources, configJson = xFavoritesApiConfigJson("", 1))
+            assertFalse(sources.getById(sourceId)!!.usesXRssTransport())
+            val connector = FailingAfterFetchConnector(
+                onFetch = {},
+                error = FavoriteAuthException(401, "current 401"),
+            )
+            val service = FavoriteSyncService(sources, items, FavoriteConnectorRegistry(listOf(connector)))
+
+            assertFailsWith<FavoriteAuthException> { service.syncSource(sourceId, FavoriteSyncMode.sync) }
+            assertEquals("auth_required", sources.getById(sourceId)!!.status)
+        }
+    }
+
+    private class FailingAfterFetchConnector(
+        private val onFetch: suspend () -> Unit,
+        private val error: Throwable,
+    ) : FavoriteConnector {
+        override val provider: String = ExternalFavoriteProvider.X.id
+        override val capabilities: FavoriteConnectorCapabilities = xCapabilities()
+        var fetchCalls = 0
+
+        override suspend fun fetchPage(
+            source: External_favorite_source,
+            cursor: String?,
+            pageSize: Int,
+            httpLogger: FavoriteSyncHttpLogger,
+            taskId: Long?,
+            shouldFetchDetail: FavoriteFetchDetailPolicy,
+            sinceExternalId: String?,
+        ): FavoriteFetchPage {
+            fetchCalls += 1
+            onFetch()
+            throw error
+        }
+    }
+
+    private class RemovingDuringFetchConnector(
+        private val onFetch: suspend () -> Unit,
+        private val page: FavoriteFetchPage,
+    ) : FavoriteConnector {
+        override val provider: String = ExternalFavoriteProvider.X.id
+        override val capabilities: FavoriteConnectorCapabilities = xCapabilities()
+        var fetchCalls = 0
+
+        override suspend fun fetchPage(
+            source: External_favorite_source,
+            cursor: String?,
+            pageSize: Int,
+            httpLogger: FavoriteSyncHttpLogger,
+            taskId: Long?,
+            shouldFetchDetail: FavoriteFetchDetailPolicy,
+            sinceExternalId: String?,
+        ): FavoriteFetchPage {
+            fetchCalls += 1
+            if (fetchCalls == 1) onFetch()
+            return page
         }
     }
 

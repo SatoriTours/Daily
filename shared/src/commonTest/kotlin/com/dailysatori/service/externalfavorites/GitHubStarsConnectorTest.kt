@@ -193,6 +193,7 @@ class GitHubStarsConnectorTest {
         auth_json = githubAuthJson("secret-token"),
         config_json = "{}",
         capabilities_json = "{}",
+        removed_at = 0,
         created_at = 0,
         updated_at = 0,
     )

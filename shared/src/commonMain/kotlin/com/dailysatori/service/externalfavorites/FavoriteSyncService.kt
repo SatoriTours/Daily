@@ -12,6 +12,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import com.dailysatori.service.contentsource.ContentSourceOwnershipGate
+import com.dailysatori.service.contentsource.SyncOwnership
+import com.dailysatori.service.contentsource.pullSignature
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
@@ -50,6 +53,8 @@ class FavoriteSyncService(
     /** A logical source linked to one news subscription must not pull from both sides. */
     private val linkService: com.dailysatori.service.contentsource.ContentSourceLinkService? = null,
 ) {
+    /** Same database, one boundary: pull-owned writes re-check the owner inside their transaction. */
+    private val ownership = ContentSourceOwnershipGate(sourceRepo.db)
 
     fun hasPendingOrganization(sourceId: Long): Boolean = itemRepo.pendingAiBySource(sourceId, 1).isNotEmpty()
 
@@ -87,6 +92,9 @@ class FavoriteSyncService(
             sourceRepo.markPaused(sourceId)
             return
         }
+        // One run is the only owner of this configuration. Every write below re-checks it inside the same
+        // transaction, so a removal or switch that commits first makes the write lose.
+        val owner = ownership.externalOwnerOf(source) ?: return
         // The other persisted subscription of this logical source owns the pull right now.
         if (linkService?.suppressesExternalSync(sourceId) == true) return
         val xRss = source.usesXRssTransport()
@@ -138,12 +146,12 @@ class FavoriteSyncService(
                 if (xRss) {
                     // The private subscription is read by its own document walk; the API cursor rules below
                     // never apply to it, and the API paths stay exactly as they are.
-                    result = runPrivateRssWalk(sourceId, connector, automatic, taskId, onProgress)
+                    result = runPrivateRssWalk(sourceId, connector, automatic, taskId, onProgress, owner)
                 } else if (knownProbeItems != null) {
                     result = SyncRunResult(knownProbeItems, 1, 0, readSyncProgress(source.config_json).historyComplete, existingItems = knownProbeItems, latestComplete = true)
                 } else if (isXLatest) {
                     val latest = XLatestBookmarkSync(sourceRepo, itemRepo, connector, httpLogger, ::shouldFetchRemoteDetail, isAutomaticX)
-                        .run(sourceId, taskId, minOf(3, policy.maxPages), policy.maxItems, onProgress)
+                        .run(sourceId, taskId, minOf(3, policy.maxPages), policy.maxItems, onProgress, owner) 
                     result = SyncRunResult(latest.seen, latest.pages, latest.changed, latest.historyComplete, latest.added, latest.seen - latest.added, latest.latestComplete)
                 } else {
                     result = fetchAndUpsert(
@@ -152,6 +160,7 @@ class FavoriteSyncService(
                         policy,
                         taskId,
                         onProgress,
+                        owner = owner,
                         stopAtKnownItem = isAutomaticX,
                         preserveExistingBody = rssWindow,
                     )
@@ -161,25 +170,45 @@ class FavoriteSyncService(
                 }
             }
 
+            if (!ownership.isCurrent(owner)) return
             runLocalWork(sourceId, policy, result, taskId, deferOrganization, onProgress, xRss)
-            persistLastResult(sourceId, result, mode)
-            sourceRepo.markSyncSucceeded(
-                id = sourceId,
-                itemsSeen = result.itemsSeen.toLong(),
-                pagesSeen = result.pagesSeen.toLong(),
-            )
+            ownership.write(owner, "favorites.finish") {
+                persistLastResult(sourceId, result, mode)
+                sourceRepo.markSyncSucceeded(
+                    id = sourceId,
+                    itemsSeen = result.itemsSeen.toLong(),
+                    pagesSeen = result.pagesSeen.toLong(),
+                )
+            }
+        } catch (error: SyncOwnership.Lost) {
+            // The configured source is no longer the one this run started with: stop without touching it.
+            return
         } catch (error: CancellationException) {
-            sourceRepo.markSyncCancelled(sourceId)
+            // Cancellation always propagates. Only the expected loss of ownership is swallowed; a real
+            // storage failure is not hidden. A cancelled run never writes a status for a new source.
+            try {
+                ownership.write(owner, "favorites.cancel") { sourceRepo.markSyncCancelled(sourceId) }
+            } catch (_: SyncOwnership.Lost) {
+                // The source changed; the cancellation still belongs to the caller's coroutine.
+            }
             throw error
         } catch (error: Exception) {
-            val status = error.syncFailureStatus()
-            sourceRepo.markSyncFailed(
-                id = sourceId,
-                code = error.syncFailureCode(),
-                message = error.message.orEmpty().ifBlank { "External favorite sync failed." },
-                status = status.name,
-                rateLimitResetAt = error.syncFailureRateLimitResetAt(),
-            )
+            // A 401/429 of an old configuration neither writes the new source's health nor reaches the
+            // task layer as this source's failure: the run ends with the ownership loss instead.
+            try {
+                ownership.write(owner, "favorites.failure") {
+                    val status = error.syncFailureStatus()
+                    sourceRepo.markSyncFailed(
+                        id = sourceId,
+                        code = error.syncFailureCode(),
+                        message = error.message.orEmpty().ifBlank { "External favorite sync failed." },
+                        status = status.name,
+                        rateLimitResetAt = error.syncFailureRateLimitResetAt(),
+                    )
+                }
+            } catch (lost: SyncOwnership.Lost) {
+                throw lost
+            }
             throw error
         }
     }
@@ -326,6 +355,8 @@ class FavoriteSyncService(
         policy: SyncPolicy,
         taskId: Long?,
         onProgress: suspend (FavoriteSyncProgress) -> Unit,
+        /** The configuration this run owns; every write below is fenced by it. */
+        owner: SyncOwnership,
         stopAtKnownItem: Boolean = false,
         preserveExistingBody: Boolean = false,
     ): SyncRunResult {
@@ -384,21 +415,25 @@ class FavoriteSyncService(
         }
 
         fun persistProgress() {
-            val latestConfig = sourceRepo.getById(sourceId)?.config_json.orEmpty()
-            sourceRepo.updateConfigJson(
-                sourceId,
-                renderSyncProgressConfig(
-                    configJson = latestConfig,
-                    progress = ExternalFavoriteSyncProgress(
-                        historyCursor = historyCursor,
-                        historyComplete = historyComplete,
-                        historyCompleteAnchorCursor = historyCompleteAnchorCursor,
+            ownership.write(owner, "favorites.cursor") {
+                val latestConfig = sourceRepo.getById(sourceId)?.config_json.orEmpty()
+                sourceRepo.updateConfigJson(
+                    sourceId,
+                    renderSyncProgressConfig(
+                        configJson = latestConfig,
+                        progress = ExternalFavoriteSyncProgress(
+                            historyCursor = historyCursor,
+                            historyComplete = historyComplete,
+                            historyCompleteAnchorCursor = historyCompleteAnchorCursor,
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         }
 
         suspend fun fetchOne(cursor: String?, placement: RemoteFavoriteOrderPlacement): FavoriteFetchPageResult {
+            // No further request is sent once the source was removed, disabled or reconfigured.
+            if (!ownership.isCurrent(owner)) throw SyncOwnership.Lost("favorites.request")
             val remaining = policy.maxItems - itemsSeen
             val page = connector.fetchPage(
                 source = sourceRepo.getById(sourceId) ?: error("External favorite source $sourceId was not found"),
@@ -439,19 +474,22 @@ class FavoriteSyncService(
             val reachedKnownItem = stopAtKnownItem && pageItems.any {
                 itemRepo.getBySourceExternalId(sourceId, it.externalId) != null
             }
-            pageItems.forEach { draft ->
-                val existing = itemRepo.getBySourceExternalId(sourceId, draft.externalId)
-                if (existing == null) addedItems++
-                if (existing != null && !existing.shouldFetchRemoteDetail()) {
-                    itemRepo.markSeen(existing.id, draft.favoritedAt)
+            // The page items are one write group: the owner is re-read inside the same transaction.
+            ownership.write(owner, "favorites.page") {
+                pageItems.forEach { draft ->
+                    val existing = itemRepo.getBySourceExternalId(sourceId, draft.externalId)
+                    if (existing != null && !existing.shouldFetchRemoteDetail()) {
+                        itemRepo.markSeen(existing.id, draft.favoritedAt)
+                        itemsSeen += 1
+                        return@forEach
+                    }
+                    if (existing == null) addedItems++
+                    val (_, changed) = itemRepo.upsertDraft(sourceId, draft, preserveExistingBody)
                     itemsSeen += 1
-                    return@forEach
-                }
-                val (_, changed) = itemRepo.upsertDraft(sourceId, draft, preserveExistingBody)
-                itemsSeen += 1
-                if (changed) {
-                    changedItems += 1
-                    changedOnPage += 1
+                    if (changed) {
+                        changedItems += 1
+                        changedOnPage += 1
+                    }
                 }
             }
             return FavoriteFetchPageResult(page, changedOnPage, reachedSinceAnchor, reachedKnownItem)
@@ -591,6 +629,8 @@ class FavoriteSyncService(
         automatic: Boolean,
         taskId: Long?,
         onProgress: suspend (FavoriteSyncProgress) -> Unit,
+        /** The configuration the sync root owns; every write below is fenced by it. */
+        owner: SyncOwnership,
     ): SyncRunResult {
         val capabilities = connector.capabilities
         val config = sourceRepo.getById(sourceId)?.config_json.orEmpty()
@@ -601,6 +641,8 @@ class FavoriteSyncService(
             ?: throw FavoriteAuthException(401, "X 收藏 RSS 订阅地址缺失，请重新配置")
         val walk = PrivateRssWalk(
             reader = { document ->
+                // No document is requested once this run no longer owns the source.
+                if (!ownership.isCurrent(owner)) throw SyncOwnership.Lost("x.rss.request")
                 val page = connector.fetchPage(
                     source = sourceRepo.getById(sourceId)
                         ?: error("External favorite source $sourceId was not found"),
@@ -623,11 +665,14 @@ class FavoriteSyncService(
                 )
 
                 override fun write(checkpoint: RssWalkCheckpoint) {
-                    val latest = sourceRepo.getById(sourceId) ?: return
-                    sourceRepo.updateConfigJson(
-                        sourceId,
-                        renderRssWalkCheckpoint(latest.config_json, checkpoint),
-                    )
+                    // Read-modify-write of the checkpoint happens inside the owned transaction.
+                    ownership.write(owner, "x.rss.checkpoint") {
+                        val latest = sourceRepo.getById(sourceId) ?: return@write
+                        sourceRepo.updateConfigJson(
+                            sourceId,
+                            renderRssWalkCheckpoint(latest.config_json, checkpoint),
+                        )
+                    }
                 }
             },
             store = { document, items, limit ->
@@ -636,7 +681,8 @@ class FavoriteSyncService(
                 } else {
                     RemoteFavoriteOrderPlacement.history
                 }
-                storeRssDocument(sourceId, items, placement, limit)
+                // One document's items and their order sequence commit in one owned transaction.
+                ownership.write(owner, "x.rss.page") { storeRssDocument(sourceId, items, placement, limit) }
             },
         )
         val outcome = walk.run { progress ->
@@ -669,7 +715,7 @@ class FavoriteSyncService(
      * Stores the still-missing items of one document. The order sequence follows the document position:
      * the entry document extends the newest end, an older document continues below the oldest item.
      */
-    private suspend fun storeRssDocument(
+    private fun storeRssDocument(
         sourceId: Long,
         items: List<ExternalFavoriteItemDraft>,
         placement: RemoteFavoriteOrderPlacement,

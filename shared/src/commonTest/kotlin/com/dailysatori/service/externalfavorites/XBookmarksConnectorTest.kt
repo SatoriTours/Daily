@@ -1064,6 +1064,7 @@ class XBookmarksConnectorTest {
             auth_json = """{"access_token":"token"}""",
             config_json = "{}",
             capabilities_json = "{}",
+            removed_at = 0,
             created_at = 0,
             updated_at = 0,
         )

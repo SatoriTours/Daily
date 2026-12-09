@@ -85,6 +85,6 @@ class XContentFetchBudgetTest {
         sync_interval_minutes = 720, last_sync_started_at = null, last_sync_completed_at = null, last_success_at = null,
         last_sync_window_started_at = null, last_items_seen_count = 0, last_pages_seen_count = 0, last_error = "",
         last_error_code = "", last_error_message = "", status = "idle", last_sync_mode = "", rate_limit_reset_at = null,
-        auth_json = """{"access_token":"secret"}""", config_json = "{}", capabilities_json = "{}", created_at = 0, updated_at = 0)
+        auth_json = """{"access_token":"secret"}""", config_json = "{}", capabilities_json = "{}", removed_at = 0, created_at = 0, updated_at = 0)
     companion object { private val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json") }
 }

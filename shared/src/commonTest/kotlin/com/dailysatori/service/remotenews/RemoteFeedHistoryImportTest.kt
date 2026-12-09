@@ -462,6 +462,7 @@ class RemoteFeedHistoryImportTest {
                 config = RemoteNewsConfigValues(address, ""),
                 sourceDate = TODAY,
                 now = now,
+                owner = sourceRepo.ownership().remote(sourceId)!!,
                 historyPolicy = policy,
                 historyBudget = budget,
             )

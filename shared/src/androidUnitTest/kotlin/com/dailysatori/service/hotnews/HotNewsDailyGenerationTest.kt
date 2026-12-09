@@ -358,6 +358,7 @@ class HotNewsDailyGenerationTest {
             val store = HotNewsStore(SettingRepository(db))
             val now = Clock.System.now().toEpochMilliseconds()
             HotNewsPlatform.entries.filter { it.core }.forEach { platform ->
+                store.configure(platform, true, platform.defaultFeedUrl)
                 store.save(HotNewsBoard(platform, listOf(HotNewsItem("1", platform, 1,
                     "${platform.displayName} 资料导出工具", "https://example.com/${platform.key}/1",
                     originalContent = "${platform.key} 的来源正文介绍了将阅读资料保存在本地，并导出为 Markdown 文档的方法。".repeat(2))), now))

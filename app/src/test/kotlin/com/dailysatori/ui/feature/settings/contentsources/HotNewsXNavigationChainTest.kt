@@ -81,7 +81,8 @@ class HotNewsXNavigationChainTest {
                     composeRule.onNodeWithText("管理 X 授权").assertDoesNotExist()
                     composeRule.onNode(hasText("配置 RSS 订阅") and hasAnyAncestor(hasTestTag("hot-news-source-x")))
                         .performClick()
-                    composeRule.onNodeWithText("X · RSS").assertIsDisplayed()
+                    // The editor shows the same default name the row does; RSS is the only way X is read here.
+                    composeRule.onNodeWithText("X 热点").assertIsDisplayed()
                     composeRule.onNodeWithText("RSS / Atom 完整地址").assertIsDisplayed()
                     composeRule.onNode(isDialog()).assertDoesNotExist()
                     composeRule.runOnIdle { model.closeEditor() }

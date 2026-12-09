@@ -173,6 +173,12 @@ class XFavoritesRssCreateViewModelTest {
                 linkService = com.dailysatori.service.contentsource.ContentSourceLinkService(
                     com.dailysatori.data.repository.ContentSourceLinkRepository(db),
                 ),
+                removalService = com.dailysatori.service.contentsource.ContentSourceRemovalService(
+                    db,
+                    sources,
+                    remoteSources,
+                    com.dailysatori.data.repository.ContentSourceLinkRepository(db),
+                ),
                 historyRepo = com.dailysatori.data.repository.RemoteFeedHistoryRepository(db),
                 ioDispatcher = Dispatchers.Unconfined,
             )

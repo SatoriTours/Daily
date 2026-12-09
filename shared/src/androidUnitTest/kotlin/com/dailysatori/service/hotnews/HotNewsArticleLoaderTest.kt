@@ -166,6 +166,8 @@ class HotNewsArticleLoaderTest {
             val fetches = mutableListOf<String>()
             HttpClient(MockEngine { error("Ranking refresh is not needed to open an article") }).use { client ->
                 val store = HotNewsStore(SettingRepository(database))
+                // A platform is only fetched once it is added; the board below belongs to one.
+                store.configure(item.platform, true, "https://feed.example/hot.rss")
                 val items = listOf(item) + if (additionalItem) listOf(item.copy(id = "acme/pending",
                     originalTitle = "Another tool", url = "https://example.com/pending")) else emptyList()
                 store.save(HotNewsBoard(item.platform, items, 1L, initialError))

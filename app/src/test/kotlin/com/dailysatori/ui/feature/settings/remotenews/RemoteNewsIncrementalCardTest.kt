@@ -159,6 +159,7 @@ class RemoteNewsIncrementalCardTest {
             historyRepo = RemoteFeedHistoryRepository(db),
             syncStateRepo = RemoteFeedSyncStateRepository(db),
             linkRepo = ContentSourceLinkRepository(db),
+            removalService = com.dailysatori.service.contentsource.ContentSourceRemovalService(db, com.dailysatori.data.repository.ExternalFavoriteSourceRepository(db), RemoteNewsSourceRepository(db), com.dailysatori.data.repository.ContentSourceLinkRepository(db)),
         )
     }
 }

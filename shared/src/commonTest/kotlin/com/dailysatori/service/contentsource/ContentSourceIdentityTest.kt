@@ -293,7 +293,7 @@ class ContentSourceIdentityTest {
                 val articles = urls.mapIndexed { index, url ->
                     RemoteArticle(id = index + 1L, title = url, url = url, summary = "", content = "body")
                 }
-                runBlocking { articleSync.syncSourceArticles(sourceId, "2026-12-06", articles, 1_800_000_000_000L) }
+                runBlocking { articleSync.syncSourceArticles(sourceId, "2026-12-06", articles, 1_800_000_000_000L, articleSync.ownerFor(sourceId)) }
             }
             return sourceId
         }

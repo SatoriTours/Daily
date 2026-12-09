@@ -54,6 +54,8 @@ class ExternalAccountAuthService(
         authJson: String,
         transport: ContentTransportMode? = null,
         claimLocalAccount: Boolean = false,
+        /** A name the user typed before saving; only a new source takes it. */
+        displayName: String? = null,
     ): ExternalAuthOutcome {
         val accountId = verifiedAccountId.trim()
         if (accountId.isBlank()) {
@@ -75,9 +77,10 @@ class ExternalAccountAuthService(
                 return ExternalAuthOutcome.Completed(existing.id, transportChanged = false, created = false)
             }
             val chosen = transport ?: ContentTransportMode.API
+            val typedName = displayName?.trim().orEmpty()
             val id = sources.save(
                 provider = provider,
-                displayName = defaultDisplayName(provider, accountName, accountId),
+                displayName = typedName.ifBlank { defaultDisplayName(provider, accountName, accountId) },
                 accountId = accountId,
                 accountName = accountName.ifBlank { accountId },
                 authJson = authJson,

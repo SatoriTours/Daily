@@ -21,6 +21,9 @@ class HotNewsSubscriptionTest {
             var requests = 0
             HttpClient(MockEngine { requests++; respond("Not Found", HttpStatusCode.NotFound) }).use { http ->
                 val service = HotNewsService(HotNewsClient(http), store, { error("No items to translate") })
+                // Both platforms are added without an address: a real row that still has nothing to read.
+                service.configure(HotNewsPlatform.X, true, "")
+                service.configure(HotNewsPlatform.XIAOHONGSHU, true, "")
                 service.refresh(HotNewsPlatform.X)
                 service.refresh(HotNewsPlatform.XIAOHONGSHU)
                 val x = service.boards.value.first { it.platform == HotNewsPlatform.X }
@@ -74,6 +77,8 @@ class HotNewsSubscriptionTest {
             }).use { http ->
                 val store = HotNewsStore(settings)
                 val service = HotNewsService(HotNewsClient(http), store, { it })
+                // The platform is added first, so the refresh below really reaches the network.
+                service.configure(HotNewsPlatform.V2EX, true, "https://feed.example/v2ex")
                 val refresh = launch { service.refresh(HotNewsPlatform.V2EX, force = true) }
                 started.await()
                 service.configure(HotNewsPlatform.V2EX, false, "https://feed.example/v2ex")
@@ -85,7 +90,7 @@ class HotNewsSubscriptionTest {
                 val restored = HotNewsStore(settings).preferences.value.source(HotNewsPlatform.V2EX)
                 assertTrue(restored.enabled)
                 assertEquals("https://feed.example/v2ex", restored.feedUrl)
-                assertEquals(2, restored.version)
+                assertEquals(3, restored.version, "add, disable and re-enable are three real changes")
             }
         }
     }
@@ -99,10 +104,11 @@ class HotNewsSubscriptionTest {
             assertFailsWith<IllegalArgumentException> { client.fetch(HotNewsPlatform.XIAOHONGSHU, "https://feed.example/x") }
             assertEquals(1, requests)
         }
+        // Nothing is enabled before the user adds it, not even the platforms that ship a default feed.
         val defaults = HotNewsSourcePreferences()
-        assertEquals(8, HotNewsPlatform.entries.count { defaults.source(it).enabled })
-        assertFalse(defaults.source(HotNewsPlatform.CHINA_NEWS).enabled)
-        assertFalse(defaults.source(HotNewsPlatform.IT_HOME).enabled)
+        assertEquals(0, HotNewsPlatform.entries.count { defaults.source(it).enabled })
+        assertTrue(defaults.addedPlatforms(HotNewsPlatform.entries).isEmpty())
+        assertTrue(HotNewsPlatform.entries.none { defaults.source(it).feedUrl.isNotBlank() })
     }
 
     @Test fun officialFailureFallsBackToRssHubAndKeepsReadableContentAndLinks() = runBlocking {
