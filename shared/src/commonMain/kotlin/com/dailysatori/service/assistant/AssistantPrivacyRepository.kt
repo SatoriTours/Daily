@@ -75,6 +75,8 @@ class AssistantPrivacyRepository(private val driver: SqlDriver) {
     fun history(sessionId: String, limit: Int = 24, beforeInputId: Long? = null): List<AssistantHistoryMessage> = driver.executeQuery(
         null, """SELECT c.id, c.role, c.content FROM chat_conversation c
             WHERE c.session_id = ? AND c.role IN ('user', 'assistant')
+            -- Legacy/unverified replies stay readable in the app but never enter a model context.
+            AND (${com.dailysatori.service.assistant.data.AssistantModelVisibility.chatShareable("c")})
             AND (? IS NULL OR c.id < ? OR EXISTS (
                 SELECT 1 FROM assistant_turn t WHERE t.session_id = c.session_id
                 AND t.id < ? AND t.response_message_id = c.id

@@ -9,6 +9,11 @@ import io.ktor.http.Url
 import kotlinx.datetime.*
 import kotlinx.serialization.json.*
 
+private val UNFINISHED_ARTICLE_STATUS = setOf(
+    "pending", "webContentFetched", "aiProcessing", "retrying", "error",
+    com.dailysatori.service.parser.ARTICLE_STATUS_PAUSED_CONFIGURATION,
+)
+
 /** The prepare methods are database-only and share the caller's action transaction. */
 class RepositoryAssistantBusiness(
     driver: SqlDriver,
@@ -30,6 +35,8 @@ class RepositoryAssistantBusiness(
     }
 
     private fun prepareArticle(id: String, turn: AssistantTurn, request: AssistantActionRequest, input: String): AssistantActionView {
+        // Execution re-checks authorization: a plan frozen by an older turn cannot write on a report.
+        require(hasExplicitArticleSaveDirective(modelInput(input), request.sourceQuote)) { "article_save_not_authorized" }
         val url = inputLinks(input)[request.urlRef] ?: error("Unknown local link handle")
         val parsed = Url(url)
         require(parsed.protocol.name in setOf("http", "https") && parsed.user.isNullOrEmpty() && parsed.password.isNullOrEmpty())
@@ -43,8 +50,12 @@ class RepositoryAssistantBusiness(
         if (!old.contains(note)) store.exec("UPDATE article SET comment = ? WHERE id = ?", listOf(old, note).filter(String::isNotBlank).joinToString("\n\n"), articleId)
         val existing = articles.getById(articleId)
         val completed = existing?.status in setOf("completed", "success", "done")
-        val taskId = if (completed) null else tasks.enqueue("save_article", buildJsonObject { put("url", url) }.toString(), "save_article:$articleId")
-        return AssistantActionView(id, "article", if (completed) "succeeded" else "submitted", articleId.toString(), taskId)
+        // An existing readable body is reused; only genuinely unfinished records are scheduled again.
+        val reusable = existing != null && existing.hasStoredBody() && existing.status !in UNFINISHED_ARTICLE_STATUS
+        val taskId = if (completed || reusable) null
+            else tasks.enqueue("save_article", buildJsonObject { put("url", url) }.toString(), "save_article:$articleId")
+        return AssistantActionView(id, "article", if (completed || reusable) "succeeded" else "submitted",
+            articleId.toString(), taskId)
     }
 
     private fun prepareReminder(id: String, turn: AssistantTurn, request: AssistantActionRequest): AssistantActionView {
@@ -114,6 +125,7 @@ class RepositoryAssistantBusiness(
         if (action.kind == "article") {
             val status = action.targetId?.toLongOrNull()?.let(articles::getById)?.status
             val task = action.taskId?.let(tasks::getById)
+            val hasBody = action.targetId?.toLongOrNull()?.let(articles::getById)?.hasStoredBody() == true
             return action.copy(status = when {
                 status == "error" || task?.status == "failed" -> "failed"
                 status in setOf("completed", "success", "done") || task?.status == "succeeded" -> "succeeded"
@@ -122,7 +134,8 @@ class RepositoryAssistantBusiness(
                 "webContentFetched" -> "原文已保存，AI 整理中"
                 "error" -> "收录或整理失败，可在任务中心查看"
                 "retrying" -> "收录重试中"
-                else -> if (task?.status == "succeeded") "文章处理已结束" else "链接已接收，处理中"
+                else -> if (task?.status == "succeeded") "文章处理已结束"
+                    else if (hasBody) "已在我的文章中，可直接打开阅读" else "链接已接收，处理中"
             })
         }
         val reminder = action.targetId?.let(reminders::get)

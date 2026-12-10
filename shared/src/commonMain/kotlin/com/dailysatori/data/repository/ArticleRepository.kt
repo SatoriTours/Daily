@@ -29,7 +29,10 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
     fun markRemoteNewsOrigin(articleId: Long) = markRemoteNewsMetadata(articleId, null)
 
     fun markHotNewsOrigin(articleId: Long) {
-        q.updateArticleSourceType("hot_news", kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), articleId)
+        val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
+        q.updateArticleSourceType("hot_news", now, articleId)
+        // A hot-board import is a remote briefing origin: keep it local even before any summary link exists.
+        q.markArticleOriginCloudDenied(articleId)
     }
 
     fun getCards(searchQuery: String = "", tagId: Long? = null, favoritesOnly: Boolean = false,
@@ -50,7 +53,7 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
                 q.selectSourceArticleCards(sourceId, limit, ::articleCard)
             else -> q.selectArticleCards(sourceId = sourceId, favoritesOnly = if (favoritesOnly) 1L else 0L,
                 tagId = tagId, searchQuery = searchQuery, ftsQuery = searchQuery.toFtsPhraseQuery(),
-                cardLimit = limit, mapper = ::articleCard)
+                urlQuery = searchQuery.toArticleUrlQuery(), cardLimit = limit, mapper = ::articleCard)
         }
 
     private fun articleCard(id: Long, title: String?, aiTitle: String?, summary: String?, markdown: String?,
@@ -61,7 +64,59 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
         is_favorite = favorite, source_type = source, comment = null, status = status,
         cover_image = cover, cover_image_url = coverUrl, pub_date = pubDate,
         created_at = created, updated_at = updated,
+        // Card projections never carry provenance; model-facing reads go through the policy owner.
+        origin_cloud_denied = 0,
     )
+
+    /** Duplicate detail: current 我的文章 scope, body availability and the other views owning the link. */
+    fun findIntakeMatch(url: String): ArticleIntakeMatch? {
+        val normalized = url.trim().trimEnd('/')
+        if (normalized.isBlank()) return null
+        return q.selectArticleIntakeDetail(normalized) { id, title, status, sourceType,
+            inFavorites, inRemoteSync, inMyArticles, hasBody ->
+            ArticleIntakeMatch(id, title, status, sourceType, inFavorites == 1L, inRemoteSync == 1L,
+                inMyArticles == 1L, hasBody == 1L)
+        }.executeAsOneOrNull()
+    }
+
+    /** A link can live only in an imported favorite, before any local article row exists. */
+    fun findFavoriteLinkMatch(url: String): FavoriteLinkMatch? {
+        val normalized = url.trim().trimEnd('/')
+        if (normalized.isBlank()) return null
+        return q.selectFavoriteItemUrlMatch(normalized) { id, title, sourceId -> FavoriteLinkMatch(id, title, sourceId) }
+            .executeAsOneOrNull()
+    }
+
+    /**
+     * Adopts an existing record into 我的文章 without refetching: only the intake marker and, for
+     * remote briefing snapshots, the preserved original body are rewritten.
+     */
+    fun adoptIntakeIntoMyArticles(url: String): ArticleIntakeMatch? {
+        if (findIntakeMatch(url) == null) return null
+        recordManualIntake(url)
+        return findIntakeMatch(url)
+    }
+
+    /**
+     * Every matching article regardless of the active filter scope. The caller subtracts the ids it
+     * already lists, so a search in 收藏 can still reveal a non-favorited local article by keyword or
+     * by a pasted URL without widening the default list or duplicating rows.
+     */
+    fun searchArticleMatches(
+        searchQuery: String,
+        limit: Long,
+        favoritesOnly: Boolean = false,
+        tagId: Long? = null,
+        sourceId: Long? = null,
+    ): List<ArticleScopeHit> {
+        if (searchQuery.isBlank() || limit <= 0) return emptyList()
+        val anyFilter = if (favoritesOnly || tagId != null || sourceId != null) 1L else 0L
+        return q.selectArticleSearchMatches(searchQuery, searchQuery.toFtsPhraseQuery(),
+            searchQuery.toArticleUrlQuery(), if (favoritesOnly) 1L else 0L, tagId, sourceId, anyFilter, limit,
+        ) { id, title, aiTitle, sourceType, inFavorites, inRemoteSync, inMyArticles ->
+            ArticleScopeHit(id, title, aiTitle, sourceType, inFavorites == 1L, inRemoteSync == 1L, inMyArticles == 1L)
+        }.executeAsList()
+    }
 
     fun findIntakeArticle(url: String): com.dailysatori.shared.db.SelectArticleIntakeByUrl? {
         val normalized = url.trim().trimEnd('/')
@@ -243,6 +298,31 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
 
     fun updateOriginalMarkdownContent(id: Long, original: String) {
         q.updateArticleOriginalMarkdownContent(original, kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), id)
+    }
+
+    /**
+     * Compare-and-set for a body write: the expected URL and the three body columns must still match
+     * the values read before the network fetch, so a concurrent write is never overwritten and a lost
+     * race is reported instead of claimed as success. The check and the write share one transaction.
+     */
+    fun updateBodyIfUnchanged(
+        id: Long,
+        expectedUrl: String?,
+        expectedOriginal: String?,
+        expectedAiMarkdown: String?,
+        expectedAiContent: String?,
+        body: String,
+    ): Boolean = q.transactionWithResult {
+        val current = getById(id) ?: return@transactionWithResult false
+        if (current.url != expectedUrl ||
+            current.original_markdown_content != expectedOriginal ||
+            current.ai_markdown_content != expectedAiMarkdown ||
+            current.ai_content != expectedAiContent
+        ) return@transactionWithResult false
+        q.updateArticleOriginalMarkdownContent(
+            body, kotlinx.datetime.Clock.System.now().toEpochMilliseconds(), id,
+        )
+        true
     }
 
     fun updateOverviewIfOriginalMatches(id: Long, original: String, title: String, summary: String) {
@@ -465,6 +545,10 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
         return getById(existing.id)?.let { RemoteArticleSyncSaveResult(article = it, inserted = false, updated = true) }
     }
 
+    /**
+     * Imported favorite content is written together with its provenance in one transaction: the body
+     * and origin_cloud_denied=1 succeed or fail together, and losing the mapping later cannot re-open it.
+     */
     fun saveExternalFavoriteArticle(
         title: String,
         url: String,
@@ -474,7 +558,7 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
         coverImageUrl: String? = null,
         status: String = "completed",
         refreshLinkedExternalFavoriteContent: Boolean = false,
-    ): Article {
+    ): Article = q.transactionWithResult {
         val existing = getByUrl(url)
         if (existing == null) {
             val id = insert(
@@ -487,7 +571,8 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
                 coverImageUrl = coverImageUrl,
                 pubDate = pubDate,
             )
-            return getById(id) ?: error("Inserted external favorite article not found: $url")
+            q.markArticleOriginCloudDenied(id)
+            return@transactionWithResult getById(id) ?: error("Inserted external favorite article not found: $url")
         }
 
         val nextMarkdown = if (refreshLinkedExternalFavoriteContent) {
@@ -516,7 +601,30 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
             coverImageUrl = existing.cover_image_url ?: coverImageUrl,
             pubDate = existing.pub_date ?: pubDate,
         )
-        return getById(existing.id) ?: error("Updated external favorite article not found: ${existing.id}")
+        q.markArticleOriginCloudDenied(existing.id)
+        getById(existing.id) ?: error("Updated external favorite article not found: ${existing.id}")
+    }
+
+    /** Import update for an already linked article: body and provenance in the same transaction. */
+    fun updateImportedFavoriteArticle(
+        id: Long,
+        title: String?,
+        aiTitle: String?,
+        aiContent: String?,
+        aiMarkdownContent: String?,
+        url: String?,
+        isFavorite: Long,
+        comment: String?,
+        status: String,
+        coverImage: String?,
+        coverImageUrl: String?,
+        pubDate: Long?,
+    ) {
+        q.transaction {
+            update(id, title, aiTitle, aiContent, aiMarkdownContent, url, isFavorite, comment, status,
+                coverImage, coverImageUrl, pubDate)
+            q.markArticleOriginCloudDenied(id)
+        }
     }
 
     private fun insertRemoteArticleFavoriteWithoutUrl(
@@ -572,12 +680,15 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
             q.updateArticleOriginalMarkdownContent(originalMarkdown, now, articleId)
         }
         q.updateArticleSourceType(SOURCE_REMOTE_NEWS, now, articleId)
+        q.markArticleOriginCloudDenied(articleId)
     }
 
     private fun Article.isRemoteNewsArticle(): Boolean = source_type == SOURCE_REMOTE_NEWS
 
     companion object {
         const val SOURCE_REMOTE_NEWS = "remote_news"
+        const val SOURCE_MANUAL = "manual"
+        const val SOURCE_LOCAL = "local"
     }
 
     private fun String?.fillBlankWith(fallback: String?): String? =
@@ -604,6 +715,57 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
 
     fun isExternalFavoritePlaceholder(article: Article): Boolean =
         article.ai_markdown_content.isDeterministicExternalFavoriteMarkdown()
+}
+
+/** A locally readable body means re-sharing or saving this link never needs to fetch the page again. */
+internal fun Article.hasStoredBody(): Boolean =
+    !original_markdown_content.isNullOrBlank() || !ai_markdown_content.isNullOrBlank() || !ai_content.isNullOrBlank()
+
+/** A link already owned by a local record; [inMyArticles] mirrors the default article list scope. */
+data class ArticleIntakeMatch(
+    val id: Long,
+    val title: String?,
+    val status: String?,
+    val sourceType: String,
+    val inFavorites: Boolean,
+    val inRemoteSync: Boolean,
+    val inMyArticles: Boolean,
+    val hasBody: Boolean,
+) {
+    val isProcessing: Boolean
+        get() = status in setOf("pending", "webContentFetched", "aiProcessing", "retrying")
+
+    /** Where the user can currently reach this record; used instead of a bare "already exists". */
+    val originLabel: String
+        get() = when {
+            inMyArticles -> "我的文章"
+            inFavorites -> "收藏"
+            sourceType == ArticleRepository.SOURCE_REMOTE_NEWS -> "远程新闻"
+            inRemoteSync -> "远程同步"
+            else -> "今日要闻"
+        }
+}
+
+data class FavoriteLinkMatch(val id: Long, val title: String, val sourceId: Long)
+
+data class ArticleScopeHit(
+    val id: Long,
+    val title: String?,
+    val aiTitle: String?,
+    val sourceType: String,
+    val inFavorites: Boolean,
+    val inRemoteSync: Boolean,
+    val inMyArticles: Boolean,
+) {
+    /** Same ownership wording as an intake duplicate: where the record currently lives. */
+    val originLabel: String
+        get() = when {
+            inMyArticles -> "我的文章"
+            inFavorites -> "收藏"
+            sourceType == ArticleRepository.SOURCE_REMOTE_NEWS -> "远程新闻"
+            inRemoteSync -> "远程同步"
+            else -> "今日要闻"
+        }
 }
 
 data class RemoteArticleSyncSaveResult(

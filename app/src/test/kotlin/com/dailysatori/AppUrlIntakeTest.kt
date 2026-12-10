@@ -7,6 +7,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AppUrlIntakeTest {
@@ -74,14 +75,66 @@ class AppUrlIntakeTest {
 
     @Test
     fun visibleMessagesExplainClipboardPromptAndDuplicateSnackbar() {
-        assertEquals("链接已存在", duplicateUrlSnackbarMessage())
         assertEquals("检测到剪切板链接", clipboardPromptTitle())
+    }
+
+    @Test
+    fun duplicateMessagesExplainWhereTheLinkAlreadyLives() {
+        val listed = com.dailysatori.data.repository.ArticleIntakeMatch(
+            7, "已存在标题", "completed", "manual", false, false, true, true)
+        assertEquals("链接已存在《已存在标题》", duplicateInLibraryMessage(listed))
+        assertEquals("打开", duplicateActionLabel(listed))
+        assertTrue(duplicateOpensArticle(listed))
+
+        val remote = com.dailysatori.data.repository.ArticleIntakeMatch(
+            8, "简报标题", "completed", "remote_news", false, false, false, true)
+        assertEquals("链接已在远程新闻：《简报标题》", duplicateInLibraryMessage(remote))
+        assertEquals("保存到我的文章", duplicateActionLabel(remote))
+        assertFalse(duplicateOpensArticle(remote))
+        assertEquals("链接已在远程新闻：《简报标题》", duplicateIntakeMessage(remote))
+
+        val processing = remote.copy(status = "pending")
+        assertEquals("链接正在处理《简报标题》", duplicateIntakeMessage(processing))
+        assertEquals("链接正在处理", duplicateProcessingMessage(null))
+        assertEquals("已保存到我的文章《简报标题》",
+            savedToMyArticlesMessage(remote.copy(sourceType = "manual", inMyArticles = true)))
+        assertEquals("链接已在收藏", duplicateInLibraryMessage(remote.copy(title = null, inFavorites = true)))
+        assertEquals("", articleTitleLabel("  "))
     }
 
     @Test
     fun shareReceiverMessagesUseToastText() {
         assertEquals("已开始保存文章", shareSaveStartedToastMessage())
         assertEquals("未找到链接", shareInvalidUrlToastMessage())
+    }
+
+
+    @Test
+    fun duplicateShareHandsTheArticleOverThroughTheMainActivityIntent() {
+        val receiver = File("src/main/kotlin/com/dailysatori/ShareReceiverActivity.kt").readText()
+        val activity = File("src/main/kotlin/com/dailysatori/MainActivity.kt").readText()
+        val app = File("src/main/kotlin/com/dailysatori/DailySatoriApp.kt").readText()
+
+        assertTrue(File("src/main/kotlin/com/dailysatori/MainActivity.kt").readText()
+            .contains("EXTRA_OPEN_ARTICLE"), "跨页面交接必须使用显式 intent extra")
+        assertTrue(receiver.contains("putExtra(MainActivity.EXTRA_OPEN_ARTICLE, target.id)"))
+        assertTrue(receiver.contains("FLAG_ACTIVITY_CLEAR_TOP"), "详情必须落在首页之上，返回即回首页")
+        assertTrue(receiver.contains("FLAG_ACTIVITY_SINGLE_TOP"), "已运行的主活动必须走 onNewIntent")
+        assertFalse(receiver.contains("ArticleOpenRequest"), "不允许进程内状态被旧 Activity 抢消费")
+        assertTrue(activity.contains("onNewIntent"), "前台/后台已有实例需要从 onNewIntent 接收")
+        assertTrue(activity.contains("intent.removeExtra(EXTRA_OPEN_ARTICLE)"), "extras 必须清除，重建不能重放导航")
+        assertTrue(app.contains("currentBackStackEntryFlow.first()"), "必须在导航就绪后一次性消费")
+        assertTrue(app.contains("onOpenArticleConsumed(articleId)"))
+        assertFalse(app.contains("ArticleOpenRequest"))
+    }
+
+    @Test
+    fun shareReceiverOpensAnExistingArticleInsteadOfStoppingAtTheDuplicateMessage() {
+        val source = File("src/main/kotlin/com/dailysatori/ShareReceiverActivity.kt").readText()
+        assertTrue(source.contains("MainActivity.EXTRA_OPEN_ARTICLE"))
+        assertTrue(source.contains("duplicateIntakeMessage(existing)"))
+        assertTrue(source.contains("articleRepo.adoptIntakeIntoMyArticles(url)"))
+        assertTrue(source.contains("if (!target.hasBody) return"), "没有可用正文时不打开空文章")
     }
 
     @Test
@@ -194,7 +247,7 @@ class AppUrlIntakeTest {
         val source = File("src/main/kotlin/com/dailysatori/AppUrlIntakeViewModel.kt").readText()
         val clipboard = source.substringAfter("fun checkClipboard()")
             .substringBefore("fun confirmClipboardUrl()")
-        assertTrue(clipboard.contains("articleRepo.findIntakeArticle(url)"))
+        assertTrue(clipboard.contains("articleRepo.findIntakeMatch(url)"))
         assertTrue(clipboard.contains("!shouldRetryExistingSharedArticle(existing.status)"))
         assertTrue(clipboard.contains("clipboardUrl = url"))
         assertFalse(clipboard.contains("enqueueRetrySave"))

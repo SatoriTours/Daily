@@ -15,7 +15,10 @@ CREATE TABLE article (
     cover_image_url TEXT,
     pub_date INTEGER,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    -- Durable provenance decided at import time; adopting into 我的文章, clearing a mapping or
+    -- changing the star must never make this content model-visible.
+    origin_cloud_denied INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE tag (
@@ -992,7 +995,8 @@ WHERE (:sourceId IS NULL AND (:favoritesOnly = 1 OR :tagId IS NOT NULL OR a.sour
        OR a.id IN (SELECT rowid FROM article_fts WHERE article_fts MATCH :ftsQuery)
        OR a.title LIKE '%' || :searchQuery || '%'
        OR a.ai_title LIKE '%' || :searchQuery || '%'
-       OR a.ai_content LIKE '%' || :searchQuery || '%')
+       OR a.ai_content LIKE '%' || :searchQuery || '%'
+       OR (:urlQuery <> '' AND rtrim(a.url, '/') = :urlQuery))
 ORDER BY
     CASE WHEN :searchQuery != '' AND a.id IN (SELECT rowid FROM article_fts WHERE article_fts MATCH :ftsQuery) THEN 0 ELSE 1 END,
     COALESCE(favorite_order.sort_time, a.created_at) DESC, a.id DESC
@@ -1003,6 +1007,9 @@ SELECT id, url FROM article WHERE is_favorite = 1;
 
 recordArticleManualIntake:
 UPDATE article SET source_type = 'manual', created_at = :now, updated_at = :now WHERE id = :id;
+
+markArticleOriginCloudDenied:
+UPDATE article SET origin_cloud_denied = 1 WHERE id = :id;
 
 selectArticleIntakeByUrl:
 SELECT id, status FROM article
@@ -1015,6 +1022,83 @@ SELECT id, status FROM article
 WHERE url IN (:normalizedUrl, :normalizedUrl || '/')
 ORDER BY CASE WHEN url = :normalizedUrl THEN 0 ELSE 1 END
 LIMIT 1;
+
+-- Intake detail mirrors the 我的文章 list scope so a duplicate hit can say where the link lives.
+selectArticleIntakeDetail:
+SELECT a.id,
+       a.title,
+       a.status,
+       a.source_type,
+       CASE WHEN EXISTS (SELECT 1 FROM external_favorite_item f WHERE f.article_id = a.id) THEN 1 ELSE 0 END AS in_favorites,
+       CASE WHEN EXISTS (SELECT 1 FROM remote_article_sync_item i WHERE i.article_id = a.id) THEN 1 ELSE 0 END AS in_remote_sync,
+       CASE WHEN a.source_type = 'manual' OR (a.source_type = 'local'
+            AND NOT EXISTS (SELECT 1 FROM external_favorite_item f WHERE f.article_id = a.id)
+            AND NOT EXISTS (SELECT 1 FROM remote_article_sync_item i WHERE i.article_id = a.id)
+            AND NOT EXISTS (
+                SELECT 1 FROM unified_news_source AS s
+                JOIN unified_news_summary AS n ON n.id = s.summary_id
+                WHERE s.source_type IN ('hot_news', 'remote_article') AND s.source_url IS NOT NULL
+                  AND CAST(rtrim(substr(s.source_url, 1, instr(s.source_url || '#', '#') - 1), '/') AS TEXT) = a.url
+                  AND n.created_at <= a.created_at
+            )) THEN 1 ELSE 0 END AS in_my_articles,
+       CASE WHEN COALESCE(a.original_markdown_content, '') <> ''
+                  OR COALESCE(a.ai_markdown_content, '') <> ''
+                  OR COALESCE(a.ai_content, '') <> '' THEN 1 ELSE 0 END AS has_body
+FROM article AS a
+WHERE rtrim(trim(a.url), '/') = :normalizedUrl
+ORDER BY CASE WHEN a.url = :normalizedUrl THEN 0 ELSE 1 END
+LIMIT 1;
+
+-- A link can live only in an imported favorite, without a local article row yet.
+selectFavoriteItemUrlMatch:
+SELECT f.id, f.title, f.source_id
+FROM external_favorite_item AS f
+WHERE f.canonical_url IS NOT NULL AND rtrim(trim(f.canonical_url), '/') = :normalizedUrl
+ORDER BY f.favorited_at DESC, f.id DESC
+LIMIT 1;
+
+-- Every matching article, regardless of the active filter scope: the caller subtracts what it already shows.
+selectArticleSearchMatches:
+SELECT a.id, a.title, a.ai_title, a.source_type,
+       CASE WHEN EXISTS (SELECT 1 FROM external_favorite_item f WHERE f.article_id = a.id) THEN 1 ELSE 0 END AS in_favorites,
+       CASE WHEN EXISTS (SELECT 1 FROM remote_article_sync_item i WHERE i.article_id = a.id) THEN 1 ELSE 0 END AS in_remote_sync,
+       CASE WHEN a.source_type = 'manual' OR (a.source_type = 'local'
+            AND NOT EXISTS (SELECT 1 FROM external_favorite_item f WHERE f.article_id = a.id)
+            AND NOT EXISTS (SELECT 1 FROM remote_article_sync_item i WHERE i.article_id = a.id)
+            AND NOT EXISTS (
+                SELECT 1 FROM unified_news_source AS s
+                JOIN unified_news_summary AS n ON n.id = s.summary_id
+                WHERE s.source_type IN ('hot_news', 'remote_article') AND s.source_url IS NOT NULL
+                  AND CAST(rtrim(substr(s.source_url, 1, instr(s.source_url || '#', '#') - 1), '/') AS TEXT) = a.url
+                  AND n.created_at <= a.created_at
+            )) THEN 1 ELSE 0 END AS in_my_articles
+FROM article AS a
+WHERE :searchQuery <> ''
+  AND (a.id IN (SELECT rowid FROM article_fts WHERE article_fts MATCH :ftsQuery)
+       OR a.title LIKE '%' || :searchQuery || '%'
+       OR a.ai_title LIKE '%' || :searchQuery || '%'
+       OR a.ai_content LIKE '%' || :searchQuery || '%'
+       OR (:urlQuery <> '' AND rtrim(a.url, '/') = :urlQuery))
+  -- The favorites scope is starred-only, so an unstarred row with a favorite mapping is exactly the
+  -- kind of match the supplementary range must still reveal (it used to vanish from both).
+  AND (:favoritesOnly = 0 OR a.is_favorite = 0)
+  AND (:tagId IS NULL OR a.id NOT IN (SELECT article_id FROM article_tag WHERE tag_id = :tagId))
+  AND (:sourceId IS NULL OR a.id NOT IN (
+       SELECT f.article_id FROM external_favorite_item f
+       WHERE f.source_id = :sourceId AND f.article_id IS NOT NULL))
+  AND (:anyFilter = 1 OR (CASE a.source_type WHEN 'manual' THEN 1 WHEN 'local' THEN
+      NOT EXISTS (SELECT 1 FROM external_favorite_item WHERE article_id = a.id)
+      AND NOT EXISTS (SELECT 1 FROM remote_article_sync_item WHERE article_id = a.id)
+      AND NOT EXISTS (
+          SELECT 1 FROM unified_news_source AS s
+          JOIN unified_news_summary AS n ON n.id = s.summary_id
+          WHERE s.source_type IN ('hot_news', 'remote_article') AND s.source_url IS NOT NULL
+            AND CAST(rtrim(substr(s.source_url, 1, instr(s.source_url || '#', '#') - 1), '/') AS TEXT) = a.url
+            AND n.created_at <= a.created_at
+      )
+  ELSE 0 END) = 0)
+ORDER BY a.created_at DESC, a.id DESC
+LIMIT :hitLimit;
 
 selectArticlesPaginated:
 SELECT * FROM article ORDER BY created_at DESC LIMIT ? OFFSET ?;
@@ -3242,6 +3326,9 @@ CREATE TABLE assistant_turn (
     requires_resume INTEGER NOT NULL DEFAULT 0,
     action_plan_json TEXT NOT NULL DEFAULT '',
     context_json TEXT NOT NULL DEFAULT '',
+    -- Policy revision that produced response_message_id. 0 = unknown/legacy: the reply stays
+    -- readable in the app but is never replayed into a model context.
+    response_policy_version INTEGER NOT NULL DEFAULT 0,
     UNIQUE (session_id, client_message_id)
 );
 

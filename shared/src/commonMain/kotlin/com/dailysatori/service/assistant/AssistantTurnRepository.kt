@@ -44,6 +44,8 @@ class AssistantTurnRepository(private val driver: SqlDriver) {
             chats.insert(sessionId, "user", input, createdAt = receivedAtMs)
             val id = db.dailySatoriQueries.selectLastInsertedChatId().executeAsOne()
             val taskId = tasks.enqueue("assistant_turn", "{\"version\":1,\"turnId\":$id}", "assistant_turn:$id")
+            // The reply policy revision is recorded when the answer is written, not on accept, so a
+            // not-yet-migrated legacy table can still accept input during recovery.
             driver.execute(null, """INSERT INTO assistant_turn
                 (id, session_id, client_message_id, task_id, received_at, time_zone_id)
                 VALUES (?, ?, ?, ?, ?, ?)""".trimIndent(), 6) {
@@ -65,6 +67,39 @@ class AssistantTurnRepository(private val driver: SqlDriver) {
             input(turn) != null && !privacy.isExcluded("chat", turn.id.toString())
     }
 
+    /**
+     * Host-composed local reply: no model, no lease, no checkpoint. The reply is stamped with revision
+     * 0 so it stays readable in the app but never enters a model context (history, chat tools, summaries).
+     * Idempotent for an already answered turn, so a retried send cannot duplicate the exchange.
+     */
+    fun completeLocally(id: Long, answer: String, references: List<AssistantReference>): Boolean = transactions.transactionWithResult {
+        val turn = get(id) ?: return@transactionWithResult false
+        if (turn.responseMessageId != null) return@transactionWithResult true
+        require(answer.isNotBlank())
+        chats.insert(turn.sessionId, "assistant", answer)
+        val responseId = db.dailySatoriQueries.selectLastInsertedChatId().executeAsOne()
+        driver.execute(null, "UPDATE assistant_turn SET response_message_id = ?, response_policy_version = 0, " +
+            "requires_resume = 0 WHERE id = ?", 2) {
+            bindLong(0, responseId); bindLong(1, id)
+        }
+        references.forEach { reference ->
+            driver.execute(null, "INSERT OR IGNORE INTO assistant_reference(turn_id,source_type,source_id,title) " +
+                "VALUES(?,?,?,?)", 4) {
+                bindLong(0, id); bindString(1, reference.source); bindString(2, reference.id); bindString(3, reference.title)
+            }
+        }
+        // A host-answered turn never runs a worker: mark the queued task done without a lease.
+        driver.execute(null, "UPDATE async_task SET status='succeeded', result_json=?, finished_at=?," +
+            " updated_at=?, lease_owner=NULL, lease_until_ms=NULL WHERE id=? AND status IN ('queued','retrying')", 5) {
+            bindString(0, """{"localOnly":true}""")
+            val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
+            bindLong(1, now)
+            bindLong(2, now)
+            bindLong(3, turn.taskId)
+        }
+        true
+    }
+
     /** Fences stale workers and commits the reply and its turn link together, or neither. */
     fun privacyRevision(): Long = privacy.revision()
 
@@ -75,8 +110,10 @@ class AssistantTurnRepository(private val driver: SqlDriver) {
         require(answer.isNotBlank())
         chats.insert(turn.sessionId, "assistant", answer)
         val responseId = db.dailySatoriQueries.selectLastInsertedChatId().executeAsOne()
-        driver.execute(null, "UPDATE assistant_turn SET response_message_id = ? WHERE id = ?", 2) {
-            bindLong(0, responseId); bindLong(1, id)
+        driver.execute(null, "UPDATE assistant_turn SET response_message_id = ?, response_policy_version = ? WHERE id = ?", 3) {
+            bindLong(0, responseId)
+            bindLong(1, com.dailysatori.service.assistant.data.AssistantModelVisibility.POLICY_VERSION)
+            bindLong(2, id)
         }
         tasks.enqueue("assistant_index", """{"sourceId":$id}""", "assistant_index:$id")
         AssistantHistoryBackfill(driver).enqueueSummary(turn.sessionId, turn.id)

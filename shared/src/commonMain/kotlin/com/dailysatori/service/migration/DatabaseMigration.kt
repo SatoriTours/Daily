@@ -200,6 +200,8 @@ class DatabaseMigration(
         if (currentVersion < 62) migrateV61ToV62()
         if (currentVersion < 63) migrateV62ToV63()
         if (currentVersion < 64) migrateV63ToV64()
+        if (currentVersion < 65) migrateV64ToV65()
+        if (currentVersion < 66) migrateV65ToV66()
         DatabaseSchemaInventory.validate(driver, tables = tables)
         afterValidate(driver)
 
@@ -1380,6 +1382,48 @@ class DatabaseMigration(
             )
         } catch (error: Exception) {
             log.e(error) { "Migration V63 -> V64: timeline credential" }
+            throw error
+        }
+    }
+
+    /**
+     * Data-boundary migration: no schema change. Remote/briefing/favorite provenance is derived from
+     * the existing origin artifacts (sync item, favorite link, briefing URL), so nothing is rewritten
+     * on business rows; only checkpoints recorded under the older, wider model context are dropped.
+     */
+    internal fun migrateV64ToV65() {
+        try {
+            runSql("UPDATE async_task SET checkpoint_json = '' WHERE type IN " +
+                "('assistant_turn','assistant_index','assistant_summary','assistant_history_backfill')")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V64 -> V65: assistant cloud boundary" }
+            throw error
+        }
+    }
+
+    /**
+     * Durable provenance + reply policy revision.
+     *
+     * Imported remote/briefing/favorite article content is marked once and keeps that decision when a
+     * share adopts it into 我的文章. Legacy replies receive revision 0 ("unknown"), so they stay
+     * readable in the app but are never replayed into a model context.
+     */
+    internal fun migrateV65ToV66() {
+        try {
+            addColumnIfMissing("article", "origin_cloud_denied", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing("assistant_turn", "response_policy_version", "INTEGER NOT NULL DEFAULT 0")
+            // Only provable origins are marked; an unclear legacy row keeps its previous behaviour.
+            runSql(
+                "UPDATE article SET origin_cloud_denied = 1 WHERE origin_cloud_denied = 0 AND (" +
+                    "source_type IN ('remote_news','hot_news') " +
+                    "OR EXISTS (SELECT 1 FROM remote_article_sync_item s WHERE s.article_id = article.id) " +
+                    "OR EXISTS (SELECT 1 FROM external_favorite_item f WHERE f.article_id = article.id) " +
+                    "OR EXISTS (SELECT 1 FROM unified_news_source u JOIN unified_news_summary n ON n.id = u.summary_id " +
+                    "WHERE u.source_type IN ('hot_news','remote_article') AND u.source_url IS NOT NULL " +
+                    "AND CAST(rtrim(substr(u.source_url,1,instr(u.source_url || '#','#') - 1),'/') AS TEXT) = article.url))",
+            )
+        } catch (error: Exception) {
+            log.e(error) { "Migration V65 -> V66: origin provenance and reply policy" }
             throw error
         }
     }

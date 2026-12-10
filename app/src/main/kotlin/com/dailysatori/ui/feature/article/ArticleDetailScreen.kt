@@ -40,6 +40,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
@@ -97,6 +98,7 @@ fun ArticleDetailScreen(
     val viewModel: ArticleDetailViewModel = koinViewModel { parametersOf(articleId, visit?.trace) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val density = LocalDensity.current
+    val detailContext = LocalContext.current
     var showOriginalSheet by remember { mutableStateOf(false) }
     var showCaptureSheet by remember { mutableStateOf(false) }
     var showRefreshConfirm by remember { mutableStateOf(false) }
@@ -128,7 +130,8 @@ fun ArticleDetailScreen(
     AppScaffold(
         title = "",
         onBack = onBack,
-        pageActions = ArticleDetailActions(state, viewModel::toggleFavorite, canProcess,
+        pageActions = ArticleDetailActions(state, onRefetchBody = viewModel::refetchBodyFromOriginal,
+            onFavoriteClick = viewModel::toggleFavorite, canProcess = canProcess,
             onSmartReadClick = processSavedBody,
             onOriginalClick = openOriginal,
             onRetranslate = retranslate,
@@ -137,8 +140,21 @@ fun ArticleDetailScreen(
             onRefreshClick = { showRefreshConfirm = true }, onDeleteClick = { showDeleteConfirm = true }),
     ) { modifier ->
         val article = state.article
+        Column(modifier = modifier.fillMaxSize()) {
+        if (state.needsBodyFetch && article != null) {
+            ArticleBodyRefetchCard(
+                state = state,
+                onFetch = viewModel::fetchFullTextFromOriginal,
+                onDismissMessage = viewModel::dismissBodyFetchMessage,
+                onOpenOriginal = { openArticleUrl(detailContext, article.url) },
+            )
+        } else if (state.bodyFetchMessage != null || state.bodyFetchError != null) {
+            // Feedback for the explicit "re-get body" action must be visible even when a body exists.
+            ArticleBodyFetchMessageRow(state, viewModel::dismissBodyFetchMessage)
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         if (isRemote && article != null) {
-            if (ai == null) LoadingIndicator(modifier)
+            if (ai == null) LoadingIndicator(Modifier.fillMaxSize())
             else ArticleAiReader(
                 ai, articleMagazineTitle(article),
                 articleDetailPageContent(
@@ -146,7 +162,7 @@ fun ArticleDetailScreen(
                     summary = article.ai_content, original = article.ai_markdown_content,
                     storedOriginal = article.original_markdown_content, isRemoteSnapshot = true,
                     originalImageUrls = listOfNotNull(article.cover_image_url),
-                ), modifier.performanceContent(),
+                ), Modifier.fillMaxSize().performanceContent(),
                 failureKey = failureKey,
                 onRetry = if (failureKey != null) {
                     savedReadingRetry(failureKey, processSavedBody.takeIf { canProcess },
@@ -160,12 +176,14 @@ fun ArticleDetailScreen(
             density = density,
             onProcess = processSavedBody.takeIf { canProcess },
             onRetranslate = retranslate.takeIf { !state.isRefreshing },
-            modifier = modifier.performanceContent(when {
+            modifier = Modifier.fillMaxSize().performanceContent(when {
                 article != null -> PerformanceResult.OK
                 state.initialLoadCompleted && !state.isLoading && !state.isRefreshing -> PerformanceResult.EMPTY
                 else -> null
             }),
         )
+        }
+        }
     }
     ArticleDetailDialogs(
         isRemote = isRemote,
@@ -255,13 +273,15 @@ private fun ArticleDetailActions(
     busy: Boolean,
     onRefreshClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onRefetchBody: () -> Unit,
 ): List<PageAction> {
     val article = state.article ?: return emptyList()
     val i18n = koinInject<I18nService>()
     return listOf(
         PageAction(i18n.t("article_ai.smart_reading"), SmartReadingIcon, iconSize = IconSize.l,
             alwaysVisible = true, enabled = canProcess, onClick = onSmartReadClick),
-        ArticleDetailOverflow(state, article, onFavoriteClick, onOriginalClick, onRetranslate, onCaptureIdeaClick, busy, onRefreshClick, onDeleteClick),
+        ArticleDetailOverflow(state, article, onFavoriteClick, onOriginalClick, onRetranslate, onCaptureIdeaClick,
+            busy, onRefreshClick, onDeleteClick, onRefetchBody),
     )
 }
 
@@ -276,6 +296,7 @@ private fun ArticleDetailOverflow(
     busy: Boolean,
     onRefreshClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onRefetchBody: () -> Unit,
 ): PageAction {
     val i18n = koinInject<I18nService>()
     val context = LocalContext.current
@@ -305,6 +326,12 @@ private fun ArticleDetailOverflow(
                 leadingIcon = { Icon(Icons.Default.Translate, null) },
                 enabled = !busy,
                 onClick = { dismiss(); onRetranslate() },
+            )
+            DropdownMenuItem(
+                text = { Text("重新从原网页获取正文") },
+                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                enabled = !busy && !state.isFetchingBody,
+                onClick = { dismiss(); onRefetchBody() },
             )
             ArticleRefreshMenuItem(state) { dismiss(); onRefreshClick() }
             HorizontalDivider(Modifier.padding(horizontal = Spacing.m, vertical = Spacing.xs))
@@ -614,4 +641,68 @@ private fun ArticleCoverImage(
         modifier = modifier,
         contentScale = ContentScale.Crop,
     )
+}
+
+
+/**
+ * Shown only when the record still has no readable body (link/discussion metadata or a bare URL).
+ * One explicit action fetches the article's own page locally; failures keep the old content.
+ */
+@Composable
+private fun ArticleBodyRefetchCard(
+    state: ArticleDetailState,
+    onFetch: () -> Unit,
+    onDismissMessage: () -> Unit,
+    onOpenOriginal: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.s),
+        shape = RoundedCornerShape(Radius.m),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.padding(Spacing.m),
+            verticalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+            Text(
+                text = "这篇目前只有链接或讨论信息，还没有可读正文。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            state.bodyFetchMessage?.takeIf { !state.isFetchingBody }?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            state.bodyFetchError?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                androidx.compose.material3.FilledTonalButton(onClick = onFetch, enabled = !state.isFetchingBody) {
+                    Text(if (state.isFetchingBody) "正在补抓全文…" else "从原网页补抓全文")
+                }
+                TextButton(onClick = onOpenOriginal) { Text("打开原网页") }
+            }
+        }
+    }
+}
+
+/** Visible outcome of an explicit re-fetch when the article already has a body. */
+@Composable
+private fun ArticleBodyFetchMessageRow(state: ArticleDetailState, onDismiss: () -> Unit) {
+    val text = state.bodyFetchError ?: state.bodyFetchMessage ?: return
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.s),
+        shape = RoundedCornerShape(Radius.m),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        onClick = onDismiss,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (state.bodyFetchError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+        )
+    }
 }

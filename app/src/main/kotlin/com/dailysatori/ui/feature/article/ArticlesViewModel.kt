@@ -11,6 +11,7 @@ import com.dailysatori.core.task.ArticlePostProcessingScheduler
 import com.dailysatori.countNewLeadingArticles
 import com.dailysatori.core.worker.ArticleProcessingScheduler
 import com.dailysatori.data.repository.ArticleRepository
+import com.dailysatori.data.repository.ArticleScopeHit
 import com.dailysatori.data.repository.TagRepository
 import com.dailysatori.shouldShowNewArticlesIndicator
 import com.dailysatori.shared.db.Article
@@ -46,6 +47,9 @@ data class ArticlesState(
     val loadError: String? = null,
     val visibleLimit: Int = 50,
     val hasMore: Boolean = false,
+    /** Matches outside the active filter scope; surfaced without widening the list itself. */
+    val otherSourceHits: List<ArticleScopeHit> = emptyList(),
+    val otherSourceHitsMore: Boolean = false,
 )
 
 class ArticlesViewModel(
@@ -58,6 +62,8 @@ class ArticlesViewModel(
     val state: StateFlow<ArticlesState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
+    private var otherHitsJob: Job? = null
+    @Volatile private var searchMatches: List<ArticleScopeHit> = emptyList()
     private var rememberedTopArticleId: Long? = null
     private var rememberedWasAtTop = true
 
@@ -97,8 +103,11 @@ class ArticlesViewModel(
                 }.collect { articles ->
                     first(if (articles.isEmpty()) PerformanceResult.EMPTY else PerformanceResult.OK)
                     com.dailysatori.core.diagnostics.SafeAndroidLog.d("ArticlesVM", "Got ${articles.size} articles")
-                    _state.update { it.copy(articles = articles.take(current.visibleLimit), hasMore = articles.size > current.visibleLimit,
-                        isLoading = false, dataTrace = timing.trace, loadError = null) }
+                    _state.update { latest ->
+                        withOtherHits(latest.copy(articles = articles.take(latest.visibleLimit),
+                            hasMore = articles.size > latest.visibleLimit,
+                            isLoading = false, dataTrace = timing.trace, loadError = null))
+                    }
                 }
             } finally {
                 first(PerformanceResult.CANCELLED)
@@ -115,8 +124,10 @@ class ArticlesViewModel(
             _state.update { it.copy(isRefreshing = true) }
             try {
                 val articles = articlesSnapshotFor(_state.value)
-                _state.update { it.copy(articles = articles.take(it.visibleLimit), hasMore = articles.size > it.visibleLimit,
-                    isRefreshing = false, isLoading = false) }
+                _state.update { latest ->
+                    withOtherHits(latest.copy(articles = articles.take(latest.visibleLimit),
+                        hasMore = articles.size > latest.visibleLimit, isRefreshing = false, isLoading = false))
+                }
             } catch (e: Exception) {
                 com.dailysatori.core.diagnostics.SafeAndroidLog.w("ArticlesVM", "Failed to refresh articles", e)
                 _state.update { it.copy(isRefreshing = false, isLoading = false) }
@@ -145,8 +156,31 @@ class ArticlesViewModel(
     fun search(query: String) {
         if (_state.value.searchQuery == query) return
         _state.update { it.copy(searchQuery = query, visibleLimit = 50) }
+        loadOtherSourceHits(query)
         loadArticles()
     }
+
+    private fun loadOtherSourceHits(query: String) {
+        otherHitsJob?.cancel()
+        if (query.isBlank()) {
+            searchMatches = emptyList()
+            _state.update { it.copy(otherSourceHits = emptyList(), otherSourceHitsMore = false) }
+            return
+        }
+        otherHitsJob = viewModelScope.launch(Dispatchers.IO) {
+            val scope = _state.value
+            val matches = runCatching {
+                articleRepo.searchArticleMatches(query, OTHER_SOURCE_HITS_FETCH_LIMIT,
+                    favoritesOnly = scope.cardFavoriteFilter(), tagId = scope.cardTagFilter(),
+                    sourceId = scope.cardSourceFilter())
+            }.getOrDefault(emptyList())
+            searchMatches = matches
+            _state.update { withOtherHits(it) }
+        }
+    }
+
+    private fun withOtherHits(state: ArticlesState): ArticlesState =
+        otherSourceHitsFor(state, searchMatches)
 
     fun filterByTag(tagId: Long?) {
         _state.update { it.copy(selectedTagId = tagId, visibleLimit = 50) }
@@ -240,3 +274,20 @@ class ArticlesViewModel(
         rememberedWasAtTop = true
     }
 }
+
+/**
+ * The active scope owns [ArticlesState.articles]; only the remainder is offered as extra hits, so a
+ * search never duplicates a row, never invents a count and never widens the list itself.
+ */
+internal fun otherSourceHitsFor(state: ArticlesState, matches: List<ArticleScopeHit>): ArticlesState {
+    val shown = state.articles.mapTo(HashSet()) { it.id }
+    val rest = matches.filterNot { it.id in shown }
+    val visible = rest.take(OTHER_SOURCE_HITS_LIMIT.toInt())
+    return state.copy(otherSourceHits = visible, otherSourceHitsMore = rest.size > visible.size)
+}
+
+/** Kept small on purpose: the hint must not turn the article list into a second full result list. */
+internal const val OTHER_SOURCE_HITS_LIMIT = 5L
+
+/** Enough matches to fill the hint and prove there are more without scanning the whole library. */
+internal const val OTHER_SOURCE_HITS_FETCH_LIMIT = 25L

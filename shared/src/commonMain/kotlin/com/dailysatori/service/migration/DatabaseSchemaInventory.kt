@@ -7,7 +7,7 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 internal object DatabaseSchemaInventory {
     val columns: Map<String, Set<String>> = """
 ai_config:id,provider,api_address,api_token,model_name,is_default,created_at,updated_at
-article:id,title,ai_title,ai_content,ai_markdown_content,original_markdown_content,url,is_favorite,source_type,comment,status,cover_image,cover_image_url,pub_date,created_at,updated_at
+article:id,title,ai_title,ai_content,ai_markdown_content,original_markdown_content,url,is_favorite,source_type,comment,status,cover_image,cover_image_url,pub_date,created_at,updated_at,origin_cloud_denied
 article_fts:title,ai_title,ai_content
 article_fts_content:docid,c0title,c1ai_title,c2ai_content
 article_fts_docsize:docid,size
@@ -20,7 +20,7 @@ assistant_index_segment:source_id,source_version,segment_index,content,ai_state
 assistant_memory_exclusion:source_type,source_id,created_at
 assistant_reference:turn_id,source_type,source_id,title
 assistant_session:id,created_at,summary,summary_sources_json,summary_version
-assistant_turn:id,session_id,client_message_id,task_id,received_at,time_zone_id,response_message_id,requires_resume,action_plan_json,context_json
+assistant_turn:id,session_id,client_message_id,task_id,received_at,time_zone_id,response_message_id,requires_resume,action_plan_json,context_json,response_policy_version
 async_task:id,type,status,payload_json,checkpoint_json,result_json,progress_current,progress_total,progress_message,attempt_count,max_attempts,priority,unique_key,batch_id,run_after_ms,lease_owner,lease_until_ms,started_at,finished_at,last_error_code,last_error_message,created_at,updated_at
 async_task_batch:id,name,status,total_count,created_at,updated_at
 book:id,title,author,category,cover_image,introduction,has_update,created_at,updated_at
@@ -220,6 +220,8 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                 version<53 && table=="remote_feed_staged_article" -> all-setOf("body_kind","summary_language")
                 version<54 && table=="remote_article_sync_item" -> all-"ai_feed_admission"
                 version<56 && table=="article_ai_job" -> all-"title_key"
+                version<66 && table=="article" -> all-setOf("origin_cloud_denied")
+                version<66 && table=="assistant_turn" -> all-setOf("response_policy_version")
                 version<45 && table=="diary" -> all+setOf("tags","images")
                 version<44 && table=="memory_entry" -> all-"content_origin"
                 version<43 && table=="idea_topic_source" && "snapshot_id" !in found -> all-"snapshot_id"+"snapshot_json"

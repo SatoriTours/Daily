@@ -113,7 +113,7 @@ class ExternalFavoriteImporter(
             val shouldOrganizeArticle = importedStatus == "completed" &&
                 (existingArticle == null || articleRepo.isExternalFavoritePlaceholder(existingArticle))
             if (linkedArticle != null) {
-                articleRepo.update(
+                articleRepo.updateImportedFavoriteArticle(
                     id = linkedArticle.id,
                     title = linkedArticle.title?.takeIf { it.isNotBlank() } ?: item.importTitle(),
                     aiTitle = linkedArticle.ai_title,

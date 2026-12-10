@@ -10,12 +10,17 @@ import com.dailysatori.core.task.ArticlePostProcessingScheduler
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.TagRepository
 import com.dailysatori.service.articleai.manualProcessable
+import com.dailysatori.data.repository.hasUsableBody
+import com.dailysatori.service.parser.ArticleBodyRefetch
+import com.dailysatori.service.parser.ArticleBodyRefetchMode
+import com.dailysatori.service.parser.ArticleBodyRefetchResult
 import com.dailysatori.service.parser.WebpageParserService
 import com.dailysatori.shared.db.Article
 import com.dailysatori.shared.db.Tag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import com.dailysatori.service.ai.AiHttpFailure
 import com.dailysatori.service.ai.AiQueueWaitTimeout
 import com.dailysatori.service.parser.ArticleAiConfigurationMissingException
@@ -39,6 +44,11 @@ data class ArticleDetailState(
     val processingStage: String = "",
     val processingProgress: String = "",
     val refreshError: String? = null,
+    /** Only a link/discussion metadata record: the original page was never fetched (or gave no body). */
+    val needsBodyFetch: Boolean = false,
+    val isFetchingBody: Boolean = false,
+    val bodyFetchMessage: String? = null,
+    val bodyFetchError: String? = null,
 )
 
 /** A refresh only counts when the page produced a complete body; a preview is reported, not silently reused. */
@@ -115,10 +125,75 @@ class ArticleDetailViewModel(
                     processingStatus = articleProcessingMessage(stage, progress).orEmpty(),
                     processingStage = stage,
                     processingProgress = progress,
+                    needsBodyFetch = article?.needsBodyFetch() == true,
                 )
             }
         }
     }
+
+    /**
+     * Explicit local "fetch the full text from the original page" for a record that only has a link or
+     * discussion metadata. Local save only: no AI/cloud work, no title/status rewrite, and a failure
+     * keeps the existing content.
+     */
+    fun fetchFullTextFromOriginal() = refetchBody(ArticleBodyRefetchMode.FillMissing)
+
+    /** Explicit recovery when a body may only contain the opening of the page. */
+    fun refetchBodyFromOriginal() = refetchBody(ArticleBodyRefetchMode.RefreshExisting)
+
+    private fun refetchBody(mode: ArticleBodyRefetchMode) {
+        if (_state.value.isFetchingBody || _state.value.isRefreshing) return
+        _state.update {
+            it.copy(
+                isFetchingBody = true, bodyFetchError = null,
+                bodyFetchMessage = if (mode == ArticleBodyRefetchMode.FillMissing) "正在从原网页补抓正文…"
+                else "正在从原网页重新获取正文…",
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                withTimeout(BODY_REFETCH_TIMEOUT_MS) {
+                    ArticleBodyRefetch(articleRepo).fetch(articleId, mode) { url ->
+                        // One existing extraction only; the static section pass reuses its HTML locally.
+                        val extracted = webpageParserService.extractContent(url)
+                        com.dailysatori.service.parser.pageBodyCandidates(extracted, url) { html, base ->
+                            com.dailysatori.service.parser.staticArticleBodyCandidate(html, base)
+                        }
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                ArticleBodyRefetchResult.Failed("获取正文超时；已保留原有内容，可用「打开原网页」查看")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ArticleBodyRefetchResult.Failed(
+                    "获取正文失败：" + (error.message?.take(120) ?: "网络或渲染受限") + "；已保留原有内容",
+                )
+            }
+            _state.update {
+                it.copy(
+                    isFetchingBody = false,
+                    bodyFetchMessage = when (result) {
+                        is ArticleBodyRefetchResult.Fetched -> "已保存网页提取到的正文"
+                        ArticleBodyRefetchResult.AlreadyHasBody -> "这篇文章已有可用正文"
+                        is ArticleBodyRefetchResult.KeptExisting -> result.reason
+                        is ArticleBodyRefetchResult.Failed -> null
+                    },
+                    bodyFetchError = (result as? ArticleBodyRefetchResult.Failed)?.reason,
+                )
+            }
+            // Every outcome may have changed the row (another writer) or its readability.
+            loadArticle()
+        }
+    }
+
+    fun dismissBodyFetchMessage() {
+        _state.update { it.copy(bodyFetchMessage = null, bodyFetchError = null) }
+    }
+
+    /** Same persisted-field decision the refetch service uses; display fallbacks are not evidence. */
+    private fun Article.needsBodyFetch(): Boolean =
+        !hasUsableBody() && url?.trim()?.startsWith("http") == true
 
     fun selectTab(index: Int) {
         _state.update { it.copy(selectedTabIndex = index) }
@@ -233,3 +308,6 @@ internal fun articleDetailFailureKey(error: Exception, fallback: String): String
     }
     else -> fallback
 }
+
+/** Bounded like other page fetches; cancellation stops the WebView load. */
+private const val BODY_REFETCH_TIMEOUT_MS = 180_000L

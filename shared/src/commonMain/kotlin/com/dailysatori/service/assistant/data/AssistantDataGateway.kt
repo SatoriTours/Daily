@@ -16,7 +16,7 @@ class AssistantDataGateway(private val driver: SqlDriver) {
 
     fun catalog(): JsonObject = buildJsonObject {
         put("ok", true); put("read_only", true); put("max_limit", MAX_LIMIT); put("read_fragment_chars", READ_SIZE)
-        put("sources", buildJsonArray { assistantSources.values.forEach { source -> add(buildJsonObject {
+        put("sources", buildJsonArray { assistantSources.values.filterNot { it.cloudDenied }.forEach { source -> add(buildJsonObject {
             put("source", source.name)
             put("fields", buildJsonArray { source.fields.forEach { field -> add(buildJsonObject {
                 put("name", field); put("type", if (field in source.numeric) "number" else "string")
@@ -78,8 +78,8 @@ class AssistantDataGateway(private val driver: SqlDriver) {
 
     suspend fun search(query: String, sources: List<String> = emptyList(), limit: Int = 20, offset: Long = 0): JsonObject = safeRead {
         require(query.isNotBlank() && query.length <= 200 && offset in 0..1000)
-        val selected = if (sources.isEmpty()) assistantSources.values.filter { it.searchable.isNotEmpty() }
-            else sources.distinct().map(::source).filter { it.searchable.isNotEmpty() }
+        val selected = if (sources.isEmpty()) assistantSources.values.filter { !it.cloudDenied && it.searchable.isNotEmpty() }
+            else sources.distinct().map(::source).filter { !it.cloudDenied && it.searchable.isNotEmpty() }
         val scrub = redactor.snapshot()
         // Avoid returning record-existence evidence when probing configured secrets or sensitive URL material.
         if (scrub(query) != query) return@safeRead page(emptyList(), offset, false)
@@ -96,6 +96,7 @@ class AssistantDataGateway(private val driver: SqlDriver) {
     suspend fun read(source: String, id: String, offset: Int = 0): JsonObject = safeRead {
         val spec = source(source)
         require(id.isNotBlank() && id.length <= 128 && offset in 0..MAX_OFFSET)
+        if (spec.name == "article") return@safeRead readArticleBody(spec, id, offset)
         val field = spec.content ?: spec.fields.firstOrNull { it !in spec.numeric } ?: spec.id
         val expression = spec.expression(field)
         val sql = "SELECT CAST($expression AS TEXT) FROM ${spec.table} r " +
@@ -110,6 +111,31 @@ class AssistantDataGateway(private val driver: SqlDriver) {
             put("ok", true); put("source", source); put("id", id); put("field", field)
             put("content", safe.drop(offset).take(READ_SIZE)); put("offset", offset)
             put("has_more", hasMore); put("truncated", hasMore)
+            put("next_offset", if (hasMore) JsonPrimitive(offset + READ_SIZE) else JsonNull)
+        }
+    }
+
+    /**
+     * Article bodies follow the same three-column precedence as the local assistant and the link
+     * locator (original, AI markdown, summary), so a metadata-only column cannot shadow real prose.
+     * Projection stays limited to these allowed columns; exclusions, binding and single-row semantics
+     * are unchanged, and redaction happens before paging.
+     */
+    private fun readArticleBody(spec: AssistantSource, id: String, offset: Int): JsonObject {
+        val sql = "SELECT CAST(r.original_markdown_content AS TEXT), CAST(r.ai_markdown_content AS TEXT), " +
+            "CAST(r.ai_content AS TEXT) FROM ${spec.table} r " +
+            "WHERE CAST(r.id AS TEXT) = ? AND ${exclusions(spec)} LIMIT 1"
+        val cells = rows(sql, listOf(TextArgument(id))) { cursor ->
+            listOf(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+        }.singleOrNull() ?: return failure("not_found")
+        val body = com.dailysatori.data.repository.ArticleBodyText.usableBody(cells[0], cells[1], cells[2])
+        val safe = body?.let { redactor.snapshot()(it) }
+        val hasMore = safe != null && offset.toLong() + READ_SIZE < safe.length
+        return buildJsonObject {
+            put("ok", true); put("source", spec.name); put("id", id); put("field", "content")
+            put("content", safe?.drop(offset)?.take(READ_SIZE) ?: ""); put("offset", offset)
+            put("has_more", hasMore); put("truncated", hasMore)
+            if (safe == null) put("metadata_only", true)
             put("next_offset", if (hasMore) JsonPrimitive(offset + READ_SIZE) else JsonNull)
         }
     }
@@ -157,7 +183,10 @@ class AssistantDataGateway(private val driver: SqlDriver) {
     }
 
     private fun exclusions(spec: AssistantSource): String {
+        if (spec.cloudDenied) return "0 = 1"
         val checks = mutableListOf("NOT EXISTS (SELECT 1 FROM assistant_memory_exclusion x WHERE x.source_type = '${spec.name}' AND x.source_id = CAST(${spec.expression(spec.id)} AS TEXT))")
+        if (spec.name == "article") checks += AssistantModelVisibility.articleShareable("r")
+        if (spec.name == "chat") checks += AssistantModelVisibility.chatShareable("r")
         spec.parent?.let { (type, key) -> checks += "NOT EXISTS (SELECT 1 FROM assistant_memory_exclusion x WHERE x.source_type = '$type' AND x.source_id = CAST(r.$key AS TEXT))" }
         if (spec.name == "memory_entry") {
             checks += "r.assistant_state = 'active'"

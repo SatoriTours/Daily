@@ -33,6 +33,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.compose.rememberNavController
+import com.dailysatori.core.navigation.ArticleDetailRoute
 import com.dailysatori.core.navigation.DailySatoriNavHost
 import com.dailysatori.core.navigation.ReminderRoute
 import com.dailysatori.core.navigation.ReminderAiBatchRoute
@@ -45,6 +46,7 @@ import com.dailysatori.ui.feature.settings.UpdateDownloadPhase
 import com.dailysatori.ui.feature.settings.UpdateDownloadProgress
 import com.dailysatori.ui.theme.Radius
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import org.koin.androidx.compose.koinViewModel
 
 @Composable
@@ -52,6 +54,8 @@ fun DailySatoriApp(
     sharedTextState: StateFlow<String?>? = null,
     launchedFromShareState: StateFlow<Boolean>? = null,
     onSharedTextHandled: () -> Unit = {},
+    openArticleState: StateFlow<Long?>? = null,
+    onOpenArticleConsumed: (Long) -> Unit = {},
 ) {
     val navController = rememberNavController()
     val viewModel: AppUrlIntakeViewModel = koinViewModel()
@@ -133,11 +137,41 @@ fun DailySatoriApp(
         }
     }
 
-    LaunchedEffect(state.duplicateUrl) {
-        if (state.duplicateUrl != null) {
-            snackbarHostState.showSnackbar(duplicateUrlSnackbarMessage())
-            viewModel.dismissDuplicateUrl()
+    LaunchedEffect(state.duplicate, state.queuedUrl) {
+        val duplicate = state.duplicate
+        if (duplicate == null) {
+            val queuedUrl = state.queuedUrl ?: return@LaunchedEffect
+            snackbarHostState.showSnackbar(duplicateProcessingMessage(null))
+            viewModel.dismissDuplicate()
+            return@LaunchedEffect
         }
+        val result = snackbarHostState.showSnackbar(
+            message = duplicateIntakeMessage(duplicate.match),
+            actionLabel = duplicateActionLabel(duplicate.match),
+            withDismissAction = true,
+        )
+        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+            if (duplicateOpensArticle(duplicate.match)) viewModel.openDuplicateArticle()
+            else viewModel.saveDuplicateToMyArticles()
+        } else {
+            viewModel.dismissDuplicate()
+        }
+    }
+
+    LaunchedEffect(state.openArticleId) {
+        val articleId = state.openArticleId ?: return@LaunchedEffect
+        navController.navigate(ArticleDetailRoute(articleId)) { launchSingleTop = true }
+        viewModel.consumeOpenArticle()
+    }
+
+    val pendingSharedArticleId by openArticleState?.collectAsState()
+        ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Long?>(null) }
+    LaunchedEffect(pendingSharedArticleId) {
+        val articleId = pendingSharedArticleId ?: return@LaunchedEffect
+        // Single owner: wait for the graph to be ready, navigate once, then drop the request.
+        navController.currentBackStackEntryFlow.first()
+        navController.navigate(ArticleDetailRoute(articleId)) { launchSingleTop = true }
+        onOpenArticleConsumed(articleId)
     }
 
     LaunchedEffect(state.saveMessage) {

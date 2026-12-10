@@ -25,7 +25,7 @@ object BackupConfig {
 
 object DatabaseConfig {
     const val name = "daily_satori.db"
-    const val currentSchemaVersion = 64L
+    const val currentSchemaVersion = 66L
 }
 
 object DirectoryConfig {

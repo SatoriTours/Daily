@@ -25,7 +25,35 @@ internal fun shouldRetryExistingSharedArticle(status: String?): Boolean = when (
 
 internal fun shouldCheckClipboardOnForeground(launchedFromShare: Boolean): Boolean = !launchedFromShare
 
-internal fun duplicateUrlSnackbarMessage(): String = "链接已存在"
+internal fun articleTitleLabel(title: String?): String {
+    val clean = title.orEmpty().replace(Regex("\\s+"), " ").trim().take(60)
+    return if (clean.isBlank()) "" else "《" + clean + "》"
+}
+
+/** Explains where the duplicate record lives instead of a bare "already exists". */
+internal fun duplicateInLibraryMessage(match: com.dailysatori.data.repository.ArticleIntakeMatch): String {
+    val label = articleTitleLabel(match.title)
+    return when {
+        match.inMyArticles -> "链接已存在" + label
+        label.isBlank() -> "链接已在" + match.originLabel
+        else -> "链接已在" + match.originLabel + "：" + label
+    }
+}
+
+internal fun duplicateProcessingMessage(match: com.dailysatori.data.repository.ArticleIntakeMatch?): String =
+    "链接正在处理" + articleTitleLabel(match?.title)
+
+internal fun savedToMyArticlesMessage(match: com.dailysatori.data.repository.ArticleIntakeMatch): String =
+    "已保存到我的文章" + articleTitleLabel(match.title)
+
+internal fun duplicateIntakeMessage(match: com.dailysatori.data.repository.ArticleIntakeMatch): String =
+    if (match.isProcessing) duplicateProcessingMessage(match) else duplicateInLibraryMessage(match)
+
+/** A record already listed under 我的文章 opens directly; one owned by another view is saved first. */
+internal fun duplicateOpensArticle(match: com.dailysatori.data.repository.ArticleIntakeMatch): Boolean = match.inMyArticles
+
+internal fun duplicateActionLabel(match: com.dailysatori.data.repository.ArticleIntakeMatch): String =
+    if (match.inMyArticles) "打开" else "保存到我的文章"
 
 internal fun shareSaveStartedToastMessage(): String = "已开始保存文章"
 

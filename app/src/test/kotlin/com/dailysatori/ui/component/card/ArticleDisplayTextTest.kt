@@ -101,5 +101,6 @@ class ArticleDisplayTextTest {
         pub_date = null,
         created_at = 1_700_000_000_000,
         updated_at = 1_700_000_000_000,
+        origin_cloud_denied = 0,
     )
 }

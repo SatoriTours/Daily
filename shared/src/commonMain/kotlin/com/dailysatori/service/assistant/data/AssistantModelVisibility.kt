@@ -1,0 +1,72 @@
+package com.dailysatori.service.assistant.data
+
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+
+/**
+ * Single host-side owner of "may this local record enter a model context?".
+ *
+ * It is deliberately separate from local identity (a record still exists and opens in the app),
+ * from list membership (我的文章/收藏 scope) and from local readability of old replies. Every
+ * model-facing path — gateway query/search/aggregate/read, link locator, references, history and
+ * selected screen context — must ask this object instead of re-deriving a rule.
+ */
+internal object AssistantModelVisibility {
+    /** Replies produced before this revision are readable in the app but never replayed to a model. */
+    const val POLICY_VERSION = 2L
+
+    /** Authenticated/briefing/remote article origins stay local, independent of adoption or stars. */
+    fun articleShareable(alias: String = "a"): String = "(" + listOf(
+        alias + ".origin_cloud_denied = 0",
+        alias + ".source_type NOT IN ('remote_news', 'hot_news')",
+        "NOT EXISTS (SELECT 1 FROM assistant_memory_exclusion x WHERE x.source_type = 'article' " +
+            "AND x.source_id = CAST(" + alias + ".id AS TEXT))",
+        "NOT EXISTS (SELECT 1 FROM remote_article_sync_item s WHERE s.article_id = " + alias + ".id)",
+        "NOT EXISTS (SELECT 1 FROM external_favorite_item f WHERE f.article_id = " + alias + ".id)",
+        "NOT EXISTS (SELECT 1 FROM unified_news_source u JOIN unified_news_summary n ON n.id = u.summary_id " +
+            "WHERE u.source_type IN ('hot_news','remote_article') AND u.source_url IS NOT NULL " +
+            "AND CAST(rtrim(substr(u.source_url,1,instr(u.source_url || '#','#') - 1),'/') AS TEXT) = " +
+            alias + ".url)",
+    ).joinToString(" AND ") + ")"
+
+    /** User messages are the user's own text; a reply only counts if it is still safely replayable. */
+    fun chatShareable(alias: String = "c"): String =
+        "(" + alias + ".role = 'user' OR EXISTS (SELECT 1 FROM assistant_turn t " +
+            "WHERE t.response_message_id = " + alias + ".id AND " + replyReplayable("t") + "))"
+
+    /**
+     * A reply may only re-enter a model context when its recorded references are still model-visible.
+     * Local-only replies are stamped with revision 0, and a revoked/deleted source blocks the reply
+     * instead of replaying its body. References are the only trace we keep: an unknown source type is
+     * treated as unverifiable and blocks replay rather than maintaining a transitive taint graph.
+     */
+    private fun replyReplayable(turnAlias: String): String = "(" + turnAlias + ".response_policy_version >= " + POLICY_VERSION +
+        " AND NOT EXISTS (SELECT 1 FROM assistant_reference r WHERE r.turn_id = " + turnAlias + ".id AND (" +
+        listOf(
+            "r.source_type = 'article' AND NOT EXISTS (SELECT 1 FROM article a WHERE a.id = CAST(r.source_id AS INTEGER) AND " +
+                articleShareable("a") + ")",
+            "r.source_type = 'chat' AND NOT EXISTS (SELECT 1 FROM chat_conversation c WHERE c.id = CAST(r.source_id AS INTEGER) " +
+                "AND c.role = 'user')",
+            "r.source_type = 'reminder' AND NOT EXISTS (SELECT 1 FROM reminder x WHERE x.id = r.source_id)",
+            "r.source_type = 'diary' AND NOT EXISTS (SELECT 1 FROM diary x WHERE CAST(x.id AS TEXT) = r.source_id)",
+            "r.source_type = 'book' AND NOT EXISTS (SELECT 1 FROM book x WHERE CAST(x.id AS TEXT) = r.source_id)",
+            "r.source_type = 'book_viewpoint' AND NOT EXISTS (SELECT 1 FROM book_viewpoint x WHERE CAST(x.id AS TEXT) = r.source_id)",
+            "r.source_type = 'memory_entry' AND NOT EXISTS (SELECT 1 FROM memory_entry x WHERE CAST(x.id AS TEXT) = r.source_id)",
+            "r.source_type = 'idea_topic' AND NOT EXISTS (SELECT 1 FROM idea_topic x WHERE CAST(x.id AS TEXT) = r.source_id)",
+            "r.source_type NOT IN ('article','chat','reminder','diary','book','book_viewpoint','memory_entry','idea_topic')",
+        ).joinToString(" OR ") + ")))"
+
+    /** True when a single selected/context source may be shown to the model. */
+    fun sourceVisible(driver: SqlDriver, source: String, id: String): Boolean = when (source) {
+        "article" -> exists(driver,
+            "SELECT 1 FROM article a WHERE a.id = CAST(? AS INTEGER) AND " + articleShareable("a"), id)
+        "chat" -> exists(driver,
+            "SELECT 1 FROM chat_conversation c WHERE c.id = CAST(? AS INTEGER) AND " + chatShareable("c"), id)
+        // Diary/book/reminder/memory sources keep their existing local-only projection.
+        else -> true
+    }
+
+    private fun exists(driver: SqlDriver, sql: String, id: String): Boolean = driver.executeQuery(null, sql, {
+        QueryResult.Value(it.next().value)
+    }, 1) { bindString(0, id) }.value
+}

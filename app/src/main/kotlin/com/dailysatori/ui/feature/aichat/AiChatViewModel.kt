@@ -425,7 +425,7 @@ class AiChatViewModel(
             try {
                 // The local round belongs to the exchange that produced it; a new question replaces it.
                 _state.update { it.copy(localNews = it.localNews - session) }
-                conversation.sendWithContext(
+                val accepted = conversation.sendWithContext(
                     sessionId = session,
                     clientMessageId = uuid,
                     content = content,
@@ -434,7 +434,8 @@ class AiChatViewModel(
                 )
                 draftClientUuids.remove(session to content)
                 clearAcceptedDraft(session, content, acceptedDraft)
-                onSuccess?.invoke()
+                // A host-answered local lookup already has its reply; only cloud work prompts for consent.
+                if (accepted.responseMessageId == null) onSuccess?.invoke()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {

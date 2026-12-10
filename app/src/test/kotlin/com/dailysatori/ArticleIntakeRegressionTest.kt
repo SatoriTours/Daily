@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -66,6 +67,125 @@ class ArticleIntakeRegressionTest {
             assertEquals(listOf(remote), repo.getCardsSync(tagId = tagId).map { it.id })
             assertEquals(listOf(local), repo.getCardsSync(searchQuery = "正文深处的检索词").map { it.id })
             assertEquals(listOf(local), repo.getCardsSync(searchQuery = "本地标题").map { it.id })
+        }
+    }
+
+
+    @Test fun duplicateLinkInAnotherSourceIsExplainedAndAdoptedWithoutRefetch() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val repo = ArticleRepository(db)
+            val url = "https://example.com/state-of-the-art-2026"
+            val id = repo.insert(url = url, title = "简报里的同一篇文章", aiContent = "简报摘要",
+                status = "completed")
+            db.dailySatoriQueries.updateArticleSourceType("remote_news", 1L, id)
+            db.dailySatoriQueries.updateArticleOriginalMarkdownContent("保留下来的原始正文", 1L, id)
+            // The record owns the link but is not listed under 我的文章.
+            assertTrue(repo.getCardsSync().none { it.id == id })
+            val match = assertNotNull(repo.findIntakeMatch(url + "/"))
+            assertEquals(id, match.id)
+            assertFalse(match.inMyArticles)
+            assertEquals("远程新闻", match.originLabel)
+            assertTrue(match.hasBody)
+            // Keyword and pasted-URL search find it across scopes, while 收藏 still shows nothing.
+            assertEquals(listOf(id), repo.searchArticleMatches("简报里", 10).map { it.id })
+            assertEquals(listOf(id), repo.searchArticleMatches(url + "/", 10).map { it.id })
+            assertTrue(repo.getCardsSync(searchQuery = url + "/", favoritesOnly = true).isEmpty())
+            // Explicit save reuses the same row: original data kept, no second article, now listed.
+            val adopted = assertNotNull(repo.adoptIntakeIntoMyArticles(url))
+            assertEquals(id, adopted.id)
+            assertTrue(adopted.inMyArticles)
+            assertEquals(1, repo.getCardsSync().size)
+            assertEquals(listOf(id), repo.getCardsSync().map { it.id })
+            assertEquals("保留下来的原始正文", repo.getById(id)?.original_markdown_content)
+            assertEquals("简报摘要", repo.getById(id)?.ai_content)
+            assertEquals("completed", repo.getById(id)?.status)
+        }
+    }
+
+    @Test fun pastedUrlMatchesNormalizedArticleUrlEvenInsideShareText() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val repo = ArticleRepository(db)
+            val url = "https://example.com/state-of-ai/2026"
+            val id = repo.insert(url = url, title = "与网址无关的标题", aiContent = "正文里没有网址",
+                status = "completed")
+            // The URL is normally absent from title and body, so only the normalized URL can match it.
+            assertEquals(listOf(id), repo.getCardsSync(searchQuery = url).map { it.id })
+            assertEquals(listOf(id), repo.getCardsSync(searchQuery = url + "/").map { it.id })
+            assertEquals(listOf(id), repo.getCardsSync(searchQuery = "就是这个链接的 " + url + " 我准备保存的时候提示我链接已经存在").map { it.id })
+            assertTrue(repo.getCardsSync(favoritesOnly = true, searchQuery = url).isEmpty(),
+                "收藏范围不应收录非收藏文章")
+            // The active scope owns its own results: 收藏 can discover a non-favorite article, while the
+            // default scope must not repeat a row it already lists.
+            assertEquals(listOf(id), repo.searchArticleMatches(url, 10, favoritesOnly = true).map { it.id })
+            assertTrue(repo.searchArticleMatches(url, 10).isEmpty())
+            assertTrue(repo.getCardsSync(searchQuery = "别的关键词").isEmpty())
+            assertTrue(repo.searchArticleMatches("", 10).isEmpty(), "空查询不产生命中")
+        }
+    }
+
+    @Test fun unstarredArticleWithAFavoriteMappingStaysInTheFavoritesScope() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val repo = ArticleRepository(db)
+            val mapped = repo.insert(url = "https://example.com/mapped", title = "取消星标仍映射", isFavorite = 0)
+            val starred = repo.insert(url = "https://example.com/starred", title = "仍然星标", isFavorite = 1)
+            driver.execute(null, "INSERT INTO external_favorite_source(id, provider, account_id, display_name, created_at, updated_at) " +
+                "VALUES (1, 'x', 'one', 'One', 0, 0)", 0)
+            driver.execute(null, "INSERT INTO external_favorite_item(source_id, provider, external_id, article_id, " +
+                "favorited_at, first_seen_at, last_seen_at, created_at, updated_at) " +
+                "VALUES (1, 'x', 'fav', $mapped, 5, 0, 0, 0, 0)", 0)
+
+            // 收藏范围仍以星标为准（列表与搜索一致）。
+            assertEquals(listOf(starred), repo.getCardsSync(favoritesOnly = true).map { it.id })
+            assertEquals(listOf(starred), repo.getCardsSync(favoritesOnly = true, searchQuery = "仍然星标").map { it.id })
+            // 取消星标但仍保留映射的文章不能同时在收藏和补充范围消失：它由补充范围给出，可点开。
+            assertTrue(repo.getCardsSync(favoritesOnly = true, searchQuery = "映射").isEmpty())
+            assertEquals(listOf(mapped),
+                repo.searchArticleMatches("取消星标", limit = 5, favoritesOnly = true).map { it.id })
+            // 星标行不重复出现在补充范围。
+            assertTrue(repo.searchArticleMatches("仍然星标", limit = 5, favoritesOnly = true).isEmpty())
+        }
+    }
+
+    @Test fun crossScopeSearchExcludesTheActiveScopeBeforeApplyingTheLimit() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val repo = ArticleRepository(db)
+            // 25 newer in-scope favorites would consume any "fetch 25 then filter" window.
+            val favorites = (1..25).map { i ->
+                repo.insert(url = "https://example.com/fav-$i", title = "共同词 收藏 $i", isFavorite = 1)
+            }
+            val outside = repo.insert(url = "https://example.com/outside", title = "共同词 范围外", isFavorite = 0)
+
+            assertEquals(listOf(outside), repo.searchArticleMatches("共同词", limit = 5, favoritesOnly = true).map { it.id },
+                "当前范围必须在 SQL 内先排除，才应用 limit")
+            assertEquals(listOf(outside), repo.searchArticleMatches("共同词", limit = 1, favoritesOnly = true).map { it.id })
+            assertTrue(outside !in favorites)
+            assertTrue(favorites.none { it in repo.searchArticleMatches("共同词", limit = 5, favoritesOnly = true).map { hit -> hit.id } })
+        }
+    }
+
+    @Test fun favoriteOnlyLinkIsLocatedWithoutCreatingAnArticle() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val repo = ArticleRepository(db)
+            val url = "https://example.com/favorite-only"
+            driver.execute(null, "INSERT INTO external_favorite_source(id, provider, account_id, display_name, created_at, updated_at) " +
+                "VALUES (1, 'x', 'one', 'One', 0, 0)", 0)
+            driver.execute(null, "INSERT INTO external_favorite_item(source_id, provider, external_id, canonical_url, title, " +
+                "favorited_at, first_seen_at, last_seen_at, created_at, updated_at) VALUES (1, 'x', 'fav', '$url', '收藏里的文章', 5, 0, 0, 0, 0)", 0)
+            assertNull(repo.findIntakeMatch(url))
+            val favorite = assertNotNull(repo.findFavoriteLinkMatch(url + "/"))
+            assertEquals("收藏里的文章", favorite.title)
+            assertEquals(1L, favorite.sourceId)
+            assertTrue(repo.getCardsSync().isEmpty(), "只存在于收藏的链接不应伪造本机文章")
         }
     }
 

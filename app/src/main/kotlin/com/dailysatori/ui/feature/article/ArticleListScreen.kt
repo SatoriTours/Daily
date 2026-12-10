@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
@@ -46,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import com.dailysatori.shouldScrollToTopAfterArticleAdded
 import androidx.lifecycle.Lifecycle
@@ -247,7 +250,7 @@ private fun ArticleListBody(
     Box(modifier = Modifier.fillMaxSize().performanceContent(result, state.dataTrace)) {
         when {
             state.isLoading && state.articles.isEmpty() -> LoadingIndicator()
-            state.articles.isEmpty() -> EmptyState(
+            state.articles.isEmpty() && state.otherSourceHits.isEmpty() -> EmptyState(
                 modifier = Modifier.align(Alignment.Center),
                 icon = Icons.Default.FilterList,
                 title = "暂无文章",
@@ -288,6 +291,18 @@ private fun androidx.compose.foundation.layout.BoxScope.ArticleListItems(
                 onShareClick = { onShareClick(article.url) },
             )
         }
+        if (state.searchQuery.isNotBlank() && state.otherSourceHits.isNotEmpty()) {
+            item(key = "other-source-header", contentType = "otherHeader") {
+                OtherSourceHitsHeader(
+                    hasLocalMatches = state.articles.isNotEmpty(),
+                    count = state.otherSourceHits.size,
+                    more = state.otherSourceHitsMore,
+                )
+            }
+            items(state.otherSourceHits, key = { "other-" + it.id }, contentType = { "otherHit" }) { hit ->
+                OtherSourceHitRow(hit, onClick = { onArticleClick(hit.id) })
+            }
+        }
     }
     if (state.newArticlesAboveCount > 0) {
         ElevatedAssistChip(
@@ -295,6 +310,56 @@ private fun androidx.compose.foundation.layout.BoxScope.ArticleListItems(
             label = { Text("上方有 ${state.newArticlesAboveCount} 篇新文章") },
             modifier = Modifier.align(Alignment.TopCenter).offset(y = Spacing.s),
         )
+    }
+}
+
+/** The search keeps the active scope but must still reveal matches owned by the other scopes. */
+@Composable
+private fun OtherSourceHitsHeader(hasLocalMatches: Boolean, count: Int, more: Boolean) {
+    val base = if (hasLocalMatches) "其他范围也有 " + count + " 篇" else "当前范围没有匹配文章，其他范围有 " + count + " 篇"
+    Column(modifier = Modifier.fillMaxWidth().padding(top = Spacing.s)) {
+        Text(
+            text = if (more) base + "（仅列出部分）" else base,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = Spacing.s, bottom = Spacing.xs),
+        )
+    }
+}
+
+@Composable
+private fun OtherSourceHitRow(hit: com.dailysatori.data.repository.ArticleScopeHit, onClick: () -> Unit) {
+    val title = hit.aiTitle.orEmpty().ifBlank { hit.title.orEmpty() }.ifBlank { "无标题" }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(Radius.s),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+        ) {
+            Text(
+                text = hit.originLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "查看",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }
 

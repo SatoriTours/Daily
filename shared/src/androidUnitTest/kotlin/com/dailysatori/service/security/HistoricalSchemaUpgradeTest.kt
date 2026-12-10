@@ -543,6 +543,10 @@ class HistoricalSchemaUpgradeTest {
                 0,
             )
         }
+        if (version >= 66) {
+            driver.execute(null, "ALTER TABLE article ADD COLUMN origin_cloud_denied INTEGER NOT NULL DEFAULT 0", 0)
+            driver.execute(null, "ALTER TABLE assistant_turn ADD COLUMN response_policy_version INTEGER NOT NULL DEFAULT 0", 0)
+        }
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }

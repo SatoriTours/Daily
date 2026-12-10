@@ -173,19 +173,22 @@ internal class DatabaseSchemaUpgrade(
 
     companion object {
         private const val SPACE_RESERVE = 16L * 1024 * 1024
-        // V56-V60 only rewrote the news transport slots (including the added capability column). Keep
-        // this opt-in per target: a later schema must not inherit the shortcut for migrations that
-        // rewrite or discard other tables.
-        private const val NEWS_ONLY_TARGET = 64L
-        private val NEWS_ONLY_SOURCES = 56L..63L
+        // V56-V64 rewrote the news transport slots (including the added capability column); V65 adds
+        // one article column plus bounded, idempotent backfills. Keep this opt-in per target: a later
+        // schema must not inherit the shortcut for migrations that rewrite or discard other tables.
+        private const val NEWS_ONLY_TARGET = 66L
+        private val NEWS_ONLY_SOURCES = 56L..65L
         /**
          * The only tables V56-V62 touch; their constraints, references and rows are still verified.
          * V61 and V62 add one column each without rewriting any row.
          */
         private val NEWS_TABLES = setOf("remote_news_source", "content_source_link", "external_favorite_source")
         /**
-         * Tables the in-place path actually writes rows to: the news subscription and the
-         * schema_version setting. content_source_link is only created, which fires no trigger.
+         * Tables whose row writes the in-place path depends on: the news subscription and the
+         * schema_version setting. V65 clears checkpoints (an UPDATE that cannot fire the DELETE-only
+         * history guard). V66 backfills article provenance through columns no FTS trigger watches
+         * (they fire on title/ai_title/ai_content only), so it stays a bounded local write.
+         * content_source_link is only created, which fires no trigger.
          */
         private val IN_PLACE_WRITE_TABLES = setOf("remote_news_source", "external_favorite_source", "setting")
 

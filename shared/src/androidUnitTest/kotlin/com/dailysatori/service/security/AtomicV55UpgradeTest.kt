@@ -9,13 +9,14 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.*
 
 class AtomicV55UpgradeTest {
-    @Test fun canonicalV55CommitsOnlyQueuedIdentityAndVersionWithoutCopy() = fixture { root, db, key ->
-        val steps = mutableListOf<PreparationStep?>()
-        upgrade(root, db, key).upgrade(PreparationReporter { steps += it.current })
-        assertTrue(PreparationStep.COPY !in steps)
+    // This release adds columns the frozen V55 catalogue cannot reproduce, so canonical V55 inputs use
+    // the verified copy path. The shortcut itself stays pinned to the release that shipped it.
+    @Test fun canonicalV55UpgradePreservesQueuedIdentityVersionAndKey() = fixture { root, db, key ->
+        upgrade(root, db, key).upgrade()
         open(db).use { d ->
             assertEquals(listOf(articleTitleKey("Queued title"), ""), sqlStrings(d, "SELECT title_key FROM article_ai_job ORDER BY id"))
-            assertEquals(listOf("64"), sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'"))
+            assertEquals(listOf(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString()),
+                sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'"))
             assertEquals(listOf("untouched"), sqlStrings(d, "SELECT content FROM diary"))
         }
         assertEquals("original envelope", key.readText())
@@ -24,7 +25,8 @@ class AtomicV55UpgradeTest {
     @Test fun failureAfterBackfillAndVersionChangeRollsBackDdlDataAndVersion() = fixture { root, db, key ->
         var verified = false
         assertFails { upgrade(root, db, key, verify = { d ->
-            assertEquals(listOf("64"), sqlStrings(d,"SELECT value FROM setting WHERE key='schema_version'"))
+            assertEquals(listOf(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString()),
+                sqlStrings(d,"SELECT value FROM setting WHERE key='schema_version'"))
             verified = true
             error("injected failure before commit")
         }).upgrade() }
@@ -83,7 +85,7 @@ class AtomicV55UpgradeTest {
             assertEquals(listOf("ok"), sqlStrings(d, "PRAGMA integrity_check"))
             assertTrue(sqlStrings(d, "PRAGMA foreign_key_check").isEmpty())
         },
-        export: (SqlDriver, File) -> Unit = { _, _ -> error("unexpected candidate copy") }
+        export: (SqlDriver, File) -> Unit = { d, f -> d.execute(null, "VACUUM INTO '" + f.path.replace("'", "''") + "'", 0) }
     ) = DatabaseSchemaUpgrade(File(root,"install"), db, key, ::open, export, checkDatabase = verify)
 
     private fun fixture(block: (File, File, File) -> Unit) {
@@ -123,7 +125,8 @@ class AtomicV55UpgradeTest {
         @JvmStatic fun main(args: Array<String>) {
             val root = File(args.single())
             AtomicV55UpgradeTest().upgrade(root, File(root, "db"), File(root, "key"), verify = { d ->
-                check(sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'") == listOf("64"))
+                check(sqlStrings(d, "SELECT value FROM setting WHERE key='schema_version'") ==
+                    listOf(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString()))
                 check(sqlStrings(d, "SELECT title_key FROM article_ai_job WHERE state='queued'").single().isNotEmpty())
                 Runtime.getRuntime().halt(79)
             }).upgrade()

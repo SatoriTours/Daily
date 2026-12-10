@@ -24,11 +24,15 @@ import com.dailysatori.core.recording.DiaryRecordingOpenRequest
 import com.dailysatori.core.recording.DiaryRecordingService
 import com.dailysatori.ui.theme.DailySatoriTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
 
 class MainActivity : StartupActivity() {
+    /** Explicit single-owner handoff from the share receiver; consumed once after navigation is ready. */
+    private val pendingArticleId = MutableStateFlow<Long?>(null)
+
     override val useLaunchSplash = true
     override val waitsForHeadlineDraw: Boolean get() =
         (intent.action == null || intent.action == Intent.ACTION_MAIN) && intent.data == null && intent.extras?.isEmpty != false
@@ -41,12 +45,16 @@ class MainActivity : StartupActivity() {
         handleRecordingIntent(intent)
         handleReminderViewIntent(intent)
         handleReminderAiBatchViewIntent(intent)
+        consumeOpenArticleIntent(intent)
         com.dailysatori.core.sms.SmsOpenRequest.handle(intent)
         pruneOldAsyncTasks()
         enableEdgeToEdge()
         setContent {
             DailySatoriTheme {
-                DailySatoriApp()
+                DailySatoriApp(
+                    openArticleState = pendingArticleId,
+                    onOpenArticleConsumed = { id -> pendingArticleId.compareAndSet(id, null) },
+                )
                 LaunchedEffect(Unit) {
                     withContext(Dispatchers.IO) {
                         DiagnosticRecoveryReader.startupCompleted(File(noBackupFilesDir, "diagnostics"))
@@ -81,10 +89,18 @@ class MainActivity : StartupActivity() {
         handleRecordingIntent(intent)
         handleReminderViewIntent(intent)
         handleReminderAiBatchViewIntent(intent)
+        consumeOpenArticleIntent(intent)
         com.dailysatori.core.sms.SmsOpenRequest.handle(intent)
         lifecycleScope.launch(Dispatchers.IO) {
             DiagnosticRecoveryReader.startupCompleted(File(noBackupFilesDir, "diagnostics"))
         }
+    }
+
+    private fun consumeOpenArticleIntent(intent: Intent?) {
+        val id = intent?.getLongExtra(EXTRA_OPEN_ARTICLE, 0L)?.takeIf { it > 0 } ?: return
+        // Clear the extra first so a later recreation cannot replay the same navigation.
+        intent.removeExtra(EXTRA_OPEN_ARTICLE)
+        pendingArticleId.value = id
     }
 
     private fun handleOAuthIntent(intent: Intent?) {
@@ -176,7 +192,9 @@ class MainActivity : StartupActivity() {
         }
     }
 
-    private companion object {
+    companion object {
         const val TAG = "DailySatoriMain"
+        /** Explicit handoff used by the share receiver; private to the app's own activities. */
+        const val EXTRA_OPEN_ARTICLE = "com.dailysatori.extra.OPEN_ARTICLE_ID"
     }
 }

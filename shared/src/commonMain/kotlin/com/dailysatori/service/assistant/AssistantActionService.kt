@@ -30,6 +30,7 @@ class AssistantActionService(driver: SqlDriver, private val business: Repository
             require(!hasNegatedAssistantAction(safeInput, request.sourceQuote, request.kind)) { "negated_instruction" }
             if (request.kind == "article") {
                 require(request.urlRef in inputLinks(input) && request.sourceQuote.contains("[${request.urlRef}]")) { "article_quote_must_contain_input_link_handle" }
+                require(hasExplicitArticleSaveDirective(safeInput, request.sourceQuote)) { "article_save_not_authorized" }
                 val at = safeInput.indexOf("[${request.urlRef}]")
                 val nearby = safeInput.substring((at - 100).coerceAtLeast(0), (at + 100).coerceAtMost(safeInput.length))
                 require(!Regex("(不要|不用|无需|不必|不|别).{0,4}(保存|收录|收藏)|仅.{0,3}(询问|解释|分析)|do not save|don't save", RegexOption.IGNORE_CASE).containsMatchIn(nearby))

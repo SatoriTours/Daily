@@ -120,6 +120,18 @@ class PersistentAssistantConversation(
             inputContext.capture(accepted.id, context)
             accepted
         }
+        // Local-only lookup runs before the cloud gate: finding an article needs no model or consent.
+        val localReply = runCatching {
+            AssistantLocalLookup(store.connection, privacy, cloudEnabled = cloudConsent())
+                .answer(sessionId, turn.id, content)
+        }.getOrNull()
+        if (localReply != null && turns.completeLocally(
+                turn.id, localReply.text,
+                localReply.articles.map { AssistantReference("article", it.id.toString(), it.title) },
+            )) {
+            store.changed()
+            return requireNotNull(turns.get(turn.id))
+        }
         if (!cloudConsent()) {
             store.transaction {
                 store.exec("UPDATE assistant_turn SET requires_resume=1 WHERE id=? AND response_message_id IS NULL", turn.id)

@@ -44,6 +44,8 @@ internal data class AssistantSource(
     val order: String = "created_at",
     val expressions: Map<String, String> = emptyMap(),
     val parent: Pair<String, String>? = null,
+    /** Authenticated imports that are not proven public for cloud release. */
+    val cloudDenied: Boolean = false,
 ) {
     val numeric = numbers.split(' ').filter(String::isNotBlank).toSet()
     val fields = (text.split(' ') + numeric).filter(String::isNotBlank).toSet()
@@ -87,8 +89,10 @@ internal val assistantSources = listOf(
     AssistantSource("skill_config", text = "name description", numbers = "id enabled created_at updated_at"),
     AssistantSource("diary_attachment", text = "kind display_name mime_type transcript transcript_status knowledge_status",
         numbers = "id diary_id size_bytes duration_ms created_at updated_at", search = "transcript", content = "transcript", parent = "diary" to "diary_id"),
+    // Imported through an authenticated account: local private content, never cloud-releasable.
     AssistantSource("external_favorite_item", text = "title text author_name canonical_url import_status ai_status",
-        numbers = "id article_id source_id source_created_at favorited_at created_at updated_at", search = "title text author_name", content = "text"),
+        numbers = "id article_id source_id source_created_at favorited_at created_at updated_at", search = "title text author_name", content = "text",
+        cloudDenied = true),
     AssistantSource("external_favorite_source", text = "provider display_name status", numbers = "id enabled last_success_at created_at updated_at"),
     AssistantSource("remote_news_source", text = "name", numbers = "id enabled created_at updated_at"),
     AssistantSource("weekly_summary", text = "content status app_ideas week_start_date week_end_date", numbers = "id article_count diary_count viewpoint_count created_at updated_at",

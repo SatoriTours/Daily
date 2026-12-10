@@ -38,7 +38,7 @@ class AssistantBusinessCatalogTest {
             insert("weekly_summary", mapOf("content" to "检索哨兵总结"))
             insert("external_favorite_item", mapOf("text" to "检索哨兵收藏"))
             insert("idea_topic", mapOf("description" to "检索哨兵点子"))
-            val sources = listOf("article", "diary", "book", "book_viewpoint", "chat", "reminder", "weekly_summary", "external_favorite_item", "idea_topic")
+            val sources = listOf("article", "diary", "book", "book_viewpoint", "chat", "reminder", "weekly_summary", "idea_topic")
             for (source in sources) {
                 val rows = data.search("检索哨兵", listOf(source))["rows"]!!.jsonArray
                 assertEquals(1, rows.size, source)
@@ -46,6 +46,9 @@ class AssistantBusinessCatalogTest {
                 assertEquals(JsonPrimitive(true), data.read(source, id)["ok"], source)
                 assertEquals(1, data.aggregate(AssistantAggregate(source))["rows"]!!.jsonArray.single().jsonObject["count"]!!.jsonPrimitive.int)
             }
+            // Authenticated favorite imports are local private content, not a model data source.
+            assertTrue(data.search("检索哨兵", listOf("external_favorite_item"))["rows"]!!.jsonArray.isEmpty())
+            assertEquals(JsonPrimitive(false), data.read("external_favorite_item", "1")["ok"])
             insert("idea_topic_source", mapOf("topic_id" to "fixture", "original_topic_id" to "fixture", "source_type" to "diary", "source_record_id" to "1", "snapshot_id" to com.dailysatori.data.repository.IdeaSnapshots(com.dailysatori.shared.db.DailySatoriDatabase(driver)).intern("{}")))
             AssistantPrivacyRepository(driver).exclude("diary", "1")
             assertTrue(data.search("检索哨兵", listOf("idea_topic"))["rows"]!!.jsonArray.isEmpty())
