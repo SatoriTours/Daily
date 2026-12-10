@@ -122,13 +122,23 @@ class AssistantDataGateway(private val driver: SqlDriver) {
      * are unchanged, and redaction happens before paging.
      */
     private fun readArticleBody(spec: AssistantSource, id: String, offset: Int): JsonObject {
-        val sql = "SELECT CAST(r.original_markdown_content AS TEXT), CAST(r.ai_markdown_content AS TEXT), " +
-            "CAST(r.ai_content AS TEXT) FROM ${spec.table} r " +
+        // The reader-visible contract stays: newest cached translation, newest summary, then legacy
+        // AI Markdown, original and old summary. Each candidate is validated separately so a
+        // metadata-only or challenge newest entry falls through instead of blocking real prose, and
+        // the established "latest non-empty result wins" rule is kept for cached results.
+        val translation = "(SELECT ar.markdown FROM article_ai_source s JOIN article_ai_result ar ON ar.body_hash=s.body_hash " +
+            "WHERE s.article_id=r.id AND ar.kind='translation' AND ar.markdown<>'' " +
+            "ORDER BY ar.version DESC, ar.target ASC LIMIT 1)"
+        val summary = "(SELECT ar.markdown FROM article_ai_source s JOIN article_ai_result ar ON ar.body_hash=s.body_hash " +
+            "WHERE s.article_id=r.id AND ar.kind='summary' AND ar.markdown<>'' " +
+            "ORDER BY ar.version DESC, ar.target ASC LIMIT 1)"
+        val sql = "SELECT CAST($translation AS TEXT), CAST($summary AS TEXT), CAST(r.ai_markdown_content AS TEXT), " +
+            "CAST(r.original_markdown_content AS TEXT), CAST(r.ai_content AS TEXT) FROM ${spec.table} r " +
             "WHERE CAST(r.id AS TEXT) = ? AND ${exclusions(spec)} LIMIT 1"
         val cells = rows(sql, listOf(TextArgument(id))) { cursor ->
-            listOf(cursor.getString(0), cursor.getString(1), cursor.getString(2))
+            listOf(cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3), cursor.getString(4))
         }.singleOrNull() ?: return failure("not_found")
-        val body = com.dailysatori.data.repository.ArticleBodyText.usableBody(cells[0], cells[1], cells[2])
+        val body = cells.firstOrNull { com.dailysatori.data.repository.ArticleBodyText.isReadableBody(it) }
         val safe = body?.let { redactor.snapshot()(it) }
         val hasMore = safe != null && offset.toLong() + READ_SIZE < safe.length
         return buildJsonObject {

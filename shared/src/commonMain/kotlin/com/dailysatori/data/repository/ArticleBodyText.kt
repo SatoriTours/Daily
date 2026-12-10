@@ -36,6 +36,14 @@ object ArticleBodyText {
         return CHALLENGE_PAGE.containsMatchIn(value)
     }
 
+    /**
+     * True when a single candidate would be readable prose: non-blank, not source metadata and not a
+     * challenge/error page. Used by the model read path, which walks candidates in the established
+     * reader-visible order instead of collapsing them with one COALESCE.
+     */
+    fun isReadableBody(text: String?): Boolean =
+        !text.isNullOrBlank() && !isMetadataOnly(text) && !isChallengeOrErrorPage(text)
+
     /** First column with real prose; null when every column is blank or only metadata. */
     fun usableBody(originalMarkdown: String?, aiMarkdown: String?, aiContent: String?): String? =
         listOf(originalMarkdown, aiMarkdown, aiContent)

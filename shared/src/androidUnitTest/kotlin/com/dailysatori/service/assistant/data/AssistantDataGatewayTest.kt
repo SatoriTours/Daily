@@ -144,6 +144,37 @@ class AssistantDataGatewayTest {
         }
     }
 
+
+    @Test
+    fun metadataOnlyNewestCachedResultFallsThroughToTheNextReadableCandidate() = runBlocking<Unit> {
+        withGateway { data, driver ->
+            driver.execute(null, "INSERT INTO article(id,title,ai_content,ai_markdown_content,original_markdown_content," +
+                "created_at,updated_at) VALUES (7,'标题','旧摘要','真正的正文段落。','原文段落',1,1)", 0)
+            driver.execute(null, "INSERT INTO article_ai_source(article_id,body_hash,body_kind,cache_hits) " +
+                "VALUES (7,'hash','remote',0)", 0)
+            // The newest cached translation is only source metadata: it must not hide the readable body.
+            insertResult(driver, "translation", 9, "Article URL: https://example.com/x\nPoints: 12 # Comments: 3")
+            assertEquals("真正的正文段落。", articleContent(data, 7))
+            // A challenge page is not a body either.
+            insertResult(driver, "translation", 10, "Just a moment... Enable JavaScript and cookies to continue.")
+            assertEquals("真正的正文段落。", articleContent(data, 7))
+            // A newer real translation still wins over the legacy columns.
+            insertResult(driver, "translation", 11, "最新合格译文段落。")
+            assertEquals("最新合格译文段落。", articleContent(data, 7))
+            // Every candidate unusable -> empty content with the metadata marker, never a fake body.
+            driver.execute(null, "DELETE FROM article_ai_result WHERE body_hash='hash' AND markdown='最新合格译文段落。'", 0)
+            driver.execute(null, "UPDATE article SET ai_markdown_content='', original_markdown_content='', " +
+                "ai_content='Points: 1' WHERE id=7", 0)
+            insertResult(driver, "summary", 1, "Comments URL: https://example.com/c")
+            val empty = data.read("article", "7")
+            assertEquals("", empty["content"]!!.jsonPrimitive.content)
+            assertTrue(empty["metadata_only"]!!.jsonPrimitive.boolean)
+            // Exclusions still win over any readable content.
+            AssistantPrivacyRepository(driver).exclude("article", "7")
+            assertEquals("not_found", data.read("article", "7")["error"]!!.jsonPrimitive.content)
+        }
+    }
+
     @Test
     fun opportunityItemsExposeAnalysisTextOnlyAndHonourDefaultPrivacy() = runBlocking<Unit> {
         withGateway { data, driver ->
