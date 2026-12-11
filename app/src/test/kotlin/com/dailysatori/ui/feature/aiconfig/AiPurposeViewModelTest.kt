@@ -34,6 +34,30 @@ class AiPurposeViewModelTest {
         override fun isEncrypted(value: String): Boolean = false
     }
 
+    private companion object {
+        /**
+         * The shared test JVM may have triggered DriverManager's one-time driver scan from another
+         * (later discarded) class loader, which makes a later jdbc:sqlite connection fail with
+         * "No suitable driver". Register the test-classpath driver for both loaders once per class,
+         * mirroring the existing concurrency probes.
+         */
+        init {
+            val loaders = listOfNotNull(ClassLoader.getSystemClassLoader(), AiPurposeViewModelTest::class.java.classLoader)
+                .distinct()
+            val failures = loaders.mapNotNull { loader ->
+                runCatching {
+                    java.sql.DriverManager.registerDriver(
+                        Class.forName("org.sqlite.JDBC", true, loader)
+                            .getDeclaredConstructor().newInstance() as java.sql.Driver,
+                    )
+                }.exceptionOrNull()
+            }
+            check(failures.size < loaders.size) {
+                "无法为 jdbc:sqlite 注册 JDBC 驱动：" + failures.joinToString { it.toString() }
+            }
+        }
+    }
+
     private fun insertConfig(
         repo: AIConfigRepository,
         provider: String,
@@ -49,9 +73,16 @@ class AiPurposeViewModelTest {
     private fun withViewModel(
         block: suspend (AiPurposeViewModel, AIConfigRepository, DailySatoriDatabase) -> Unit,
     ) = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        // Build the database before installing the test main dispatcher, so a driver failure can never
+        // leak a scheduler into the rest of the forked JVM.
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
-        DailySatoriDatabase.Schema.create(driver)
+        try {
+            DailySatoriDatabase.Schema.create(driver)
+        } catch (error: Exception) {
+            driver.close()
+            throw error
+        }
+        Dispatchers.setMain(UnconfinedTestDispatcher())
         val db = DailySatoriDatabase(driver)
         val repo = AIConfigRepository(db)
         var vm: AiPurposeViewModel? = null
