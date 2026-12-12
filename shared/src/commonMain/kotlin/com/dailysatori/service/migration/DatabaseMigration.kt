@@ -1412,15 +1412,17 @@ class DatabaseMigration(
         try {
             addColumnIfMissing("article", "origin_cloud_denied", "INTEGER NOT NULL DEFAULT 0")
             addColumnIfMissing("assistant_turn", "response_policy_version", "INTEGER NOT NULL DEFAULT 0")
-            // Only provable origins are marked; an unclear legacy row keeps its previous behaviour.
+            // Gather IDs from covering indexes first: scanning article decrypts pages containing
+            // large bodies even for unrelated local rows. IN deduplicates overlapping origins.
             runSql(
-                "UPDATE article SET origin_cloud_denied = 1 WHERE origin_cloud_denied = 0 AND (" +
-                    "source_type IN ('remote_news','hot_news') " +
-                    "OR EXISTS (SELECT 1 FROM remote_article_sync_item s WHERE s.article_id = article.id) " +
-                    "OR EXISTS (SELECT 1 FROM external_favorite_item f WHERE f.article_id = article.id) " +
-                    "OR EXISTS (SELECT 1 FROM unified_news_source u JOIN unified_news_summary n ON n.id = u.summary_id " +
-                    "WHERE u.source_type IN ('hot_news','remote_article') AND u.source_url IS NOT NULL " +
-                    "AND CAST(rtrim(substr(u.source_url,1,instr(u.source_url || '#','#') - 1),'/') AS TEXT) = article.url))",
+                "UPDATE article SET origin_cloud_denied = 1 WHERE origin_cloud_denied = 0 AND id IN (" +
+                    "SELECT id FROM article WHERE source_type IN ('remote_news','hot_news') " +
+                    "UNION ALL SELECT article_id FROM remote_article_sync_item " +
+                    "UNION ALL SELECT article_id FROM external_favorite_item " +
+                    "UNION ALL SELECT a.id FROM article a WHERE a.url IS NOT NULL AND EXISTS (" +
+                        "SELECT 1 FROM unified_news_source u JOIN unified_news_summary n ON n.id = u.summary_id " +
+                        "WHERE u.source_type IN ('hot_news','remote_article') AND u.source_url IS NOT NULL " +
+                        "AND CAST(rtrim(substr(u.source_url,1,instr(u.source_url || '#','#') - 1),'/') AS TEXT) = a.url))",
             )
         } catch (error: Exception) {
             log.e(error) { "Migration V65 -> V66: origin provenance and reply policy" }

@@ -26,27 +26,42 @@ object I18nFlatBundle {
 
     fun decode(bundle: String): Map<String, Any> {
         val root = LinkedHashMap<String, Any>()
-        for (line in bundle.lineSequence()) {
-            if (line.isEmpty()) continue
-            val separator = line.indexOf(SEPARATOR)
-            require(separator > 0) { "Invalid translation row" }
-            val parts = unescape(line.substring(0, separator)).split('.')
-            require(parts.none { it.isEmpty() }) { "Empty translation key" }
-            var current: MutableMap<String, Any> = root
-            for (part in parts.dropLast(1)) {
-                val existing = current[part]
-                current = if (existing is MutableMap<*, *>) {
-                    @Suppress("UNCHECKED_CAST")
-                    existing as MutableMap<String, Any>
-                } else {
-                    require(existing == null) { "Conflicting translation keys" }
-                    LinkedHashMap<String, Any>().also { current[part] = it }
-                }
+        // The shipped 1,700+ strings share about 80 groups. Resolve each parent path only once.
+        val groups = mutableMapOf<String, MutableMap<String, Any>>()
+        val text = if ('\r' in bundle) bundle.replace("\r\n", "\n").replace('\r', '\n') else bundle
+        var start = 0
+        while (start < text.length) {
+            val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+            val row = start
+            start = end + 1
+            if (row == end) continue
+            val separator = text.indexOf(SEPARATOR, row)
+            require(separator > row && separator < end) { "Invalid translation row" }
+            val key = unescape(text.substring(row, separator))
+            val dot = key.lastIndexOf('.')
+            val leaf = key.substring(dot + 1)
+            require(leaf.isNotEmpty()) { "Empty translation key" }
+            val group = if (dot < 0) root else {
+                val prefix = key.substring(0, dot)
+                groups.getOrPut(prefix) { resolveGroup(root, prefix) }
             }
-            require(current.put(parts.last(), unescape(line.substring(separator + 1))) == null) { "Duplicate translation key" }
+            val value = unescape(text.substring(separator + 1, end))
+            require(group.put(leaf, value) == null) { "Duplicate translation key" }
         }
         require(root.isNotEmpty()) { "Empty translation bundle" }
         return root
+    }
+
+    private fun resolveGroup(root: MutableMap<String, Any>, prefix: String): MutableMap<String, Any> {
+        var group = root
+        for (part in prefix.split('.')) {
+            require(part.isNotEmpty()) { "Empty translation key" }
+            val child = group.getOrPut(part) { LinkedHashMap<String, Any>() }
+            require(child is MutableMap<*, *>) { "Conflicting translation keys" }
+            @Suppress("UNCHECKED_CAST")
+            group = child as MutableMap<String, Any>
+        }
+        return group
     }
 
     private fun escape(value: String): String = buildString(value.length) {

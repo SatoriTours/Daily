@@ -64,11 +64,11 @@ internal class DatabaseSchemaUpgrade(
                     progress.run(MIGRATE) { CanonicalV55Upgrade.apply(source, ::verifyInstalled) }
                     return
                 }
-                // A known local release rewrites only the news transport slots. Migrate the installed
-                // file inside the migration transaction instead of copying the whole database and
-                // reporting preparation steps. Unknown shapes and forced full checks keep the safe path.
-                if (sourceSchema != null && !fullCheck && !progress.started && knownLocalUpgrade(source, sourceSchema)) {
-                    upgradeInPlace(source, sourceSchema)
+                // Known releases can upgrade in place. This can still take time, e.g. the v66
+                // article provenance backfill. Unknown shapes and forced checks keep the copy path.
+                val localVersion = sourceSchema
+                if (localVersion != null && !fullCheck && !progress.started && knownLocalUpgrade(source, localVersion)) {
+                    progress.run(MIGRATE) { upgradeInPlace(source, localVersion) }
                     return
                 }
                 progress.run(CHECK_SOURCE) {

@@ -18,6 +18,68 @@ import org.junit.Assume.assumeTrue
 
 /** Uses the actual pre-refactor DDL, not current generated tables relabelled as version 38. */
 class HistoricalSchemaUpgradeTest {
+    @Test fun v65BackfillLooksUpOnlyProvenArticlesWithoutScanningBodies() = fixture(false) { _, db, _ ->
+        jdbc(db).use { driver ->
+            advanceHistoricalTo(driver, 65)
+            driver.execute(null, """
+                INSERT INTO article(id,url,source_type,created_at,updated_at) VALUES
+                (1,'https://示例/新闻','manual',1,1),(2,'https://示例/新闻/','local',1,1),
+                (3,'https://example.com/other','local',1,1),(4,NULL,'local',1,1),
+                (5,NULL,'remote_news',1,1),(6,'https://example.com/hot','hot_news',1,1),
+                (7,'https://example.com/remote','local',1,1),(8,'https://example.com/local','manual',1,1),
+                (9,'https://example.com/synced','local',1,1)
+            """.trimIndent(), 0)
+            driver.execute(null, "INSERT INTO remote_news_source(id,name,base_url,api_token,created_at,updated_at) " +
+                "VALUES (1,'feed','https://example.com','',1,1)", 0)
+            driver.execute(null, "INSERT INTO remote_article_sync_item(remote_source_id,remote_article_id,article_id," +
+                "source_date,first_seen_at,last_seen_at) VALUES (1,5,9,'d',1,1)", 0)
+            driver.execute(null, """
+                INSERT INTO unified_news_summary(id,summary_date,window_key,window_start_ms,window_end_ms,
+                    title,content,status,created_at,updated_at) VALUES (1,'d','k',0,1,'t','c','ok',1,1)
+            """.trimIndent(), 0)
+            driver.execute(null, """
+                INSERT INTO unified_news_source(summary_id,ref_key,source_type,source_url,title,summary) VALUES
+                (1,'a','hot_news','https://示例/新闻///#片段','t','s'),
+                (1,'b','remote_article','https://示例/新闻','t','s'),
+                (1,'c','remote_article','https://example.com/remote/#新闻','t','s'),
+                (1,'d','local','https://example.com/local','t','s'),(1,'e','hot_news',NULL,'t','s')
+            """.trimIndent(), 0)
+
+            val plan = mutableListOf<String>()
+            val observed = object : SqlDriver by driver {
+                override fun execute(identifier: Int?, sql: String, parameters: Int,
+                    binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<Long> {
+                    if (sql.startsWith("UPDATE article SET origin_cloud_denied")) {
+                        driver.executeQuery(null, "EXPLAIN QUERY PLAN $sql", { cursor ->
+                            while (cursor.next().value) plan += checkNotNull(cursor.getString(3))
+                            QueryResult.Value(Unit)
+                        }, 0)
+                    }
+                    return driver.execute(identifier, sql, parameters, binders)
+                }
+            }
+            migrate(observed)
+            assertEquals(listOf("1", "5", "6", "7", "9"), sqlStrings(driver,
+                "SELECT id FROM article WHERE origin_cloud_denied=1 ORDER BY id"))
+            assertTrue(plan.any { "SEARCH article USING INTEGER PRIMARY KEY" in it }, plan.toString())
+            assertTrue(plan.any { "COVERING INDEX" in it && "url" in it }, plan.toString())
+            assertTrue(plan.any { "SEARCH" in it && "idx_unified_news_source_normalized_url" in it }, plan.toString())
+        }
+    }
+
+    @Test fun historicalV65ReportsInPlaceUpgradeAndReopensWithoutMigration() = fixture { root, db, key ->
+        jdbc(db).use { advanceHistoricalTo(it, 65) }
+        val upgrade = upgrade(root, db, key, export = { _, _ -> error("v65 should upgrade in place") })
+        val progress = mutableListOf<PreparationProgress>()
+        upgrade.upgrade(PreparationReporter(progress::add))
+        assertEquals(listOf(PreparationProgress(PreparationStep.MIGRATE, emptyList())), progress)
+        jdbc(db).use { driver ->
+            assertEquals(DatabaseConfig.currentSchemaVersion.toString(), settings(driver).get(SettingKeys.schemaVersion))
+            assertDomains(driver)
+        }
+        upgrade.upgrade(PreparationReporter { error("Reopening a current database should be silent") })
+    }
+
     @Test fun authenticVersion35RunsTheOlderMigrationChainWithoutLosingDomains() {
         for (missing in listOf(false, true)) fixture(historicalVersion = 35) { root, db, key ->
             val drafts = jdbc(db).use { driver ->

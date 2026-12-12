@@ -27,14 +27,17 @@ internal fun StartupScreen(state: StartupState, progress: PreparationProgress?, 
             ) {
                 val current = progress?.current
                 val rolledBack = progress?.rolledBack == true
-                val label = if (!failed && progress != null && current != null)
-                    stringResource(R.string.startup_step, progress.completed.size + 1)
-                else stringResource(R.string.startup_preparing)
-                Text(label, style = AppTypography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                if (failed || progress != null) {
+                    val label = if (!failed && progress != null && current != null)
+                        stringResource(R.string.startup_step, progress.completed.size + 1)
+                    else stringResource(R.string.startup_preparing)
+                    Text(label, style = AppTypography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
                 val title = when {
                     failed -> R.string.startup_failed
                     rolledBack -> R.string.startup_rolled_back
                     current != null -> current.label
+                    progress == null -> R.string.startup_loading
                     else -> R.string.startup_checking
                 }
                 Text(stringResource(title), style = AppTypography.headlineSmall,
@@ -49,8 +52,10 @@ internal fun StartupScreen(state: StartupState, progress: PreparationProgress?, 
                         recent.joinToString(stringResource(R.string.startup_separator))),
                         style = AppTypography.bodyMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
-                Text(stringResource(if (failed) R.string.startup_failed_description else R.string.startup_preparing_description),
-                    style = AppTypography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (failed || progress != null) {
+                    Text(stringResource(if (failed) R.string.startup_failed_description else R.string.startup_preparing_description),
+                        style = AppTypography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (failed) {
                     Button(onClick = onRetry) { Text(stringResource(R.string.startup_retry)) }
                     TextButton(onClick = onDiagnostics) { Text(stringResource(R.string.startup_diagnostics)) }

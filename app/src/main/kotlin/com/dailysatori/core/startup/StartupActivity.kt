@@ -3,6 +3,9 @@ package com.dailysatori.core.startup
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,8 +20,10 @@ import com.dailysatori.DailySatoriApplication
 import com.dailysatori.DiagnosticRecoveryActivity
 import com.dailysatori.core.service.I18nInitializer
 import com.dailysatori.ui.theme.DailySatoriTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
-import android.view.ViewTreeObserver
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 
 /** No business DI, locale lookup or saved-state consumer runs before the database is ready. */
@@ -56,20 +61,33 @@ abstract class StartupActivity : ComponentActivity() {
             if (splashScreen == null) retainLaunchWindow()
             lifecycleScope.launch {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    combine(appStartup.state, appStartup.dataPreparation) { state, preparing ->
-                        state to preparing
-                    }.collect { (state, preparing) ->
-                        when {
-                            state == StartupState.Ready -> openBusiness(savedInstanceState)
-                            !startupShown && (preparing != null || state == StartupState.Failed) -> {
-                                startupShown = true
-                                showStartup()
-                            }
-                        }
-                    }
+                    observeStartup(savedInstanceState)
                 }
             }
         }
+    }
+
+    private suspend fun observeStartup(savedInstanceState: Bundle?) {
+        if (businessReady) return
+        // The first process start after installation can spend most of this budget before onCreate.
+        // Delay only the loading UI, never readiness, failures or copy / recovery progress.
+        val slowStart = flow {
+            val remaining = LOADING_THRESHOLD_MS - (SystemClock.uptimeMillis() - Process.getStartUptimeMillis())
+            if (remaining > 0) {
+                emit(false)
+                delay(remaining)
+            }
+            emit(true)
+        }
+        combine(appStartup.state, appStartup.dataPreparation, slowStart) { state, progress, slow ->
+            state to (slow || progress?.inPlaceUpgrade == false || state == StartupState.Failed)
+        }.takeWhile { (state, _) -> state != StartupState.Ready }.collect { (_, showFeedback) ->
+            if (showFeedback && shouldRetainLaunchWindow && !appStartup.isReady) {
+                startupShown = true
+                showStartup()
+            }
+        }
+        openBusiness(savedInstanceState)
     }
 
     /** Keep the launch window for ordinary initialization; do not flash a migration page. */
@@ -154,6 +172,7 @@ abstract class StartupActivity : ComponentActivity() {
     protected abstract fun onStartupReady(savedInstanceState: Bundle?)
 
     private companion object {
+        const val LOADING_THRESHOLD_MS = 800L
         const val PENDING_INTENT = "startup.pending_intent"
         const val PENDING_INTENTS = "startup.pending_intents"
     }

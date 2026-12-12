@@ -4,6 +4,7 @@
     <string name="startup_rollback_unconfirmed">File recovery could not be confirmed.</string>
     <string name="startup_step">Data preparation · Step %1$d</string>
     <string name="startup_checking">Check startup requirements</string>
+    <string name="startup_loading">Opening Daily Satori</string>
     <string name="startup_completed">%1$d completed · Latest: %2$s</string>
     <string name="startup_separator">" · "</string>
     <string name="startup_check_source">Check the original database</string>

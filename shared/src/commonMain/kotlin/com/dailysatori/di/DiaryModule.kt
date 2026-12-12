@@ -52,7 +52,11 @@ internal val diaryModule = module {
     }
     single { DiaryMonthSummaryRepository(get()) }
     single { DiaryThoughtRepository(get()) }
-    single { DiaryThoughtGenerator(diaryAssistantCompletion(get(), get(), AiPurpose.REFLECTION)) }
+    single {
+        // Observing thought state must not wait for the network stack used by generation.
+        val complete by lazy { diaryAssistantCompletion(get(), get(), AiPurpose.REFLECTION) }
+        DiaryThoughtGenerator { prompt, system -> complete(prompt, system) }
+    }
     single { DiaryThoughtService(get(), get(), get()) }
     single { DiaryThoughtChatContextProvider(get(), get()) }
     single {

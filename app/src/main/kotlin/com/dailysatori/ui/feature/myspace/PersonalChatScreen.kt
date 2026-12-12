@@ -41,9 +41,10 @@ data class PersonalChatState(val loading: Boolean = true, val label: String = ""
 class PersonalChatViewModel(
     private val thoughts: DiaryThoughtRepository,
     private val provider: DiaryThoughtChatContextProvider,
-    private val opportunities: NewsOpportunityService,
+    opportunities: Lazy<NewsOpportunityService>,
     private val dataGateway: AssistantDataGateway? = null,
 ) : ViewModel() {
+    private val opportunities by opportunities
     private val _state = MutableStateFlow(PersonalChatState())
     val state = _state.asStateFlow()
     private var loaded: Pair<String, String>? = null

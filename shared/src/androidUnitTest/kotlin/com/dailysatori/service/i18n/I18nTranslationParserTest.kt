@@ -7,11 +7,22 @@ import com.charleskorn.kaml.YamlScalar
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /** The fast startup reader must never disagree with the YAML parser it replaces. */
 class I18nTranslationParserTest {
+    @Test fun adjacentAndRevisitedKeyGroupsPreserveEscapesAndRejectConflicts() {
+        assertEquals(
+            mapOf("a" to mapOf("b" to mapOf("x" to "1", "y" to "2", "z" to "三\n四")), "c" to "3"),
+            I18nFlatBundle.decode("a.b.x\t1\r\na.b.y\t2\nc\t3\na.b.z\t三\\n四"),
+        )
+        for (bad in listOf("a.\t1", ".a\t1", "a..b\t1", "a.b\t1\na.b\t2", "a\t1\na.b\t2", "a.b\t1\na\t2")) {
+            assertFailsWith<IllegalArgumentException> { I18nFlatBundle.decode(bad) }
+        }
+    }
+
     @Test fun fastReaderMatchesYamlParserForShippedResources() {
         val files = listOf(
             "../app/src/main/assets/i18n/zh.yaml",

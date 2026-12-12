@@ -10,6 +10,8 @@ enum class PreparationStep {
 /** A settled rollback has no operation in flight, including when startup subsequently fails. */
 data class PreparationProgress(val current: PreparationStep?, val completed: List<PreparationStep>) {
     val rolledBack: Boolean get() = current == null && completed.lastOrNull() == PreparationStep.ROLLBACK
+    // Only in-place upgrades start directly at MIGRATE; retain this distinction through OPEN_APP.
+    val inPlaceUpgrade: Boolean get() = (completed.firstOrNull() ?: current) == PreparationStep.MIGRATE
 }
 
 /** Confined to one bootstrap attempt and its initialization lock. Never includes paths or data. */

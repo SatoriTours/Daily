@@ -5,10 +5,11 @@ import app.cash.sqldelight.db.SqlDriver
 /** Candidate-only recovery of known secondary DDL, never authoritative tables or history rows. */
 internal object DatabaseSchemaRepair {
     fun repair(driver: SqlDriver, version: Long) {
-        DatabaseSchemaInventory.validateColumns(driver, version, includeProjection = false)
         val missing = DatabaseSchemaInventory.missingObjects(driver, version)
         check(missing.keys.none { it.startsWith("table:") }) { "数据库业务表缺失，保留原库" }
+        // Each migration caller validates the full schema next. Only repair writes need a preflight.
         if (missing.isEmpty()) return
+        DatabaseSchemaInventory.validateColumns(driver, version, includeProjection = false)
         val legacy = legacyTriggers(version)
         // Views precede triggers that use them. Index creation still enforces uniqueness.
         missing.entries.sortedBy { if (it.key.startsWith("view:")) 0 else 1 }.forEach { (name, sql) ->

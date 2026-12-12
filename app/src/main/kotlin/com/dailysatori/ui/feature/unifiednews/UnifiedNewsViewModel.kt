@@ -143,19 +143,26 @@ class UnifiedNewsViewModel(
     private val settingRepo: SettingRepository,
     private val asyncTaskRepo: AsyncTaskRepository,
     private val asyncTaskScheduler: AsyncTaskScheduler,
-    private val remoteNewsService: RemoteNewsService,
+    remoteNewsService: Lazy<RemoteNewsService>,
     private val remoteNewsSourceRepo: RemoteNewsSourceRepository,
     private val externalFavoriteSourceRepo: ExternalFavoriteSourceRepository,
     private val articleRepo: ArticleRepository,
     private val remoteArticleSyncRepo: RemoteArticleSyncRepository,
-    private val remoteArticleSyncService: RemoteArticleSyncService,
+    remoteArticleSyncService: Lazy<RemoteArticleSyncService>,
     private val remoteArticleFavoriteService: RemoteArticleFavoriteService,
     private val postProcessingScheduler: ArticlePostProcessingScheduler,
-    private val hotNews: HotNewsService,
-    private val webpageParser: WebpageParserService,
-    private val newsArticleQueue: UnifiedNewsArticleQueue,
+    hotNews: Lazy<HotNewsService>,
+    webpageParser: Lazy<WebpageParserService>,
+    newsArticleQueue: Lazy<UnifiedNewsArticleQueue>,
     private val isDebugBuild: Boolean = false,
 ) : ViewModel() {
+    // The default headline feed reads local summaries. Resolve network, parser and queue services
+    // only for the features that use them, rather than during first composition.
+    private val remoteNewsService by remoteNewsService
+    private val remoteArticleSyncService by remoteArticleSyncService
+    private val hotNews by hotNews
+    private val webpageParser by webpageParser
+    private val newsArticleQueue by newsArticleQueue
     private val sourceArticleLoader = UnifiedNewsSourceArticleLoader(remoteNewsSourceRepo, remoteArticleSyncRepo)
     private val _state = MutableStateFlow(UnifiedNewsState())
     val state: StateFlow<UnifiedNewsState> = _state.asStateFlow()

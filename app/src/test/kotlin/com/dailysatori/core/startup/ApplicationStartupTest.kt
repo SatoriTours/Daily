@@ -66,6 +66,64 @@ class ApplicationStartupTest {
     }
 
     @Test
+    fun slowPreparationWithoutProgressReleasesSplashButKeepsBusinessClosed() {
+        val controller = Robolectric.buildActivity(SplashWaitingStartupActivity::class.java, request("slow"))
+            .create().start().resume()
+        val activity = controller.get()
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        assertTrue(activity.waitingShown, "A slow open must not leave the launch window up indefinitely")
+        assertFalse(activity.findViewById<android.view.View>(android.R.id.content).viewTreeObserver.dispatchOnPreDraw())
+        assertTrue(activity.handled.isEmpty())
+        completePreparation()
+        assertEquals(listOf("slow"), activity.handled)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun slowProcessStartDoesNotRestartTheLoadingDeadlineWhenActivityAttaches() {
+        assertTrue(app.entered.await(3, TimeUnit.SECONDS))
+        shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS)
+        val controller = Robolectric.buildActivity(SplashWaitingStartupActivity::class.java, request("late"))
+            .create().start().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(controller.get().waitingShown, "Count the wait before the first Activity can start")
+        assertTrue(controller.get().handled.isEmpty())
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun quickInPlaceUpgradeAndOpenDoNotFlashPreparation() {
+        app.startup.reportPreparation(PreparationProgress(PreparationStep.MIGRATE, emptyList()))
+        val controller = Robolectric.buildActivity(SplashWaitingStartupActivity::class.java, request("quick"))
+            .create().start().resume()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        app.startup.reportPreparation(PreparationProgress(PreparationStep.OPEN_APP, listOf(PreparationStep.MIGRATE)))
+        shadowOf(Looper.getMainLooper()).idle()
+        completePreparation()
+        assertEquals(listOf("quick"), controller.get().handled)
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        assertFalse(controller.get().waitingShown)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun slowInPlaceUpgradeOnlyShowsWhileStarted() {
+        val controller = Robolectric.buildActivity(WaitingStartupActivity::class.java, request("upgrade"))
+            .create().start().resume()
+        controller.pause().stop()
+        app.startup.reportPreparation(PreparationProgress(PreparationStep.MIGRATE, emptyList()))
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        assertFalse(controller.get().waitingShown)
+        controller.restart().start().resume()
+        shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+        assertTrue(controller.get().waitingShown)
+        assertTrue(controller.get().handled.isEmpty())
+        completePreparation()
+        assertEquals(listOf("upgrade"), controller.get().handled)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
     fun destroyedActivityDoesNotKeepRetainedSplashWindowBlocked() {
         assertDestroyedActivityReleasesWindow(SplashWaitingStartupActivity::class.java)
     }

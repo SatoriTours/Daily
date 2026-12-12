@@ -91,6 +91,7 @@ fun DailySatoriApp(
     }
 
     LaunchedEffect(Unit) {
+        (context.applicationContext as? DailySatoriApplication)?.awaitForegroundContent()
         upgradeViewModel.checkUpdateAutomatically()
     }
 

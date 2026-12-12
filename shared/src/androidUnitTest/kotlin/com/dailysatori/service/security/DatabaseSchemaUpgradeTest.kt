@@ -136,7 +136,7 @@ class DatabaseSchemaUpgradeTest {
 
     @Test fun knownV57UpgradeRunsInPlaceWithoutCopyOrPreparationPage() = newsFixture(57) { root, db, key ->
         upgrade(root, db, key, export = { _, _ -> error("local upgrade must not copy the database") })
-            .upgrade(PreparationReporter { error("local upgrade must not show preparation steps") })
+            .upgrade(PreparationReporter { assertTrue(it.inPlaceUpgrade, "Do not force a preparation page") })
         jdbc(db).use { driver ->
             assertEquals(DatabaseConfig.currentSchemaVersion.toString(), settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("rss|https://rss.example/feed|legacy-rss||", "rss|https://open.example/feed|||"),
@@ -148,7 +148,7 @@ class DatabaseSchemaUpgradeTest {
 
     @Test fun knownV58UpgradeRunsInPlaceWithoutCopyOrPreparationPage() = newsFixture(58) { root, db, key ->
         upgrade(root, db, key, export = { _, _ -> error("local upgrade must not copy the database") })
-            .upgrade(PreparationReporter { error("local upgrade must not show preparation steps") })
+            .upgrade(PreparationReporter { assertTrue(it.inPlaceUpgrade, "Do not force a preparation page") })
         jdbc(db).use { driver ->
             assertEquals(DatabaseConfig.currentSchemaVersion.toString(), settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("rss|https://rss.example/feed|legacy-rss||", "rss|https://open.example/feed|||"),
@@ -203,6 +203,8 @@ class DatabaseSchemaUpgradeTest {
         ).upgrade()
         assertFalse(queries.any { it.trim().equals("PRAGMA foreign_key_check", ignoreCase = true) })
         assertTrue(queries.any { it.contains("foreign_key_check(\"remote_news_source\")") })
+        val columnScans = queries.count { "UNION ALL" in it && "pragma_table_info" in it }
+        assertEquals(3, columnScans, "Only eligibility, transactional source and target need a full column scan")
         val touched = Regex("FROM\\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?").findAll(queries.joinToString(" ; "))
             .map { it.groupValues[1] }.toSet()
         assertEquals(setOf("remote_news_source", "setting", "sqlite_master", "pragma_table_info"), touched)

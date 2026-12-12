@@ -4,6 +4,7 @@
     <string name="startup_rollback_unconfirmed">尚未确认还原结果</string>
     <string name="startup_step">数据准备 · 第 %1$d 步</string>
     <string name="startup_checking">检查启动环境</string>
+    <string name="startup_loading">正在打开 Daily Satori</string>
     <string name="startup_completed">已完成 %1$d 项 · 最近：%2$s</string>
     <string name="startup_separator">、</string>
     <string name="startup_check_source">检查原数据库</string>

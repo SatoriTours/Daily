@@ -40,7 +40,11 @@ data class ReleaseAsset(
     val downloadUrl: String,
 )
 
-class AppUpgradeService(private val client: HttpClient, private val fileProviderAuthority: String? = null) {
+class AppUpgradeService(client: Lazy<HttpClient>, private val fileProviderAuthority: String? = null) {
+    constructor(client: HttpClient, fileProviderAuthority: String? = null) : this(lazyOf(client), fileProviderAuthority)
+
+    // Checking for a pending local install on resume must not bootstrap Ktor on the UI thread.
+    private val client by client
     private var reportedDownloadId: Long? = null
     private var downloadTrace: DiagnosticTrace? = null
     private var downloadRequestId: String? = null

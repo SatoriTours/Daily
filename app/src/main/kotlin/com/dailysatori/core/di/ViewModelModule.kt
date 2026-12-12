@@ -86,7 +86,7 @@ val viewModelModule: Module = module {
     viewModel { com.dailysatori.ui.feature.phone.PhoneSourceViewModel(get(), get(), androidContext()) }
     viewModel { com.dailysatori.ui.feature.lifearchive.LifeArchiveViewModel(get(), get(), get(), get()) }
     viewModel { com.dailysatori.ui.feature.myspace.MySpaceViewModel(get(), get(), get(), get(), get(), get()) }
-    viewModel { com.dailysatori.ui.feature.myspace.PersonalChatViewModel(get(), get(), get(), get()) }
+    viewModel { com.dailysatori.ui.feature.myspace.PersonalChatViewModel(get(), get(), lazy { get() }, get()) }
     viewModel { com.dailysatori.ui.feature.settings.diagnostics.DiagnosticSettingsViewModel(get(), androidContext()) }
     single { DiaryRecordingStore() }
     single<DiaryRecordingPersistence> { DiaryRecordingRepositoryPersistence(get(), get(), get()) }
@@ -320,18 +320,18 @@ val viewModelModule: Module = module {
             settingRepo = get<SettingRepository>(),
             asyncTaskRepo = get(),
             asyncTaskScheduler = get(),
-            remoteNewsService = get(),
+            remoteNewsService = lazy { get() },
             remoteNewsSourceRepo = get(),
             externalFavoriteSourceRepo = get(),
             articleRepo = get<ArticleRepository>(),
             remoteArticleSyncRepo = get(),
-            remoteArticleSyncService = get(),
+            remoteArticleSyncService = lazy { get() },
             remoteArticleFavoriteService = get(),
             postProcessingScheduler = get(),
             isDebugBuild = com.dailysatori.BuildConfig.DEBUG,
-            hotNews = get(),
-            webpageParser = get(),
-            newsArticleQueue = get(),
+            hotNews = lazy { get() },
+            webpageParser = lazy { get() },
+            newsArticleQueue = lazy { get() },
         )
     }
     viewModel {

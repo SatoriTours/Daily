@@ -199,7 +199,7 @@ val appModule: Module = module {
         )
     }
     single { WebServerService(androidContext()) }
-    single { AppUpgradeService(get()) }
+    single { AppUpgradeService(lazy { get() }) }
     single { ReminderScheduleEngine() }
     single<ReminderDeliveryStore> { RepositoryReminderDeliveryStore(get()) }
     single<ReminderScheduler> {
