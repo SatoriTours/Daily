@@ -4,14 +4,6 @@ object BuiltInSkillTemplates {
     const val weRead = "weread"
 }
 
-fun builtInWeReadSkillName(): String = "微信读书"
-
-fun builtInWeReadDescription(): String = "微信读书 Skill，用于搜索书籍、获取图书信息、目录和书评。"
-
-fun builtInWeReadGatewayUrl(): String = "https://i.weread.qq.com/api/agent/gateway"
-
-fun builtInWeReadSkillVersion(): String = "1.0.3"
-
 fun skillSettingsTitle(): String = "Skills"
 
 fun skillAddActionText(): String = "添加 Skill"

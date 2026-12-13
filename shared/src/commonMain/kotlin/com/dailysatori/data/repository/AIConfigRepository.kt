@@ -2,6 +2,10 @@ package com.dailysatori.data.repository
 
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
+import com.dailysatori.config.SettingKeys
+import com.dailysatori.service.diary.legacySpeechConfig
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import com.dailysatori.service.ai.AiPurpose
 import com.dailysatori.service.ai.canDeleteAiConfig
 import com.dailysatori.shared.db.Ai_config
@@ -23,8 +27,22 @@ class AIConfigRepository(
 
     fun getDefault() = q.selectDefaultAiConfig().executeAsOneOrNull()
 
-    fun getForPurpose(purpose: AiPurpose): Ai_config? =
-        assignedConfigId(purpose)?.let(::getById) ?: getDefault()
+    // Persisted assignments remain available for older backups, never for runtime routing.
+    @Suppress("UNUSED_PARAMETER")
+    fun getForPurpose(purpose: AiPurpose): Ai_config? = getDefault()
+
+    internal fun legacySpeech() = legacySpeechConfig(SettingRepository(db), getAllSync())
+
+    fun saveText(provider: String, address: String, token: String, model: String) = db.transaction {
+        val settings = SettingRepository(db)
+        // Resolve pre-split credentials against the OLD rows only, even on the first text save.
+        if (settings.get(SettingKeys.speechConfig) == null && !settings.get(SettingKeys.speechModel).isNullOrBlank()) {
+            val snapshot = legacySpeech()
+            if (snapshot != null) settings.upsert(SettingKeys.speechConfig, Json.encodeToString(snapshot))
+            else settings.upsert(SettingKeys.speechLegacyUnresolved, "1")
+        }
+        insert(provider, address, token, model, isDefault = 1)
+    }
 
     fun getPurposeAssignments(): Map<AiPurpose, Long> {
         val validIds = q.selectAllAiConfigs().executeAsList().map { it.id }.toSet()

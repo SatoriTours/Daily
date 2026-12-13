@@ -11,6 +11,11 @@ import androidx.compose.foundation.selection.selectable
 import com.dailysatori.service.diary.DiaryThought
 import kotlin.random.Random
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import android.app.Activity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -120,6 +125,9 @@ internal fun isHeadlineTarget(tab: Int, book: Long?, diary: Long?, front: Boolea
 
 fun homeBottomBarVisibleForTab(index: Int): Boolean = index in tabs.indices
 
+internal fun showReadingCoverNavigation(index: Int, hasCover: Boolean): Boolean =
+    index == READING_TAB_INDEX && hasCover
+
 fun shouldShowHomeBottomBar(tabIndex: Int, isDetailHidingBottomBar: Boolean): Boolean {
     if (!homeBottomBarVisibleForTab(tabIndex)) return false
     return if (tabIndex == TODAY_TAB_INDEX) !isDetailHidingBottomBar else true
@@ -137,6 +145,7 @@ fun HomeScreen(
     onArticleClick: (Long) -> Unit = {},
     onAiArticleClick: (Long) -> Unit = {},
     onProfileClick: () -> Unit = {},
+    onConfigureAi: () -> Unit = {},
     onFavorites: () -> Unit = {},
     onTasks: () -> Unit = {},
     onThoughts: () -> Unit = {},
@@ -204,7 +213,11 @@ fun HomeScreen(
         else -> PerformanceScreen.TODAY
     }
     val tabVisit = rememberUiVisit(tabScreen)
-    Scaffold(contentWindowInsets = WindowInsets.navigationBars) { innerPadding ->
+    var hasReadingCover by remember { mutableStateOf(false) }
+    val calendar = showReadingCoverNavigation(selectedIndex, hasReadingCover)
+    if (calendar && isFrontDestination) ReadingSystemBars()
+    val insets = if (calendar) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars
+    Scaffold(contentWindowInsets = insets) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -226,12 +239,13 @@ fun HomeScreen(
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                                 onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it },
                                 initialHotNewsPlatform = initialHotNewsPlatform)
-                            DIARY_TAB_INDEX -> DiaryScreen(onMyClick = onProfileClick) { onIdeaTopic(it) }
+                            DIARY_TAB_INDEX -> DiaryScreen(onMyClick = onConfigureAi) { onIdeaTopic(it) }
                             READING_TAB_INDEX -> BooksScreen(
                                 selectedBookId = selectedBookId,
                                 selectedViewpointId = selectedViewpointId,
                                 bookAnalysisMessage = bookAnalysisMessage,
                                 onSelectedBookConsumed = onSelectedBookConsumed,
+                                onCoverVisibility = { hasReadingCover = it },
                                 onBookAnalysisMessageConsumed = onBookAnalysisMessageConsumed,
                             )
                             MY_TAB_INDEX -> MySpaceScreen(
@@ -266,6 +280,7 @@ fun HomeScreen(
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     HomeBottomBarSurface(
+                        calendar = calendar,
                         selectedIndex = selectedIndex,
                         hazeState = hazeState,
                         onTabSelected = { index ->
@@ -281,7 +296,25 @@ fun HomeScreen(
 }
 
 @Composable
+private fun ReadingSystemBars() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as Activity).window
+        val bars = WindowCompat.getInsetsController(window, view)
+        val lightStatus = bars.isAppearanceLightStatusBars
+        val lightNavigation = bars.isAppearanceLightNavigationBars
+        bars.isAppearanceLightStatusBars = true
+        bars.isAppearanceLightNavigationBars = false
+        onDispose {
+            bars.isAppearanceLightStatusBars = lightStatus
+            bars.isAppearanceLightNavigationBars = lightNavigation
+        }
+    }
+}
+
+@Composable
 private fun HomeBottomBarSurface(
+    calendar: Boolean,
     selectedIndex: Int,
     hazeState: HazeState,
     onTabSelected: (Int) -> Unit,
@@ -293,7 +326,9 @@ private fun HomeBottomBarSurface(
             .imePadding()
             .padding(horizontal = Spacing.m, vertical = Spacing.xs),
     ) {
-        HomeGlassSurface(
+        if (calendar) {
+            HomeTabNavigationBar(selectedIndex, onTabSelected, todayReminderCount, Modifier.fillMaxWidth(), calendar = true)
+        } else HomeGlassSurface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface.copy(alpha = HomeBottomBarGlassAlpha),
             hazeState = hazeState,
@@ -362,24 +397,27 @@ private fun HomeTabNavigationBar(
     onTabSelected: (Int) -> Unit,
     todayReminderCount: Int,
     modifier: Modifier = Modifier,
+    calendar: Boolean = false,
 ) {
     Row(
-        modifier = modifier.height(HomeBottomBarHeight).padding(horizontal = Spacing.s),
+        modifier = (if (calendar) modifier else modifier.height(HomeBottomBarHeight)).padding(horizontal = Spacing.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEachIndexed { index, tab ->
             val badgeCount = homeReminderBadgeCount(index, todayReminderCount)
             val selected = selectedIndex == index
-            Box(
+            val ink = if (selected) ReadingCalendarStyle.gold else ReadingCalendarStyle.ivory
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
+                    .then(if (calendar) Modifier else Modifier.fillMaxHeight())
                     .clip(RoundedCornerShape(Radius.card))
                     .selectable(selected = selected, role = Role.Tab, onClick = { onTabSelected(index) })
                     .padding(horizontal = Spacing.s, vertical = Spacing.xs)
                     .clip(RoundedCornerShape(Radius.card))
-                    .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent),
-                contentAlignment = Alignment.Center,
+                    .background(if (selected && !calendar) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 BadgedBox(badge = {
                     if (badgeCount > 0) Badge(containerColor = MaterialTheme.colorScheme.error) {
@@ -389,13 +427,18 @@ private fun HomeTabNavigationBar(
                     Icon(
                         if (selected) tab.selectedIcon else tab.unselectedIcon,
                         contentDescription = when {
+                            calendar && badgeCount == 0 -> null
                             badgeCount > 0 -> stringResource(R.string.diary_feed_reminder_badge, badgeCount)
                             index == MY_TAB_INDEX -> stringResource(R.string.my_space_title)
                             else -> tab.label
                         },
                         modifier = Modifier.size(HomeBottomBarIconSize),
-                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (calendar) ink else if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                if (calendar) {
+                    Text(tab.label, color = ink, style = MaterialTheme.typography.labelSmall)
+                    Box(Modifier.size(Spacing.xs).background(if (selected) ink else Color.Transparent, CircleShape))
                 }
             }
         }

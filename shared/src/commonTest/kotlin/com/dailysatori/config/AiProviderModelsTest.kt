@@ -13,6 +13,7 @@ class AiProviderModelsTest {
         assertProviderHasModel("anthropic", "claude-opus-4-8")
         assertProviderHasModel("grok", "grok-4.3")
         assertProviderHasModel("deepseek", "deepseek-v4-flash")
+        assertProviderHasModel("deepseek", "deepseek-flash")
     }
 
     @Test

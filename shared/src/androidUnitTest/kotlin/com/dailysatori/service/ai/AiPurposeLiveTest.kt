@@ -21,10 +21,10 @@ import org.junit.Assume.assumeTrue
 import kotlin.test.*
 
 class AiPurposeLiveTest {
-    @Test fun assignedModelsHandleFastInputExternalContentAndDeepReflection() = runBlocking<Unit> {
+    @Test fun defaultModelHandlesFastInputExternalContentAndDeepReflection() = runBlocking<Unit> {
         assumeTrue("Opt in to live purpose routing validation", System.getenv("DAILY_AI_LIVE_TEST") == "1")
         val file = File("../.local/ai-test.json")
-        require(file.isFile) { "缺少 .local/ai-test.json，真实功能分流验证未运行" }
+        require(file.isFile) { "缺少 .local/ai-test.json，真实统一路由验证未运行" }
         val value = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }
             .getOrElse { error("AI 测试配置格式无效") }
         fun required(key: String) = value[key]?.jsonPrimitive?.content?.trim()?.takeIf(String::isNotBlank)
@@ -33,11 +33,25 @@ class AiPurposeLiveTest {
             DailySatoriDatabase.Schema.create(driver)
             val db = DailySatoriDatabase(driver)
             val repo = AIConfigRepository(db)
-            repo.insert("openai", "https://invalid.example/v1", "unused-token", "invalid-default", 1)
-            repo.insert(required("provider"), required("apiAddress"), required("apiToken"), required("modelName"))
-            val assignedId = repo.getAllSync().single { it.model_name != "invalid-default" }.id
+            repo.insert("openai", "https://invalid.example/v1", "unused-token", "invalid-default")
+            repo.insert(required("provider"), required("apiAddress"), required("apiToken"), required("modelName"), 1)
+            val assignedId = repo.getAllSync().single { it.model_name == "invalid-default" }.id
             AiPurpose.entries.forEach { repo.setPurposeConfig(it, assignedId) }
-            HttpClient(OkHttp) { install(HttpTimeout) { requestTimeoutMillis = 180_000; connectTimeoutMillis = 15_000 } }.use { client ->
+            val sent = java.util.concurrent.atomic.AtomicInteger()
+            HttpClient(OkHttp) {
+                followRedirects = false
+                engine {
+                    config {
+                        retryOnConnectionFailure(false)
+                        followRedirects(false)
+                        addNetworkInterceptor { chain ->
+                            check(sent.incrementAndGet() <= 3) { "Unexpected extra request" }
+                            chain.proceed(chain.request())
+                        }
+                    }
+                }
+                install(HttpTimeout) { requestTimeoutMillis = 90_000; connectTimeoutMillis = 15_000 }
+            }.use { client ->
                 val ai = AiService(client)
                 val configs = AiConfigService(repo)
                 val records = LifeArchiveAiService(ai, repo).organize(
@@ -55,6 +69,7 @@ class AiPurposeLiveTest {
                         BookReflectionPromptMessage("user", "我以前把失败当成偶然，但现在意识到应先保存原始数据，再生成结果，失败时保留已完成部分。"),
                         BookReflectionPromptMessage("assistant", "还需要区分事实和推断，检查重试是否覆盖用户后来的修改。")))
                 assertTrue(reflection.isNotBlank())
+                assertEquals(3, sent.get())
             }
         }
     }

@@ -25,7 +25,7 @@ class PerformanceCoverageTest {
         val settings = com.dailysatori.ui.feature.settings.SettingsPage.entries
             .filter { with(it) { groupPages().isNotEmpty() } }
             .map { PerformanceScreen.valueOf("SETTINGS_" + it.name) }
-        assertEquals(12, settings.distinct().size)
+        assertEquals(11, settings.distinct().size)
 
         val families = mapOf(
             "home/HomeScreen" to listOf("TODAY", "READING", "DIARY", "MY"),
@@ -84,8 +84,6 @@ class PerformanceCoverageTest {
             PerformanceScreen.BookSearchRoute to "book/BookSearchScreen",
             PerformanceScreen.BookContentSearchRoute to "book/BookContentSearchScreen",
             PerformanceScreen.AiConfigRoute to "aiconfig/AiConfigScreen",
-            PerformanceScreen.SpeechSettingsRoute to "settings/speech/SpeechSettingsScreen",
-            PerformanceScreen.AiConfigEditRoute to "aiconfig/AiConfigEditScreen",
             PerformanceScreen.SettingsRoute to "settings/SettingsScreen",
             PerformanceScreen.ReminderListRoute to "reminder/ReminderListScreen",
             PerformanceScreen.ReminderSettingsRoute to "settings/reminder/ReminderSettingsScreen",

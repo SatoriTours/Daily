@@ -19,6 +19,19 @@ class SpeechSettingsTest {
 
     @AfterTest fun close() = driver.close()
 
+    @Test fun compatibleNeedsAnExplicitTargetButSavedOfficialAndProxyTargetsRemainValid() {
+        val provider = speechProviders.single { it.id == "compatible" }
+        val fresh = provider.newConfig().copy(apiKey = "fixture")
+        assertFailsWith<IllegalArgumentException> { service.save(fresh) }
+        assertNull(service.load())
+        for (address in listOf("https://api.openai.com/v1", "https://proxy.example:8443/asr/v1")) {
+            val confirmed = fresh.copy(apiAddress = address)
+            service.save(confirmed)
+            val reopened = SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db)))
+            assertEquals(confirmed, reopened.load())
+        }
+    }
+
     @Test fun independentSpeechConfigIsAtomicInsideProtectedDatabaseWithoutChangingChatDefault() {
         aiConfigs.insert("deepseek", "https://api.deepseek.com", "chat-key", "deepseek-flash", 1)
         val config = SpeechConfig("minimax", "asr-1.0", "https://api.minimax.cn/v1", "speech-key")
@@ -29,9 +42,9 @@ class SpeechSettingsTest {
         assertFalse(config.toString().contains("speech-key"))
     }
 
-    @Test fun legacyConfigurationWorksUntilIndependentConfigurationIsSaved() {
+    @Test fun textOnlyGeminiIsNotASpeechConfiguration() {
         aiConfigs.insert("gemini", "https://generativelanguage.googleapis.com", "old-key", "gemini-2.5-flash", 1)
-        assertEquals("gemini-2.5-flash", service.load()?.model)
+        assertNull(service.load())
         service.save(SpeechConfig("siliconflow", "FunAudioLLM/SenseVoiceSmall", "https://api.siliconflow.cn/v1", "new-key"))
         assertEquals("siliconflow", service.load()?.provider)
     }
@@ -43,12 +56,63 @@ class SpeechSettingsTest {
     }
 
     @Test fun legacyCustomTranscriptionModelIsPreserved() {
-        aiConfigs.insert("openai", "https://example.com/v1", "old-key", "chat-model", 1)
+        aiConfigs.insert("openai", "https://api.openai.com/v1", "old-key", "chat-model", 1)
         settings.upsert(SettingKeys.speechModel, "custom-asr")
         val config = service.load()!!
         assertEquals("compatible", config.provider)
         assertEquals("custom-asr", config.model)
         assertNull(config.validationError())
+    }
+
+    @Test fun savingTextFreezesConfirmedLegacySpeechAndPreservesOldTextRows() {
+        settings.upsert(SettingKeys.speechModel, "whisper-1")
+        aiConfigs.insert("openai", "https://api.openai.com/v1", "original", "chat", 1)
+        val before = assertNotNull(service.load())
+        assertEquals("original", before.apiKey)
+        aiConfigs.saveText("openai", "https://proxy.example/v1", "replacement", "new-chat")
+        assertEquals(before, SpeechSettingsService(settings, AiConfigService(AIConfigRepository(db))).load())
+        assertEquals("new-chat", aiConfigs.getDefault()?.model_name)
+        assertEquals(2, aiConfigs.getAllSync().size)
+        assertEquals("original", aiConfigs.getAllSync().single { it.model_name == "chat" }.api_token)
+    }
+
+    @Test fun missingLegacyCredentialsCannotBindToANewTextKey() {
+        settings.upsert(SettingKeys.speechModel, "whisper-1")
+        aiConfigs.saveText("openai", "https://api.openai.com/v1", "new", "chat")
+        assertNull(service.load())
+        assertEquals("whisper-1", settings.get(SettingKeys.speechModel))
+    }
+
+    @Test fun freshInstallAndBlankLegacyValuesNeverEnableSpeechOnTextSave() {
+        aiConfigs.saveText("openai", "https://api.openai.com/v1", "first", "chat")
+        assertNull(service.load())
+        assertFalse(service.hasSavedConfig())
+        settings.upsert(SettingKeys.speechModel, " ")
+        aiConfigs.saveText("openai", "https://api.openai.com/v1", "next", "next-chat")
+        assertNull(service.load())
+        assertEquals("next", aiConfigs.getDefault()?.api_token)
+    }
+
+    @Test fun explicitSpeechRemainsIndependentWhenAnotherTextProviderIsSaved() {
+        val speech = SpeechConfig("compatible", "custom-asr", "https://speech.example/v1", "speech")
+        service.save(speech)
+        aiConfigs.saveText("openai", "https://api.openai.com/v1", "text", "chat")
+        assertEquals(speech, service.load())
+        settings.upsert(SettingKeys.speechConfig, "{broken")
+        settings.upsert(SettingKeys.speechModel, "whisper-1")
+        aiConfigs.saveText("deepseek", "https://api.deepseek.com/v1", "new", "deepseek-flash")
+        assertNull(service.load())
+        assertEquals("{broken", settings.get(SettingKeys.speechConfig))
+    }
+
+    @Test fun ambiguousOrUntrustedLegacyCredentialsRequireConfirmation() {
+        settings.upsert(SettingKeys.speechModel, "whisper-1")
+        aiConfigs.insert("openai", "https://proxy.example/v1", "old", "chat", 1)
+        assertNull(service.load())
+        aiConfigs.insert("openai", "https://api.openai.com/v1", "second", "chat2")
+        assertNull(service.load())
+        aiConfigs.saveText("deepseek", "https://api.deepseek.com", "third", "deepseek-flash")
+        assertNull(service.load())
     }
 
     @Test fun copiedWhitespaceIsTrimmedBeforeSaving() {

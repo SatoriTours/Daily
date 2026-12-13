@@ -21,7 +21,7 @@ class BooksScreenUiTextTest {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
         val menuBlock = source.extractBetween(
             start = "pageActions = buildList {",
-            end = "\n        },",
+            end = "\n    }\n    val notices",
         )
 
         assertTrue(menuBlock.contains("booksRefreshCurrentBookMenuText()"))
@@ -32,28 +32,13 @@ class BooksScreenUiTextTest {
     @Test
     fun immersiveReaderRemovesChromeAndKeepsSwipePaging() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
-        val readerFlow = source.extractBetween(
-            start = "                } else {\n                    val pagerState = rememberPagerState(",
-            end = "\n    if (inlineMode != BooksInlineMode.Reading)",
-        )
-        val pagerBlock = readerFlow.extractCallBlock("HorizontalPager(")
-
         assertEquals("读书", booksReaderTitle(null, null))
         assertEquals("原则", booksReaderTitle("原则", "Ray Dalio"))
         assertEquals("更多读书操作", booksMoreActionsContentDescription())
-        assertTrue(source.contains("AppScaffold("))
-        assertTrue(source.contains("Column(modifier = modifier.fillMaxSize())"))
-        assertFalse(source.contains("AppTopBar("))
-        assertFalse(source.contains("Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)"))
-        assertTrue(readerFlow.contains("HorizontalPager("))
-        assertTrue(pagerBlock.contains("ViewpointCard("))
-        assertTrue(pagerBlock.contains("bookTitle = currentBook?.title.orEmpty()"))
-        assertTrue(pagerBlock.contains("author = currentBook?.author.orEmpty()"))
-        assertTrue(pagerBlock.contains("reserveBottomSpace = true"))
-        assertFalse(pagerBlock.contains("showProgress = true"))
-        assertFalse(readerFlow.contains("BookReadingProgressStrip("))
-        assertFalse(readerFlow.contains("BookReadingNavigationBar("))
-        assertFalse(readerFlow.contains("pagerState.animateScrollToPage"))
+        assertTrue(source.contains("HorizontalPager("))
+        assertTrue(source.contains("ReadingCalendarCover("))
+        assertTrue(source.contains("ReadingPaperSheet("))
+        assertFalse(source.contains("MiniReflectButton("))
     }
 
     @Test
@@ -79,7 +64,7 @@ class BooksScreenUiTextTest {
     @Test
     fun emptyStateSubtitleInvitesRetryWhenCurrentBookHasNoViewpoints() {
         assertEquals(
-            "这本书还没有观点，点击搜索重新添加并分析",
+            "从更多菜单选择“刷新此书”，用 AI 生成观点和故事",
             booksEmptyStateSubtitle(hasCurrentBook = true),
         )
     }
@@ -139,28 +124,14 @@ class BooksScreenUiTextTest {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksViewModel.kt").readText()
 
         assertTrue(source.contains("Logger.withTag(\"BooksRefresh\")"))
-        assertTrue(source.contains("refreshSourceUrl.isNotBlank()"))
         assertTrue(source.contains("Book refresh queued"))
-    }
-
-    @Test
-    fun refreshBookReusesStoredWeReadBookIdFromViewpointContext() {
-        val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksViewModel.kt").readText()
-        val handlerSource = File("src/main/kotlin/com/dailysatori/core/task/BookViewpointGenerateTaskHandler.kt").readText()
-
-        assertTrue(source.contains("parseBookViewpointRetryContext"))
-        assertTrue(source.contains("viewpointRepo.getByBookSync(bookId)"))
-        assertTrue(handlerSource.contains("parseBookViewpointRetryContext"))
-        assertTrue(handlerSource.contains("viewpointRepo.getByBookSync(bookId)"))
-        assertTrue(handlerSource.contains("sourceUrl = refreshSourceUrlFromViewpoints(payload.bookId)"))
-        assertEquals("weread://reading?bId=3300045871", weReadSourceUrlFromBookId("3300045871"))
     }
 
     @Test
     fun bottomSheetLabelsExplainSearchProgress() {
         assertEquals("添加书籍", booksAddSheetTitle())
         assertEquals("搜索读书内容", booksContentSearchSheetTitle())
-        assertEquals("正在搜索全网书籍资料，通常需要 5-10 秒", booksAddSearchLoadingText())
+        assertEquals("默认 AI 正在搜书…", booksAddSearchLoadingText())
         assertEquals("正在搜索本地书籍和观点", booksContentSearchLoadingText())
     }
 
@@ -203,13 +174,10 @@ class BooksScreenUiTextTest {
     }
 
     @Test
-    fun floatingReflectButtonOpensCurrentViewpoint() {
+    fun paperReflectButtonOpensCurrentViewpoint() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
 
-        assertTrue(source.contains("floatingActionButton = {"))
-        assertTrue(source.contains("MiniReflectButton(onClick = ::openReflectionForCurrentPage)"))
-        assertTrue(source.contains("Icons.Filled.AutoAwesome"))
-        assertFalse(source.contains("text = { Text(booksReflectionActionText()) }"))
+        assertTrue(source.contains("onReflect = ::openReflectionForCurrentPage"))
         assertTrue(source.contains("fun openReflectionForCurrentPage()"))
         assertTrue(source.contains("val vp = state.viewpoints.getOrNull(state.currentPage) ?: return"))
     }
@@ -252,24 +220,5 @@ class BooksScreenUiTextTest {
         val afterStart = substringAfter(start)
         assertTrue(afterStart.contains(end), "Missing end anchor after $start: $end")
         return afterStart.substringBefore(end)
-    }
-
-    private fun String.extractCallBlock(anchor: String): String {
-        assertTrue(contains(anchor), "Missing call anchor: $anchor")
-        val start = indexOf(anchor)
-        val bodyStart = indexOf('{', start)
-        assertTrue(bodyStart >= 0, "Missing block body for call anchor: $anchor")
-
-        var depth = 0
-        for (index in bodyStart until length) {
-            when (this[index]) {
-                '{' -> depth++
-                '}' -> {
-                    depth--
-                    if (depth == 0) return substring(start, index + 1)
-                }
-            }
-        }
-        throw AssertionError("Missing closing brace for call anchor: $anchor")
     }
 }

@@ -13,16 +13,6 @@ import kotlin.test.assertFalse
 
 class SkillRegistryTest {
     @Test
-    fun exposesWeReadToolNamesForBuiltInSkill() {
-        val tools = builtInWeReadToolNames()
-
-        assertEquals(
-            listOf("weread_search_books", "weread_get_book_info", "weread_get_chapters", "weread_get_reviews"),
-            tools,
-        )
-    }
-
-    @Test
     fun genericCustomSkillToolSchemaDefinesRequiredArguments() {
         val function = buildCallExternalSkillToolDefinition().functionObject()
         val parameters = function.parametersObject()
@@ -63,7 +53,7 @@ class SkillRegistryTest {
     }
 
     @Test
-    fun buildToolDefinitionsReturnsWeReadToolsOnlyForEnabledBuiltInWeRead() = withRegistry { registry, repository ->
+    fun retiredSkillContributesNeitherBuiltInNorExternalTools() = withRegistry { registry, repository ->
         repository.insert(
             name = "WeRead",
             description = "",
@@ -74,21 +64,11 @@ class SkillRegistryTest {
             builtin = 1,
             templateId = BuiltInSkillTemplates.weRead,
         )
-        val toolsByName = registry.toolsByName()
-
-        assertEquals(
-            builtInWeReadToolNames().toSet(),
-            toolsByName.keys,
-        )
-
-        builtInWeReadToolNames().forEach { toolName ->
-            val parameters = toolsByName.getValue(toolName).functionObject().parametersObject()
-            val properties = parameters.propertiesObject()
-            assertEquals("object", parameters.stringValue("type"))
-            assertFalse(properties.containsKey("skill_id"), "$toolName should not expose skill_id")
-            assertFalse(properties.containsKey("api_name"), "$toolName should not expose api_name")
-            assertFalse(properties.containsKey("params_json"), "$toolName should not expose params_json")
-        }
+        assertEquals(0, registry.enabledSkillCount())
+        assertEquals(emptyList(), registry.buildToolDefinitions())
+        repository.insert("custom", "", "https://example.org/tool", "", "1", enabled = 1)
+        assertEquals(1, registry.enabledSkillCount())
+        assertEquals(setOf("call_external_skill"), registry.toolsByName().keys)
     }
 
     @Test

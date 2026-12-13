@@ -75,6 +75,7 @@ val aiProviders = listOf(
         apiHost = "https://api.deepseek.com",
         models = listOf(
             AiModel("deepseek-v4-flash", "DeepSeek V4 Flash"),
+            AiModel("deepseek-flash", "DeepSeek Flash"),
             AiModel("deepseek-v4-pro", "DeepSeek V4 Pro"),
             AiModel("deepseek-chat", "DeepSeek V3 (向下兼容)"),
         ),

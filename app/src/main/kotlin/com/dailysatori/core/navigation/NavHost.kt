@@ -20,7 +20,6 @@ import androidx.navigation.compose.NavHost
 import com.dailysatori.core.diagnostics.measuredDestination
 import com.dailysatori.core.diagnostics.rememberNavigationPerformance
 import androidx.navigation.toRoute
-import com.dailysatori.ui.feature.aiconfig.AiConfigEditScreen
 import com.dailysatori.ui.feature.aiconfig.AiConfigScreen
 import com.dailysatori.ui.feature.article.ArticleDetailScreen
 import com.dailysatori.ui.feature.book.BookContentSearchScreen
@@ -33,7 +32,6 @@ import com.dailysatori.ui.feature.settings.contentsources.XFavoritesRssSettingsS
 import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsScreen
 import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
 import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsScreen
-import com.dailysatori.ui.feature.settings.speech.SpeechSettingsScreen
 import com.dailysatori.ui.feature.settings.SettingsScreen
 import com.dailysatori.ui.feature.settings.SettingsViewModel
 import com.dailysatori.ui.feature.share.ShareDialogScreen
@@ -116,6 +114,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 },
                 onArticleClick = { id -> navController.navigate(ArticleDetailRoute(id)) },
                 onAiArticleClick = { id -> navController.navigate(ArticleDetailRoute(id)) },
+                onConfigureAi = { navController.navigate(AiConfigRoute) },
                 onProfileClick = { navController.navigate(SettingsRoute) },
                 onFavorites = { navController.navigate(ProfileFavoritesRoute) },
                 onTasks = { navController.navigate(TaskCenterRoute()) },
@@ -292,7 +291,6 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 initialTransport = route.addTransport,
             )
         }
-        measuredDestination<SpeechSettingsRoute>(performance) { SpeechSettingsScreen(onBack = { navController.popBackStack() }) }
         measuredDestination<TaskCenterRoute>(performance) { entry ->
             TaskCenterScreen(
                 onBack = { navController.popBackStack() },
@@ -402,32 +400,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 ) + fadeOut(animationSpec = tween(ANIM_DURATION))
             },
         ) {
-            AiConfigScreen(
-                onBack = { navController.popBackStack() },
-                onEditConfig = { id -> navController.navigate(AiConfigEditRoute(configId = id)) },
-            )
-        }
-
-        measuredDestination<AiConfigEditRoute>(
-            performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
-        ) { backStackEntry ->
-            val route = backStackEntry.toRoute<AiConfigEditRoute>()
-            AiConfigEditScreen(
-                configId = route.configId,
-                onBack = { navController.popBackStack() },
-            )
+            AiConfigScreen(onBack = { navController.popBackStack() })
         }
 
         measuredDestination<SettingsRoute>(

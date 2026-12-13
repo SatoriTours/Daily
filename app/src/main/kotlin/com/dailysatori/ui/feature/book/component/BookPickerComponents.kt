@@ -157,7 +157,8 @@ internal fun BookPickerSwipeRow(
                 },
         ) {
             BookPickerRow(
-                book = book,
+                title = book.title,
+                subtitle = book.author,
                 isSelected = isSelected,
                 onSelect = onSelect,
                 actionSide = when {
@@ -171,8 +172,14 @@ internal fun BookPickerSwipeRow(
 }
 
 @Composable
+internal fun WisdomPickerRow(isSelected: Boolean, onSelect: () -> Unit) {
+    BookPickerRow("每日一悟", "内置 · 离线阅读", isSelected, onSelect, BookPickerActionSide.None)
+}
+
+@Composable
 private fun BookPickerRow(
-    book: Book,
+    title: String,
+    subtitle: String,
     isSelected: Boolean,
     onSelect: () -> Unit,
     actionSide: BookPickerActionSide,
@@ -199,16 +206,16 @@ private fun BookPickerRow(
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
             Text(
-                book.title,
+                title,
                 style = MaterialTheme.typography.titleMedium.editorial(),
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (book.author.isNotBlank()) {
+            if (subtitle.isNotBlank()) {
                 Text(
-                    book.author,
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

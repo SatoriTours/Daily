@@ -43,7 +43,8 @@ class SettingsCatalogTest {
         assertEquals("settings_design.sources", SettingsPage.HOT_NEWS.groupTitleKey())
         assertEquals(listOf(SettingsPage.BACKUP_SETTINGS, SettingsPage.BACKUP_RESTORE),
             SettingsPage.BACKUP_RESTORE.groupPages())
-        assertEquals(listOf(SettingsPage.AI_CONFIG, SettingsPage.AI_PURPOSE, SettingsPage.SPEECH), SettingsPage.SPEECH.groupPages())
+        assertEquals(listOf(SettingsPage.AI_CONFIG, SettingsPage.SPEECH), SettingsPage.SPEECH.groupPages())
+        assertTrue(searchSettings("模型 分配") { it }.isEmpty())
         SettingsPage.entries.forEach { assertEquals(SettingsPage.MAIN, it.parent()) }
     }
 
@@ -89,7 +90,7 @@ class SettingsCatalogTest {
                     .lineSequence().takeWhile { it.isBlank() || it.startsWith(" ") }.joinToString("\n")
                 service.loadTranslation(lang, asset)
                 service.init(lang)
-                listOf("settings_design", "news_sources").flatMap { root ->
+                listOf("settings_design", "news_sources", "models").flatMap { root ->
                     val translated = section(asset, root)
                     assertTrue(translated.isNotBlank())
                     assertEquals(translated, section(shared, root))

@@ -34,8 +34,6 @@ import com.dailysatori.ui.feature.aichat.AiChatViewModel
 import com.dailysatori.ui.feature.aichat.AiReferenceDetailViewModel
 import com.dailysatori.ui.feature.aichat.MemorySearchViewModel
 import com.dailysatori.ui.feature.aiconfig.AiConfigEditViewModel
-import com.dailysatori.ui.feature.aiconfig.AiConfigViewModel
-import com.dailysatori.ui.feature.aiconfig.AiPurposeViewModel
 import com.dailysatori.ui.feature.article.ArticleDetailViewModel
 import com.dailysatori.ui.feature.article.ArticlesViewModel
 import com.dailysatori.ui.feature.settings.backup.BackupRestoreViewModel
@@ -174,16 +172,19 @@ val viewModelModule: Module = module {
         )
     }
     viewModel {
+        val resources = androidContext().resources
         BooksViewModel(
             bookRepo = get<BookRepository>(),
             viewpointRepo = get<BookViewpointRepository>(),
-            bookAiFallbackGenerator = get(),
+            bookIntelligenceService = get(),
             asyncTaskRepo = get(),
             asyncTaskScheduler = get(),
+            wisdomLoader = { com.dailysatori.ui.feature.book.loadDailyWisdom(resources) },
         )
     }
     viewModel {
         BookSearchViewModel(
+            searchEngine = get(),
             bookIntelligenceService = get(),
             bookRepo = get<BookRepository>(),
             viewpointRepo = get<BookViewpointRepository>(),
@@ -258,20 +259,10 @@ val viewModelModule: Module = module {
         )
     }
     viewModel {
-        AiConfigViewModel(
-            repo = get<AIConfigRepository>(),
-        )
-    }
-    viewModel {
-        AiPurposeViewModel(
-            repo = get<AIConfigRepository>(),
-        )
-    }
-    viewModel {
         AiConfigEditViewModel(
             repo = get<AIConfigRepository>(),
             aiService = get(),
-            modelCatalogService = get(),
+            i18n = get(),
         )
     }
     viewModel {

@@ -50,6 +50,26 @@ class AiService(private val client: HttpClient, private val requests: AiRequestC
         }
     }
 
+    /** Single-turn provider search. No client-side tool execution, capture or fallback requests. */
+    internal suspend fun searchWithDeepSeek(
+        prompt: String, systemPrompt: String, apiAddress: String, apiToken: String, modelName: String, provider: String,
+    ): JsonObject = withAiRequestSession {
+        require(supportsDeepSeekSearch(provider, apiAddress, modelName))
+        requests.withRequest(apiAddress, AiPurpose.INTERACTIVE) {
+            withTimeout(aiChatRequestTimeoutMillis()) {
+                val response = rawOpenAiChatCompletion(
+                    apiAddress, apiToken, modelName, buildOpenAiTextCompletionMessages(prompt, systemPrompt),
+                    tools = listOf(buildJsonObject { put("type", JsonPrimitive("deepseek_web_search")) }),
+                    temperature = 0.0, thinkingMode = AiThinkingMode.FAST, recordUsage = false,
+                    headers = aiRequestHeaders(provider),
+                )
+                val choice = response.getValue("choices").jsonArray.first().jsonObject
+                require(choice["finish_reason"]?.jsonPrimitive?.contentOrNull.let { it == null || it == "stop" })
+                choice.getValue("message").jsonObject
+            }
+        }
+    }
+
     /** Private archives must not expose provider error bodies through logging or exception causes. */
     suspend fun completePrivate(
         prompt: String, apiAddress: String, apiToken: String, modelName: String,
@@ -246,7 +266,7 @@ class AiService(private val client: HttpClient, private val requests: AiRequestC
                 modelName.trim(), messages, tools, temperature, thinkingMode = thinkingMode,
                 maxOutputTokens = maxOutputTokens,
             ).toString()
-            TaskHttpCapture.request(currentCaptureTaskId(), currentCaptureHandle(), "POST", apiAddress, headers, requestJson)
+            if (recordUsage) TaskHttpCapture.request(currentCaptureTaskId(), currentCaptureHandle(), "POST", apiAddress, headers, requestJson)
             setBody(requestJson)
         }
         if (response.status.value !in 200..299) {
@@ -255,7 +275,7 @@ class AiService(private val client: HttpClient, private val requests: AiRequestC
         }
         val body = response.bodyAsText()
         // Capture only the text the business already decoded; the stream is never wrapped or re-read.
-        TaskHttpCapture.body(currentCaptureTaskId(), currentCaptureHandle(), TaskHttpDirection.RESPONSE, body)
+        if (recordUsage) TaskHttpCapture.body(currentCaptureTaskId(), currentCaptureHandle(), TaskHttpDirection.RESPONSE, body)
         val parsed = json.parseToJsonElement(body) as JsonObject
         val usage = parsed["usage"] as? JsonObject
         if (usage != null && recordUsage) {
@@ -400,7 +420,7 @@ fun buildOpenAiChatCompletionRequest(
     if (stream) put("stream", JsonPrimitive(true))
     if (tools.isNotEmpty()) {
         put("tools", JsonArray(tools))
-        put("tool_choice", JsonPrimitive("auto"))
+        if (tools.none { it["type"] == JsonPrimitive("deepseek_web_search") }) put("tool_choice", JsonPrimitive("auto"))
     }
 }
 
@@ -455,6 +475,12 @@ fun extractOpenAiTextCompletionContent(response: JsonObject): String {
 
 fun usesOpenAiCompatibleChatApi(provider: String): Boolean =
     provider.trim().lowercase() !in setOf("anthropic", "gemini")
+
+fun supportsDeepSeekSearch(provider: String, address: String, model: String): Boolean =
+    provider.trim().equals("deepseek", ignoreCase = true) && model.trim() == "deepseek-flash" &&
+        openAiChatCompletionEndpoint(address) in setOf(
+            "https://api.deepseek.com/chat/completions", "https://api.deepseek.com/v1/chat/completions",
+        )
 
 fun openAiChatCompletionEndpoint(apiAddress: String): String {
     val trimmed = apiAddress.trim().trimEnd('/')

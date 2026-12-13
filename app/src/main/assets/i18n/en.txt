@@ -1107,6 +1107,40 @@ task_failure.ai_response	Next step: The AI response failed format or source-quot
 task_failure.input	Next step: Check that the source, article or attachment still exists, update the input, then run the task again from its feature.
 task_failure.general	Next step: Check the execution history below to find where the task stopped, then check settings, network and provider status. Export diagnostics if it fails again.
 task_failure.acknowledge_hint	Clearing the badge only marks this failure as read. It does not retry or fix the task.
+models.back	Back
+models.save	Save
+models.text_intro	Used throughout the app for book search, summaries, editing and chat.
+models.speech_intro	For transcription only. Editing uses the text model.
+models.provider	Provider
+models.model	Model
+models.asr	Transcription model
+models.key	API key
+models.configured	API key · Configured
+models.replace	Replace
+models.key_note	Stored on this device. Text and speech use separate keys.
+models.advanced	Advanced
+models.advanced_note	API address and custom model
+models.address	API address
+models.custom	Custom model ID
+models.reset_key	Re-enter the key after changing the address.
+models.compatible	For a custom model, select a compatible service.
+models.online	Online book search supported
+models.offline	AI suggestions only · Not verified online
+models.test	Test connection
+models.testing	Testing…
+models.manual	Only a manual test sends a request. Charges may apply.
+models.address_error	Enter a valid HTTPS service address.
+models.model_error	Enter a custom model ID in Advanced or select a supported model.
+models.key_error	Enter a valid API key for this service.
+models.load_error	Could not load settings. Go back and try again.
+models.save_error	Could not save. Please try again.
+models.saved	Text model saved
+models.success	Connected
+models.failed	Connection failed. Check the address, model, key and network.
+models.confirm_speech	Previous speech settings could not be verified. Configure speech manually.
+models.speech_saved	Speech model saved
+models.speech_custom	Custom (OpenAI compatible)
+models.text_custom	OpenAI compatible
 speech_test.button	Choose audio and test
 speech_test.testing	Testing transcription…
 speech_test.hint	Choose a short recording with clear speech (up to 1 MB). This tests the current Key and model before saving. Audio is sent to the selected provider and may use paid quota; no diary is created.
@@ -1239,8 +1273,8 @@ settings_design.phone	Phone assistant
 settings_design.phone_hint	SMS · Notifications
 settings_design.tags	Diary tags
 settings_design.tags_hint	Automatic organization
-settings_design.models	Models & speech
-settings_design.models_hint	Models · Transcription
+settings_design.models	AI models
+settings_design.models_hint	Text · Speech
 settings_design.skills	Prompts & skills
 settings_design.skills_hint	Skills · Plugins
 settings_design.tools	Tools & connections
@@ -1273,7 +1307,7 @@ settings_design.notification_access	Notification sources & access
 settings_design.notification_access_hint	Phone assistant · Notifications
 settings_design.reminder_access	Exact reminder permissions
 settings_design.reminder_access_hint	Reminders · System permissions
-settings_design.speech	Speech transcription
+settings_design.speech	Speech model
 settings_design.speech_hint	Provider, model and API key
 settings_design.ai_purpose	Purpose Models
 settings_design.ai_purpose_hint	Interactive · Background · Deep
@@ -1287,7 +1321,7 @@ settings_design.restore	Restore
 settings_design.restore_hint	Restore data from backup
 settings_design.import	Import
 settings_design.import_hint	Migrate previous data
-settings_design.ai	Models
+settings_design.ai	Text model
 settings_design.skill_tab	Skills
 settings_design.mcp	MCP
 settings_design.mcp_hint	Connect AI to search and web reading services.

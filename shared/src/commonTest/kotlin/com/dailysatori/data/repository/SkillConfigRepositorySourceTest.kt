@@ -18,12 +18,9 @@ class SkillConfigRepositorySourceTest {
     }
 
     @Test
-    fun repositoryCanEnsureBuiltInWeReadDefaults() {
+    fun repositoryDoesNotCreateRetiredRows() {
         val source = File("src/commonMain/kotlin/com/dailysatori/data/repository/SkillConfigRepository.kt").readText()
 
-        assertTrue(source.contains("ensureBuiltInWeRead"))
-        assertTrue(source.contains("BuiltInSkillTemplates.weRead"))
-        assertTrue(source.contains("builtInWeReadGatewayUrl()"))
-        assertTrue(source.contains("builtin = 1"))
+        assertFalse(source.contains("ensureBuiltInWeRead"))
     }
 }

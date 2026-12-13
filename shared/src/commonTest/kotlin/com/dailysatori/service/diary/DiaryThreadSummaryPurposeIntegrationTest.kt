@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
 
 class DiaryThreadSummaryPurposeIntegrationTest {
     @Test
-    fun configuredSummaryUsesAssignedUserExpressionModelAndFastPolicy() = runBlocking {
+    fun threadSummaryUsesDefaultDespiteHistoricalAssignment() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         val requests = mutableListOf<JsonObject>()
         val client = HttpClient(MockEngine { request ->
@@ -39,7 +39,7 @@ class DiaryThreadSummaryPurposeIntegrationTest {
             DailySatoriDatabase.Schema.create(driver)
             val db = DailySatoriDatabase(driver)
             val configs = AIConfigRepository(db)
-            configs.insert("openai", "https://example.com/v1", "synthetic-token", "fallback-model", 1)
+            configs.insert("deepseek", "https://example.com/v1", "synthetic-token", "deepseek-flash", 1)
             configs.insert("opencode-go", "https://example.com/v1", "synthetic-token", "deepseek-v4-flash")
             val assigned = configs.getAllSync().single { it.model_name == "deepseek-v4-flash" }
             configs.setPurposeConfig(AiPurpose.INTERACTIVE, assigned.id)
@@ -60,7 +60,7 @@ class DiaryThreadSummaryPurposeIntegrationTest {
                 assertEquals("整理后的完整经历", summary)
                 assertTrue(requests.isNotEmpty())
                 requests.forEach { body ->
-                    assertEquals("deepseek-v4-flash", body["model"]!!.jsonPrimitive.content)
+                    assertEquals("deepseek-flash", body["model"]!!.jsonPrimitive.content)
                     assertEquals("disabled", body["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
                 }
             } finally {

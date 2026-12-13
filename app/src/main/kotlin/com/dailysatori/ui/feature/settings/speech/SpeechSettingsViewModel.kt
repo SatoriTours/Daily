@@ -9,7 +9,6 @@ import com.dailysatori.service.diary.SpeechTranscriptionException
 import com.dailysatori.service.diary.TranscriptionErrorCode
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.service.diary.speechSettingsProviders
-import io.ktor.http.Url
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,30 +44,24 @@ class SpeechSettingsViewModel(
     private val _state = MutableStateFlow(SpeechSettingsState())
     val state = _state.asStateFlow()
     private val drafts = mutableMapOf<String, SpeechConfig>()
+    private val presets = mutableMapOf<String, String>()
 
     init {
         viewModelScope.launch {
             try {
-                val config = withContext(Dispatchers.IO) { service.load() }
-                val provider = speechSettingsProviders.firstOrNull { it.id == config?.provider }
-                val officialOrigin = provider?.apiAddress?.let { Url(it).host }
-                val previousOrigin = config?.apiAddress?.let { runCatching { Url(it).host }.getOrNull() }
-                val sameOrigin = officialOrigin != null && officialOrigin == previousOrigin
+                val (config, hadSetting) = withContext(Dispatchers.IO) { service.load() to service.hasSavedConfig() }
+                val loaded = config?.takeIf { saved ->
+                    speechSettingsProviders.any { it.id == saved.provider } && saved.validationError() == null
+                }
                 _state.update {
-                    val loadedConfig = if (provider != null && config != null) config.copy(
-                        apiAddress = provider.apiAddress, apiKey = config.apiKey.takeIf { sameOrigin }.orEmpty(),
-                    ) else it.config
-                    it.copy(
-                        config = loadedConfig,
-                        savedConfig = loadedConfig,
-                        loaded = true,
-                        message = if (config != null && !sameOrigin) "请填写所选提供商的官方 API Key" else null,
-                    )
+                    it.copy(config = loaded ?: it.config, savedConfig = loaded, loaded = true,
+                        message = if (hadSetting && loaded == null) i18n.t("models.confirm_speech") else null,
+                        isError = hadSetting && loaded == null)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _state.update { it.copy(loaded = true, message = "读取语音配置失败，请重新填写", isError = true) }
+                _state.update { it.copy(loaded = true, message = i18n.t("models.load_error"), isError = true) }
             }
         }
     }
@@ -77,14 +70,30 @@ class SpeechSettingsViewModel(
         if (!_state.value.editable) return
         val provider = speechSettingsProviders.firstOrNull { it.id == id } ?: return
         val current = _state.value.config
-        drafts[current.provider] = current
+        if (current.provider == id) return
+        drafts[current.provider] = current.copy(apiKey = "")
         updateConfig(drafts[id] ?: provider.newConfig())
     }
 
     fun setModel(value: String) {
         val provider = speechSettingsProviders.firstOrNull { it.id == _state.value.config.provider } ?: return
-        if (value in provider.models) updateConfig(_state.value.config.copy(model = value))
+        if (_state.value.editable && value in provider.models) {
+            presets[provider.id] = value
+            updateConfig(_state.value.config.copy(model = value))
+        }
     }
+    fun setAddress(value: String) {
+        val current = _state.value.config
+        if (value != current.apiAddress) updateConfig(current.copy(apiAddress = value, apiKey = ""))
+    }
+
+    fun setCustomModel(value: String) {
+        val current = _state.value.config
+        val provider = speechSettingsProviders.first { it.id == current.provider }
+        if (current.model in provider.models) presets[provider.id] = current.model
+        updateConfig(current.copy(model = value.ifBlank { presets[provider.id] ?: provider.models.first() }))
+    }
+
     fun setApiKey(value: String) = updateConfig(_state.value.config.copy(apiKey = value))
 
     private fun updateConfig(config: SpeechConfig) {
@@ -94,6 +103,7 @@ class SpeechSettingsViewModel(
     fun discardChanges() {
         if (!_state.value.editable) return
         drafts.clear()
+        presets.clear()
         _state.update { it.copy(config = it.savedConfig ?: speechSettingsProviders.first().newConfig(), message = null, isError = false) }
     }
 
@@ -154,12 +164,14 @@ class SpeechSettingsViewModel(
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { service.save(snapshot.config) }
-                _state.update { it.copy(saving = false, savedConfig = snapshot.config, message = "已保存，语音日记将使用此配置转写") }
+                drafts.clear()
+                presets.clear()
+                _state.update { it.copy(saving = false, savedConfig = snapshot.config, message = i18n.t("models.speech_saved")) }
                 onSaved()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _state.update { it.copy(saving = false, message = "保存失败，请重试", isError = true) }
+                _state.update { it.copy(saving = false, message = i18n.t("models.save_error"), isError = true) }
             }
         }
     }

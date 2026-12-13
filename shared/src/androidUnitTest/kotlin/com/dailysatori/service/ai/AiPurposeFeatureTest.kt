@@ -19,36 +19,36 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class AiPurposeFeatureTest {
-    @Test fun reminderAndPrivateArchivesUseFastAssignmentNotTheDefault() = runBlocking {
+    @Test fun reminderAndPrivateArchivesUseDefaultWithFastThinking() = runBlocking {
         withServices { repo, ai, _, _, requests ->
             ReminderAiInterpretationRemote(ai, repo).interpret("明天开会", Instant.parse("2026-10-08T00:00:00Z"), TimeZone.UTC)
             LifeArchiveAiService(ai, repo).request(buildJsonObject { put("text", "整理资料") })
-            assertEquals(listOf("fast.example", "fast.example"), requests.map { it.first })
+            assertEquals(listOf("default.example", "default.example"), requests.map { it.first })
             requests.forEach { (_, body) ->
-                assertEquals("deepseek-v4-flash", body["model"]!!.jsonPrimitive.content)
+                assertEquals("deepseek-flash", body["model"]!!.jsonPrimitive.content)
                 assertEquals("disabled", body["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
             }
         }
     }
 
-    @Test fun readingReflectionUsesDeepAssignmentAndNeverDisablesThinking() = runBlocking {
+    @Test fun readingReflectionUsesDefaultAndNeverDisablesThinking() = runBlocking {
         withServices { _, ai, configs, sessions, requests ->
             BookReflectionService(ai, configs, sessions).summarize(
                 "书名", "观点", listOf(BookReflectionPromptMessage("user", "我的理解")))
             val (host, body) = requests.single()
-            assertEquals("deep.example", host)
-            assertEquals("deepseek-v4-pro", body["model"]!!.jsonPrimitive.content)
+            assertEquals("default.example", host)
+            assertEquals("deepseek-flash", body["model"]!!.jsonPrimitive.content)
             assertEquals("enabled", body["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
-            assertEquals("high", body["reasoning_effort"]!!.jsonPrimitive.content)
+            assertNull(body["reasoning_effort"]) // high is a V4-only option, not a reason to switch models.
         }
     }
 
-    @Test fun failedAssignedProviderDoesNotSendInputToTheDefaultProvider() = runBlocking {
+    @Test fun failedDefaultDoesNotRetryOnHistoricalProviders() = runBlocking {
         withServices(status = HttpStatusCode.ServiceUnavailable) { repo, ai, _, _, requests ->
             assertFailsWith<IllegalStateException> {
                 ReminderAiInterpretationRemote(ai, repo).interpret("明天开会", Instant.parse("2026-10-08T00:00:00Z"), TimeZone.UTC)
             }
-            assertEquals(listOf("fast.example"), requests.map { it.first })
+            assertEquals(listOf("default.example"), requests.map { it.first })
         }
     }
 
@@ -56,7 +56,7 @@ class AiPurposeFeatureTest {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
             val repo = AIConfigRepository(DailySatoriDatabase(driver))
-            repo.insert("openai", "https://default.example/v1", "test-token", "default-model", 1)
+            repo.insert("deepseek", "https://default.example/v1", "test-token", "deepseek-flash", 1)
             repo.insert("opencode-go", "https://fast.example/v1", "test-token", "deepseek-v4-flash")
             repo.insert("opencode-go", "https://deep.example/v1", "test-token", "deepseek-v4-pro")
             repo.setPurposeConfig(AiPurpose.INTERACTIVE, repo.getAllSync().single { it.model_name == "deepseek-v4-flash" }.id)

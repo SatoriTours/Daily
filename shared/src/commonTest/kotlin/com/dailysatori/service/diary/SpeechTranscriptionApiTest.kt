@@ -10,6 +10,61 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class SpeechTranscriptionApiTest {
+    @Test fun customAudioPostDoesNotFollowAProviderRedirect() = runBlocking {
+        val targets = mutableListOf<String>()
+        HttpClient(MockEngine {
+            targets += it.url.toString()
+            respond("", HttpStatusCode.TemporaryRedirect, headersOf(HttpHeaders.Location, "https://elsewhere.example/"))
+        }).use { client ->
+            val config = SpeechConfig("compatible", "custom", "https://asr.example:9443/api", "fixture")
+            assertFailsWith<SpeechTranscriptionException> {
+                SpeechTranscriptionApi(client).transcribe(config, byteArrayOf(1), "fixture.wav")
+            }
+        }
+        assertEquals(listOf("https://asr.example:9443/api/audio/transcriptions"), targets)
+    }
+
+    @Test fun compatibleHasNoImplicitEndpointAndInvalidTargetsNeverUpload() = runBlocking {
+        val custom = speechProviders.single { it.id == "compatible" }.newConfig().copy(apiKey = "fixture")
+        val official = speechProviders.single { it.id == "openai" }.newConfig()
+        assertEquals("https://api.openai.com/v1", official.apiAddress)
+        assertEquals("", custom.apiAddress)
+        var sent = 0
+        HttpClient(MockEngine { sent++; respond("{}", HttpStatusCode.BadRequest) }).use { client ->
+            for (target in listOf("", "  ", "https://", "https:///v1", "https://:443/v1", "http://asr.example/v1",
+                "https://asr.example?token=x", "https://user@asr.example", "https://asr.example:0", "https://bad host",
+                "https://asr.example:000", "https://asr.example:65536", "https://..")) {
+                val failure = assertFailsWith<SpeechTranscriptionException> {
+                    SpeechTranscriptionApi(client).transcribe(custom.copy(apiAddress = target), byteArrayOf(1), "mock.wav")
+                }
+                assertEquals(TranscriptionErrorCode.CONFIG_INVALID, failure.code, target)
+            }
+        }
+        assertEquals(0, sent)
+    }
+
+    @Test fun geminiUsesTheConfirmedPortAndBasePathEvenOnOfficialHost() = runBlocking {
+        val targets = mutableListOf<String>()
+        HttpClient(MockEngine { request ->
+            targets += request.url.toString()
+            respond("{}", HttpStatusCode.Unauthorized)
+        }).use { client ->
+            val api = SpeechTranscriptionApi(client)
+            for (address in listOf("https://generativelanguage.googleapis.com:8443/custom",
+                "https://proxy.example:9443/a/b/v1beta/")) {
+                val config = SpeechConfig("gemini", "gemini-2.5-flash", address, "fixture")
+                val error = assertFailsWith<SpeechTranscriptionException> {
+                    api.transcribe(config, byteArrayOf(1), "mock.wav")
+                }
+                assertEquals(TranscriptionErrorCode.AUTH_FAILED, error.code)
+            }
+        }
+        assertEquals(listOf(
+            "https://generativelanguage.googleapis.com:8443/custom/v1beta/models/gemini-2.5-flash:generateContent",
+            "https://proxy.example:9443/a/b/v1beta/models/gemini-2.5-flash:generateContent",
+        ), targets)
+    }
+
     @Test fun openAiUsesSelectedTranscriptionModel() = runBlocking {
         HttpClient(MockEngine { request ->
             assertEquals("/v1/audio/transcriptions", request.url.encodedPath)

@@ -8,17 +8,19 @@ import com.dailysatori.core.worker.AsyncTaskScheduler
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.BookRepository
 import com.dailysatori.data.repository.BookViewpointRepository
-import com.dailysatori.service.book.BookAiFallbackGenerator
+import com.dailysatori.service.book.BookGenerationException
+import com.dailysatori.service.book.BookIntelligenceService
 import com.dailysatori.service.asynctask.AsyncTaskType
-import com.dailysatori.service.book.parseBookViewpointRetryContext
+import kotlinx.coroutines.CancellationException
 import com.dailysatori.shared.db.Book
 import com.dailysatori.shared.db.Book_viewpoint
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,24 +30,32 @@ import kotlinx.coroutines.launch
 
 data class BooksState(
     val books: List<Book> = emptyList(),
+    val wisdom: List<WisdomEntry> = emptyList(),
     val viewpoints: List<Book_viewpoint> = emptyList(),
     val currentBookId: Long? = null,
     val currentPage: Int = 0,
+    val readingDate: LocalDate = LocalDate.now(),
+    val requestedPage: Int? = null,
+    val targetViewpointId: Long? = null,
     val isLoading: Boolean = false,
     val booksLoaded: Boolean = false,
     val viewpointsLoadedFor: Long? = null,
     val refreshingBookId: Long? = null,
     val refreshMessage: String? = null,
     val error: String? = null,
-)
+) {
+    val showingWisdom get() = booksLoaded && currentBookId == null && wisdom.isNotEmpty()
+    val pageCount get() = if (showingWisdom) wisdom.size else viewpoints.size
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BooksViewModel(
     private val bookRepo: BookRepository,
     private val viewpointRepo: BookViewpointRepository,
-    private val bookAiFallbackGenerator: BookAiFallbackGenerator,
+    private val bookIntelligenceService: BookIntelligenceService,
     private val asyncTaskRepo: AsyncTaskRepository,
     private val asyncTaskScheduler: AsyncTaskScheduler,
+    private val wisdomLoader: () -> List<WisdomEntry> = { emptyList() },
 ) : ViewModel() {
     private val _state = MutableStateFlow(BooksState())
     val state: StateFlow<BooksState> = _state.asStateFlow()
@@ -61,17 +71,30 @@ class BooksViewModel(
         if (loadJob?.isActive == true) return
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isLoading = true) }
+            val wisdom = try {
+                wisdomLoader()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
             bookRepo.getAll().collect { books ->
-                _state.update { it.copy(books = books, isLoading = false, booksLoaded = true) }
-                if (books.isNotEmpty() && _state.value.currentBookId == null) {
-                    selectBook(books.first().id)
-                }
+                _state.update { it.copy(wisdom = wisdom).withBooks(books) }
             }
         }
     }
 
-    fun selectBook(bookId: Long?) {
-        _state.update { it.copy(currentBookId = bookId, currentPage = 0) }
+    fun selectBook(bookId: Long?, page: Int? = null, viewpointId: Long? = null) {
+        _state.update { it.selectReading(bookId, page, viewpointId) }
+    }
+
+    fun settlePage(bookId: Long?, from: Int, page: Int) {
+        _state.update { it.settlePage(bookId, from, page) }
+    }
+
+    fun resumeCalendar() {
+        val today = LocalDate.now()
+        _state.update { it.onDate(today) }
     }
 
     private fun observeViewpoints() {
@@ -79,10 +102,10 @@ class BooksViewModel(
             _state.map { it.currentBookId }
                 .distinctUntilChanged()
                 .flatMapLatest { bookId ->
-                    val viewpoints = if (bookId == null) flowOf(emptyList()) else viewpointRepo.getByBook(bookId)
+                    val viewpoints = if (bookId == null) emptyFlow() else viewpointRepo.getByBook(bookId)
                     viewpoints.map { bookId to it }
                 }.collect { (bookId, viewpoints) ->
-                    _state.update { if (it.currentBookId == bookId) it.copy(viewpoints = viewpoints, viewpointsLoadedFor = bookId) else it }
+                    _state.update { if (it.currentBookId == bookId) it.loaded(viewpoints) else it }
                 }
         }
     }
@@ -108,16 +131,13 @@ class BooksViewModel(
     fun refreshBook(bookId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             val book = bookRepo.getById(bookId) ?: return@launch
-            val refreshSourceUrl = refreshSourceUrlFromViewpoints(bookId)
-            log.i {
-                "Book refresh queued title=${book.title} id=$bookId hasStoredWeReadBookId=${refreshSourceUrl.isNotBlank()}"
-            }
             val taskId = asyncTaskRepo.enqueue(
                 type = AsyncTaskType.book_viewpoint_generate.name,
                 payloadJson = bookViewpointGenerateTaskPayloadJson(bookId),
                 uniqueKey = "book_viewpoint_generate:$bookId",
             )
             asyncTaskScheduler.enqueue(taskId)
+            log.i { "Book refresh queued task=$taskId" }
             _state.update {
                 it.copy(
                     refreshingBookId = bookId,
@@ -125,14 +145,8 @@ class BooksViewModel(
                     error = null,
                 )
             }
-            _state.update {
-                it.copy(
-                    currentBookId = bookId,
-                    currentPage = 0,
-                    refreshingBookId = null,
-                    error = null,
-                )
-            }
+            selectBook(bookId)
+            _state.update { it.copy(refreshingBookId = null) }
         }
     }
 
@@ -140,23 +154,14 @@ class BooksViewModel(
         _state.update { it.copy(refreshMessage = null) }
     }
 
-    private fun refreshSourceUrlFromViewpoints(bookId: Long): String {
-        val bookIdFromContext = viewpointRepo.getByBookSync(bookId)
-            .asSequence()
-            .mapNotNull { parseBookViewpointRetryContext(it.outline_json)?.info?.bookId?.trim() }
-            .firstOrNull { it.isNotBlank() }
-        return bookIdFromContext?.let(::weReadSourceUrlFromBookId).orEmpty()
-    }
-
     fun setPage(page: Int) {
-        _state.update { it.copy(currentPage = page) }
+        _state.update { if (page in 0 until it.pageCount) it.copy(currentPage = page) else it }
     }
 
     fun deleteBook(bookId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             viewpointRepo.deleteByBook(bookId)
             bookRepo.delete(bookId)
-            _state.update { it.copy(currentBookId = null, viewpoints = emptyList()) }
         }
     }
 
@@ -164,39 +169,21 @@ class BooksViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val viewpoint = viewpointRepo.getById(viewpointId) ?: return@launch
             val book = bookRepo.getById(viewpoint.book_id) ?: return@launch
-            viewpointRepo.updateStatusContext(
-                id = viewpoint.id,
-                title = viewpoint.title,
-                content = viewpoint.content,
-                example = viewpoint.example,
-                status = "generating",
-                errorMessage = "",
-                outlineJson = viewpoint.outline_json,
-                sourceNotes = viewpoint.source_notes,
-            )
-            val draft = runCatching { bookAiFallbackGenerator.regenerate(book, viewpoint) }.getOrElse { error ->
-                com.dailysatori.service.book.BookViewpointDraft(
-                    title = viewpoint.title,
-                    content = viewpoint.content,
-                    example = viewpoint.example,
-                    status = "failed",
-                    errorMessage = error.message ?: "AI 观点生成失败，请稍后重试",
-                    outlineJson = viewpoint.outline_json,
-                    sourceNotes = viewpoint.source_notes,
-                )
+            val pending = viewpointRepo.updateContextIfUnchanged(
+                viewpoint, viewpoint.copy(status = "generating", error_message = ""),
+            ) ?: return@launch
+            try {
+                val draft = bookIntelligenceService.regenerate(book.title, book.author, viewpoint.title)
+                viewpointRepo.updateContextIfUnchanged(pending, viewpoint.copy(
+                    status = "ready", error_message = "", content = draft.content, example = draft.example,
+                    outline_json = draft.outlineJson(viewpoint.outline_json), source_notes = "",
+                ))
+            } catch (cancelled: CancellationException) {
+                viewpointRepo.updateContextIfUnchanged(pending, viewpoint)
+                throw cancelled
+            } catch (error: BookGenerationException) {
+                viewpointRepo.updateContextIfUnchanged(pending, viewpoint.copy(status = "failed", error_message = error.message))
             }
-            viewpointRepo.updateStatusContext(
-                id = viewpoint.id,
-                title = draft.title,
-                content = draft.content,
-                example = draft.example,
-                status = draft.status,
-                errorMessage = draft.errorMessage,
-                outlineJson = draft.outlineJson.ifBlank { viewpoint.outline_json },
-                sourceNotes = draft.sourceNotes,
-            )
         }
     }
 }
-
-internal fun weReadSourceUrlFromBookId(bookId: String): String = "weread://reading?bId=${bookId.trim()}"

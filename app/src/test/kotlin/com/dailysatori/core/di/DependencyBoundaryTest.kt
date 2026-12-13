@@ -10,7 +10,7 @@ class DependencyBoundaryTest {
 
     @Test
     fun aiConfigEditorDoesNotPullDependenciesFromKoinInsideComposable() {
-        val source = source("src/main/kotlin/com/dailysatori/ui/feature/aiconfig/AiConfigEditScreen.kt")
+        val source = source("src/main/kotlin/com/dailysatori/ui/feature/aiconfig/AiConfigScreen.kt")
 
         assertFalse(source.contains("KoinPlatform.getKoin()"))
         assertFalse(source.contains("AIConfigRepository"))

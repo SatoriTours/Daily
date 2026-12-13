@@ -64,19 +64,10 @@ class DefaultSkillConnectionTester(
 }
 
 fun skillConnectionTestBody(request: SkillConnectionTestRequest): JsonObject = buildJsonObject {
-    put("api_name", JsonPrimitive(skillConnectionTestApiName(request.templateId)))
+    put("api_name", JsonPrimitive("test"))
     put("skill_version", JsonPrimitive(request.skillVersion.ifBlank { "1.0.0" }))
-    if (request.templateId == BuiltInSkillTemplates.weRead) {
-        put("keyword", JsonPrimitive("三体"))
-        put("scope", JsonPrimitive(10))
-        put("count", JsonPrimitive(1))
-    } else {
-        put("params_json", JsonPrimitive("{}"))
-    }
+    put("params_json", JsonPrimitive("{}"))
 }
-
-fun skillConnectionTestApiName(templateId: String): String =
-    if (templateId == BuiltInSkillTemplates.weRead) "/store/search" else "test"
 
 fun skillConnectionResultFromBody(body: String): SkillConnectionTestResult {
     val root = runCatching { skillConnectionJson.parseToJsonElement(body).jsonObject }.getOrNull()

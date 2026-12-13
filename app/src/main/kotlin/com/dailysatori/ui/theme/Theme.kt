@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
-private val LightColorScheme = lightColorScheme(
+internal val LightColorScheme = lightColorScheme(
     primary = AppColors.paperLightPrimaryRole,
     onPrimary = AppColors.paperLightOnPrimaryRole,
     primaryContainer = AppColors.paperLightPrimaryContainer,

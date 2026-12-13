@@ -3,7 +3,6 @@ package com.dailysatori.ui.feature.settings.skills
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dailysatori.data.repository.SkillConfigDataSource
-import com.dailysatori.service.skill.BuiltInSkillTemplates
 import com.dailysatori.service.skill.SkillConnectionTestRequest
 import com.dailysatori.service.skill.SkillConnectionTestResult
 import com.dailysatori.service.skill.SkillConnectionTester
@@ -53,7 +52,6 @@ class SkillSettingsViewModel(
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.ensureBuiltInWeRead()
             repository.getAll().collect { skills ->
                 _state.update { it.copy(skills = skills) }
             }
@@ -106,7 +104,7 @@ class SkillSettingsViewModel(
                 _state.update { it.copy(error = validation) }
                 return
             }
-            persistSkill(saveInput, existing)
+            persistSkill(saveInput)
             _state.update { it.copy(message = skillSavedMessage()) }
         } catch (e: Exception) {
             _state.update { it.copy(error = skillSaveFailureMessage(e), message = null) }
@@ -115,9 +113,9 @@ class SkillSettingsViewModel(
         }
     }
 
-    private fun persistSkill(input: SkillEditInput, existing: Skill_config?) {
+    private fun persistSkill(input: SkillEditInput) {
         val saveInput = input.trimmed()
-        val enabled = skillEnabledValueForSave(saveInput, existing)
+        val enabled = skillEnabledValueForSave(saveInput)
         if (saveInput.id == null) {
             repository.insertSkill(
                 saveInput.name, saveInput.description, saveInput.gatewayUrl,
@@ -162,11 +160,7 @@ fun skillCoreFieldsEditable(builtin: Long): Boolean = builtin == 0L
 fun skillShouldCloseEditorAfterSave(message: String?, isSaving: Boolean): Boolean =
     message == skillSavedMessage() && !isSaving
 
-fun skillEnabledValueForSave(input: SkillEditInput, existing: Skill_config?): Long {
-    val isBuiltInWeRead = existing?.builtin == 1L && existing.template_id == BuiltInSkillTemplates.weRead
-    if (isBuiltInWeRead) return input.apiToken.trim().isNotBlank().asDbLong()
-    return input.enabled.asDbLong()
-}
+fun skillEnabledValueForSave(input: SkillEditInput): Long = input.enabled.asDbLong()
 
 fun skillUpdateInputForExisting(input: SkillEditInput, existing: Skill_config?): SkillEditInput {
     if (existing?.builtin != 1L) return input
@@ -194,7 +188,6 @@ fun validateSkillInput(name: String, gatewayUrl: String, toolSchemaJson: String)
 
 fun validateSkillTestInput(input: SkillEditInput): String? {
     if (input.gatewayUrl.trim().isBlank()) return "请输入 Gateway URL"
-    if (input.templateId == BuiltInSkillTemplates.weRead && input.apiToken.trim().isBlank()) return "请输入微信读书 Token"
     return validateSkillInput(input.name, input.gatewayUrl, input.toolSchemaJson)
 }
 

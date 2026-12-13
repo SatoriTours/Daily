@@ -32,15 +32,10 @@ import com.dailysatori.service.ai.AiModelCatalogService
 import com.dailysatori.service.ai.AiService
 import com.dailysatori.service.backup.BackupPasswordStore
 import com.dailysatori.service.backup.BackupService
-import com.dailysatori.service.book.BookAiFallbackGenerator
 import com.dailysatori.service.book.BookIntelligenceService
-import com.dailysatori.service.book.BookIntelligenceSource
 import com.dailysatori.service.book.BookReflectionService
+import com.dailysatori.service.book.BookSearchEngine
 import com.dailysatori.service.book.BookSearchService
-import com.dailysatori.service.book.DefaultBookAiFallbackGenerator
-import com.dailysatori.service.book.DoubanSuggestSearchEngine
-import com.dailysatori.service.book.WeReadSkillService
-import com.dailysatori.service.book.WebSearchEngine
 import com.dailysatori.service.crayfishnews.CrayfishNewsService
 import com.dailysatori.service.externalfavorites.DefaultExternalFavoriteSupplementResolver
 import com.dailysatori.service.externalfavorites.ExternalFavoriteAiOrganizer
@@ -273,16 +268,11 @@ val sharedModule: Module = module {
     }
 
     // Book search service
-    single { DoubanSuggestSearchEngine(get()) }
-    single { WebSearchEngine(get()) }
-    single { BookSearchService(listOf(get<DoubanSuggestSearchEngine>(), get<WebSearchEngine>())) }
-    single<BookAiFallbackGenerator> { DefaultBookAiFallbackGenerator(get(), get(), get(), get()) }
-    single { WeReadSkillService(get(), get(), get(), get()) }
-    single<BookIntelligenceSource> { get<WeReadSkillService>() }
+    single<BookSearchEngine> { BookSearchService(get(), get()) }
     single { BookReflectionService(get(), get(), get()) }
     single { RemoteMcpClient(get()) }
     single { LocalSqlQueryService(get()) }
-    single { BookIntelligenceService(get<BookIntelligenceSource>()) }
+    single { BookIntelligenceService(get(), get()) }
 
     // Weekly summary service
     single { WeeklySummaryService(get(), get(), get(), get(), get(), get()) }

@@ -6,11 +6,11 @@ import com.dailysatori.service.ai.AiConfigService
 import com.dailysatori.service.security.SecretValueCipher
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlin.test.Test
-import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class SpeechConfigSelectionTest {
     @Test
-    fun speechFallsBackFromUnsupportedDefaultToConfiguredGemini() {
+    fun speechNeverBorrowsAConfiguredGeminiKey() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         try {
             DailySatoriDatabase.Schema.create(driver)
@@ -20,8 +20,7 @@ class SpeechConfigSelectionTest {
 
             val config = AiConfigService(repository).getSpeechConfig()
 
-            assertEquals("gemini", config?.provider)
-            assertEquals("gemini-2.5-flash", config?.model_name)
+            assertNull(config)
         } finally {
             driver.close()
         }

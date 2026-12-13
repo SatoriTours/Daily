@@ -1107,6 +1107,40 @@ task_failure.ai_response	处理建议：AI 返回的内容未通过格式或原�
 task_failure.input	处理建议：检查任务对应的来源、文章或附件是否仍存在，更新输入后从原功能重新执行。
 task_failure.general	处理建议：结合下方执行记录确认停止的步骤；检查对应功能的配置、网络和服务商状态后重试。若再次失败，请导出诊断日志。
 task_failure.acknowledge_hint	消除红点只表示已读，不会重试任务或修复失败。
+models.back	返回
+models.save	保存
+models.text_intro	全 App 共用，用于 AI 找书、摘要、润色与对话。
+models.speech_intro	仅用于录音转文字，文字润色仍由文字模型完成。
+models.provider	服务商
+models.model	模型
+models.asr	转写模型
+models.key	API 密钥
+models.configured	API 密钥 · 已配置
+models.replace	更换
+models.key_note	密钥仅保存在本机，文字与语音独立配置。
+models.advanced	高级设置
+models.advanced_note	API 地址与自定义模型
+models.address	API 地址
+models.custom	自定义模型 ID
+models.reset_key	更改地址后需重新输入密钥。
+models.compatible	如需自定义模型，请选择兼容服务。
+models.online	支持联网找书
+models.offline	仅 AI 参考 · 未联网核验
+models.test	测试连接
+models.testing	正在测试…
+models.manual	仅手动测试，会向所选服务商发送请求，可能消耗额度。
+models.address_error	请填写有效的 HTTPS 服务地址。
+models.model_error	请在高级设置填写模型 ID，或选择支持的模型。
+models.key_error	请填写对应服务的有效 API 密钥。
+models.load_error	读取配置失败，请返回后重试。
+models.save_error	未能保存，请重试。
+models.saved	文字模型已保存
+models.success	连接成功
+models.failed	连接失败，请检查地址、模型、密钥和网络。
+models.confirm_speech	旧语音设置无法确认，请手动配置。
+models.speech_saved	语音模型已保存
+models.speech_custom	自定义（OpenAI 兼容）
+models.text_custom	OpenAI 兼容服务
 speech_test.button	选择音频并测试
 speech_test.testing	正在测试转写…
 speech_test.hint	选择一段有清晰人声的短音频（不超过 1 MB）。测试使用当前填写的 Key 和模型，无需先保存；音频会发送给所选服务商并可能消耗额度，不会创建日记。
@@ -1239,8 +1273,8 @@ settings_design.phone	手机助手
 settings_design.phone_hint	短信 · 通知
 settings_design.tags	日记标签
 settings_design.tags_hint	自动整理
-settings_design.models	模型与语音
-settings_design.models_hint	模型 · 转写
+settings_design.models	AI 模型
+settings_design.models_hint	文字模型 · 语音模型
 settings_design.skills	提示词与技能
 settings_design.skills_hint	技能 · 插件
 settings_design.tools	工具与连接
@@ -1273,7 +1307,7 @@ settings_design.notification_access	通知来源与权限
 settings_design.notification_access_hint	手机助手 · 通知
 settings_design.reminder_access	准时提醒权限
 settings_design.reminder_access_hint	提醒与通知 · 系统权限
-settings_design.speech	语音转写
+settings_design.speech	语音模型
 settings_design.speech_hint	语音服务商、模型与密钥
 settings_design.ai_purpose	功能模型分配
 settings_design.ai_purpose_hint	快速 · 后台 · 深度
@@ -1287,7 +1321,7 @@ settings_design.restore	恢复
 settings_design.restore_hint	从备份恢复数据
 settings_design.import	导入
 settings_design.import_hint	迁移历史数据
-settings_design.ai	模型配置
+settings_design.ai	文字模型
 settings_design.skill_tab	技能
 settings_design.mcp	外部工具
 settings_design.mcp_hint	为 AI 连接搜索和网页读取服务。

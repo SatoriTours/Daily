@@ -22,14 +22,14 @@ class SettingsEditorStateTest {
         assertFalse(edited.copy(config = config).hasChanges)
     }
 
-    @Test fun aiCatalogUpdatesDoNotCountAsEditsButCredentialsAndDefaultChoiceDo() {
+    @Test fun textChangesTrackModelAddressAndCredentials() {
         val provider = requireNotNull(findProvider("openai"))
         val saved = AiConfigEditState(selectedProvider = provider, customModelName = "model",
-            apiToken = "saved-key", savedDraft = AiConfigDraft(provider.id, "model", "saved-key", false))
+            apiToken = "saved-key", savedDraft = AiConfigDraft(provider.id, "model", "saved-key", ""))
         assertFalse(saved.hasChanges)
-        assertFalse(saved.copy(isRefreshingModels = true, modelRefreshMessage = "refreshed").hasChanges)
+        assertFalse(saved.copy(message = "tested").hasChanges)
         assertTrue(saved.copy(apiToken = "new-key").hasChanges)
-        assertTrue(saved.copy(isDefault = true).hasChanges)
+        assertTrue(saved.copy(apiAddress = "https://example.org/v1").hasChanges)
         assertTrue(saved.copy(customModelName = "other-model").hasChanges)
         assertFalse(AiConfigEditState().hasChanges)
     }

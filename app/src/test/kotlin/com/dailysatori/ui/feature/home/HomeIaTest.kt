@@ -51,7 +51,7 @@ class HomeIaTest {
         assertTrue(source.contains("TODAY_TAB_INDEX -> UnifiedNewsScreen"))
         assertTrue(source.contains("DIARY_TAB_INDEX -> DiaryScreen"))
         assertFalse(source.contains("DiaryTheme"))
-        assertTrue(source.contains("DiaryScreen(onMyClick = onProfileClick)"))
+        assertTrue(source.contains("DiaryScreen(onMyClick = onConfigureAi)"))
         assertFalse(source.contains("AiChatScreen("))
         assertTrue(source.contains("READING_TAB_INDEX -> BooksScreen"))
         assertTrue(source.contains("MY_TAB_INDEX -> MySpaceScreen"))
@@ -88,7 +88,7 @@ class HomeIaTest {
         assertFalse(source.contains("border ="))
         assertTrue(source.contains(".navigationBarsPadding()"))
         assertFalse(source.contains("label = { Text(tab.label"), "底栏只保留图标，不显示文字")
-        assertFalse(source.contains("Text(tab.label"))
+        assertTrue(source.contains("if (calendar) {\n                    Text(tab.label"))
         assertTrue(source.contains("R.string.my_space_title"), "无文字图标保留无障碍标签")
         assertTrue(source.contains(".selectable(selected = selected, role = Role.Tab"), "每个入口至少保持可点击的标签页语义")
         assertTrue(source.contains("heightIn(min = Height.touchTarget)") || source.contains(".height(HomeBottomBarHeight)"),
@@ -97,6 +97,15 @@ class HomeIaTest {
         assertTrue(source.contains("consumeWindowInsets(innerPadding)"))
         assertFalse(source.contains("alwaysShowLabel = true"))
         assertTrue(source.contains("else -> tab.label"))
+    }
+
+    @Test
+    fun onlyReadingCoverUsesLabeledNavigation() {
+        for (tab in listOf(TODAY_TAB_INDEX, DIARY_TAB_INDEX, MY_TAB_INDEX)) {
+            assertFalse(showReadingCoverNavigation(tab, true))
+        }
+        assertFalse(showReadingCoverNavigation(READING_TAB_INDEX, false))
+        assertTrue(showReadingCoverNavigation(READING_TAB_INDEX, true))
     }
 
     @Test

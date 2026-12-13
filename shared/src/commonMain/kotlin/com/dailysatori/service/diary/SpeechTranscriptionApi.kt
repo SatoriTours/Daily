@@ -149,10 +149,8 @@ internal fun transcriptionFailureForHttpStatus(statusCode: Int, responseBody: St
 }
 
 internal fun geminiGenerateContentEndpoint(apiAddress: String, model: String): String {
-    val base = apiAddress.trim().trimEnd('/')
-    val host = if (Url(base).host == "generativelanguage.googleapis.com") "https://generativelanguage.googleapis.com"
-    else base.removeSuffix("/v1beta")
-    return "$host/v1beta/models/${model.trim()}:generateContent"
+    val base = apiAddress.trim().trimEnd('/').removeSuffix("/v1beta")
+    return "$base/v1beta/models/${model.trim()}:generateContent"
 }
 
 internal fun speechTranscriptionEndpoint(apiAddress: String): String {

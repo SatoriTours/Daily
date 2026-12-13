@@ -1,7 +1,6 @@
 package com.dailysatori.ui.feature.settings.skills
 
 import com.dailysatori.data.repository.SkillConfigDataSource
-import com.dailysatori.service.skill.BuiltInSkillTemplates
 import com.dailysatori.service.skill.SkillConnectionTestRequest
 import com.dailysatori.service.skill.SkillConnectionTestResult
 import com.dailysatori.service.skill.SkillConnectionTester
@@ -98,19 +97,9 @@ class SkillSettingsTextTest {
     }
 
     @Test
-    fun builtInWeReadTokenSaveControlsEnabledValue() {
-        val existing = skillConfig(builtin = 1L, templateId = BuiltInSkillTemplates.weRead)
-
-        assertEquals(1L, skillEnabledValueForSave(editInput(apiToken = " new-token ", enabled = false), existing))
-        assertEquals(0L, skillEnabledValueForSave(editInput(apiToken = " ", enabled = true), existing))
-    }
-
-    @Test
     fun customSkillSaveKeepsExplicitEnabledValue() {
-        val existing = skillConfig(builtin = 0L, templateId = "custom")
-
-        assertEquals(0L, skillEnabledValueForSave(editInput(apiToken = "token", enabled = false), existing))
-        assertEquals(1L, skillEnabledValueForSave(editInput(apiToken = "", enabled = true), existing))
+        assertEquals(0L, skillEnabledValueForSave(editInput(apiToken = "token", enabled = false)))
+        assertEquals(1L, skillEnabledValueForSave(editInput(apiToken = "", enabled = true)))
     }
 
     @Test
@@ -162,10 +151,6 @@ class SkillSettingsTextTest {
     @Test
     fun validatesSkillTestInput() {
         assertEquals("请输入 Gateway URL", validateSkillTestInput(editInput(gatewayUrl = "")))
-        assertEquals(
-            "请输入微信读书 Token",
-            validateSkillTestInput(editInput(templateId = BuiltInSkillTemplates.weRead, apiToken = "")),
-        )
         assertEquals(null, validateSkillTestInput(editInput(templateId = "custom", apiToken = "")))
     }
 
@@ -256,17 +241,17 @@ class SkillSettingsTextTest {
 
     private fun skillConfig(
         builtin: Long,
-        templateId: String = "weread",
+        templateId: String = "builtin-test",
     ) = Skill_config(
         id = 1L,
         name = "微信读书",
         description = "原描述",
-        gateway_url = "https://i.weread.qq.com/api/agent/gateway",
+        gateway_url = "https://example.org/test",
         api_token = "old-token",
         skill_version = "1.0.3",
         enabled = 0L,
         builtin = builtin,
-        provider = "weread",
+        provider = "builtin-test",
         template_id = templateId,
         tool_schema_json = "{}",
         created_at = 100L,
@@ -308,7 +293,6 @@ class SkillSettingsTextTest {
 
         override fun deleteSkill(id: Long) = Unit
 
-        override fun ensureBuiltInWeRead() = Unit
     }
 
     private open class SuccessfulSkillRepository : SkillConfigDataSource {
@@ -344,7 +328,6 @@ class SkillSettingsTextTest {
 
         override fun deleteSkill(id: Long) = Unit
 
-        override fun ensureBuiltInWeRead() = Unit
     }
 
     private class CountingSkillRepository : SuccessfulSkillRepository() {

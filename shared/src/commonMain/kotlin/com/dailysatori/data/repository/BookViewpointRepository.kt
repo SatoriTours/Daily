@@ -2,6 +2,7 @@ package com.dailysatori.data.repository
 
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
+import com.dailysatori.service.book.BookViewpointDraft
 import com.dailysatori.shared.db.Book_viewpoint
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,9 @@ class BookViewpointRepository(private val db: DailySatoriDatabase) {
         q.insertViewpoint(bookId, title, content, example, status, errorMessage, outlineJson, sourceNotes, now, now)
     }
 
+    fun insertDraft(bookId: Long, draft: BookViewpointDraft) =
+        insert(bookId, draft.title, draft.content, draft.example, outlineJson = draft.outlineJson())
+
     fun update(id: Long, title: String, content: String, example: String) {
         val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
         q.updateViewpoint(title, content, example, now, id)
@@ -55,6 +59,14 @@ class BookViewpointRepository(private val db: DailySatoriDatabase) {
         update(expected.id, title, content, example)
         true
     }
+
+    fun updateContextIfUnchanged(expected: Book_viewpoint, next: Book_viewpoint): Book_viewpoint? =
+        q.transactionWithResult {
+            if (getById(expected.id) != expected) return@transactionWithResult null
+            updateStatusContext(expected.id, next.title, next.content, next.example, next.status,
+                next.error_message, next.outline_json, next.source_notes)
+            getById(expected.id)
+        }
 
     fun updateStatusContext(
         id: Long,
@@ -74,6 +86,12 @@ class BookViewpointRepository(private val db: DailySatoriDatabase) {
         q.deleteBookReflectionMessagesByViewpoint(id)
         q.deleteBookReflectionSessionsByViewpoint(id)
         q.deleteViewpoint(id)
+    }
+
+    fun replaceForBook(bookId: Long, drafts: List<BookViewpointDraft>) = db.transaction {
+        require(drafts.isNotEmpty())
+        deleteByBook(bookId)
+        drafts.forEach { insertDraft(bookId, it) }
     }
 
     fun deleteByBook(bookId: Long) {

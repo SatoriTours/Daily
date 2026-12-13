@@ -7,14 +7,6 @@ import kotlin.test.assertTrue
 
 class SkillConfigModelsTest {
     @Test
-    fun exposesWeReadBuiltInDefaults() {
-        assertEquals("weread", BuiltInSkillTemplates.weRead)
-        assertEquals("微信读书", builtInWeReadSkillName())
-        assertEquals("https://i.weread.qq.com/api/agent/gateway", builtInWeReadGatewayUrl())
-        assertEquals("1.0.3", builtInWeReadSkillVersion())
-    }
-
-    @Test
     fun tokenStatusAndDeleteRulesAreStable() {
         assertEquals("缺少 Token", skillTokenStatus(""))
         assertEquals("已配置 Token", skillTokenStatus("abc12345"))

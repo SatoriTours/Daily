@@ -3,10 +3,6 @@ package com.dailysatori.data.repository
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import com.dailysatori.service.skill.BuiltInSkillTemplates
-import com.dailysatori.service.skill.builtInWeReadDescription
-import com.dailysatori.service.skill.builtInWeReadGatewayUrl
-import com.dailysatori.service.skill.builtInWeReadSkillName
-import com.dailysatori.service.skill.builtInWeReadSkillVersion
 import com.dailysatori.service.skill.canDeleteSkill
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.Skill_config
@@ -45,7 +41,6 @@ interface SkillConfigDataSource {
     )
 
     fun deleteSkill(id: Long)
-    fun ensureBuiltInWeRead()
 }
 
 class SkillConfigRepository(private val db: DailySatoriDatabase) : SkillConfigDataSource {
@@ -54,16 +49,17 @@ class SkillConfigRepository(private val db: DailySatoriDatabase) : SkillConfigDa
 
     override fun getAll(): Flow<List<Skill_config>> =
         q.selectAllSkillConfigs().asFlow().mapToList(Dispatchers.IO)
+            .map { skills -> skills.filterNot { it.retired } }
 
-    override fun getById(id: Long): Skill_config? = q.selectSkillConfigById(id).executeAsOneOrNull()
+    override fun getById(id: Long): Skill_config? = q.selectSkillConfigById(id).executeAsOneOrNull()?.takeUnless { it.retired }
 
     fun getByTemplateId(templateId: String): Skill_config? =
-        q.selectSkillConfigByTemplateId(templateId).executeAsOneOrNull()
+        q.selectSkillConfigByTemplateId(templateId).executeAsOneOrNull()?.takeUnless { it.retired }
 
     fun getBuiltInByTemplateId(templateId: String): Skill_config? =
-        q.selectBuiltInSkillConfigByTemplateId(templateId).executeAsOneOrNull()
+        q.selectBuiltInSkillConfigByTemplateId(templateId).executeAsOneOrNull()?.takeUnless { it.retired }
 
-    fun getEnabled(): List<Skill_config> = q.selectEnabledSkillConfigs().executeAsList()
+    fun getEnabled(): List<Skill_config> = q.selectEnabledSkillConfigs().executeAsList().filterNot { it.retired }
 
     fun insert(
         name: String,
@@ -141,23 +137,8 @@ class SkillConfigRepository(private val db: DailySatoriDatabase) : SkillConfigDa
     }
 
     override fun deleteSkill(id: Long) = delete(id)
-
-    override fun ensureBuiltInWeRead() {
-        q.transaction {
-            val existing = getBuiltInByTemplateId(BuiltInSkillTemplates.weRead)
-            if (existing != null) return@transaction
-            insert(
-                name = builtInWeReadSkillName(),
-                description = builtInWeReadDescription(),
-                gatewayUrl = builtInWeReadGatewayUrl(),
-                apiToken = "",
-                skillVersion = builtInWeReadSkillVersion(),
-                enabled = 0,
-                builtin = 1,
-                provider = BuiltInSkillTemplates.weRead,
-                templateId = BuiltInSkillTemplates.weRead,
-            )
-        }
-    }
-
 }
+
+// Keep migrated credentials in storage, never expose this row as a callable custom skill.
+private val Skill_config.retired: Boolean
+    get() = builtin == 1L && template_id == BuiltInSkillTemplates.weRead

@@ -12,24 +12,9 @@ class SkillRegistry(
 ) {
     fun enabledSkillCount(): Int = skillConfigRepository.getEnabled().size
 
-    fun buildToolDefinitions(): List<JsonObject> {
-        val enabledSkills = skillConfigRepository.getEnabled()
-        val hasEnabledWeRead = enabledSkills.any { it.builtin == 1L && it.template_id == BuiltInSkillTemplates.weRead }
-        val hasEnabledExternal = enabledSkills.any { it.builtin != 1L || it.template_id != BuiltInSkillTemplates.weRead }
-
-        return buildList {
-            if (hasEnabledWeRead) addAll(builtInWeReadToolNames().map(::buildBuiltInWeReadToolDefinition))
-            if (hasEnabledExternal) add(buildCallExternalSkillToolDefinition())
-        }
-    }
+    fun buildToolDefinitions(): List<JsonObject> =
+        if (enabledSkillCount() == 0) emptyList() else listOf(buildCallExternalSkillToolDefinition())
 }
-
-fun builtInWeReadToolNames(): List<String> = listOf(
-    "weread_search_books",
-    "weread_get_book_info",
-    "weread_get_chapters",
-    "weread_get_reviews",
-)
 
 fun buildCallExternalSkillToolDefinition(): JsonObject = buildJsonObject {
     put("type", JsonPrimitive("function"))
@@ -47,18 +32,6 @@ fun buildCallExternalSkillToolDefinition(): JsonObject = buildJsonObject {
                 putJsonObject("api_name") { put("type", JsonPrimitive("string")) }
                 putJsonObject("params_json") { put("type", JsonPrimitive("string")) }
             }
-        }
-    }
-}
-
-private fun buildBuiltInWeReadToolDefinition(name: String): JsonObject = buildJsonObject {
-    put("type", JsonPrimitive("function"))
-    putJsonObject("function") {
-        put("name", JsonPrimitive(name))
-        put("description", JsonPrimitive("微信读书内置 Skill 工具。"))
-        putJsonObject("parameters") {
-            put("type", JsonPrimitive("object"))
-            putJsonObject("properties") {}
         }
     }
 }

@@ -5,6 +5,10 @@ import com.dailysatori.service.diagnostics.PerformanceScreen
 import com.dailysatori.core.diagnostics.performanceContent
 import com.dailysatori.service.diagnostics.PerformanceResult
 import com.dailysatori.ui.component.appbar.PageAction
+import com.dailysatori.ui.component.appbar.LocalAssistantLauncher
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.ui.res.stringResource
+import com.dailysatori.R
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,35 +17,27 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -49,6 +45,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,7 +62,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dailysatori.shared.db.Book
@@ -71,6 +72,7 @@ import com.dailysatori.ui.component.scaffold.AppScaffold
 import com.dailysatori.ui.feature.book.component.BookAddSearchSheet
 import com.dailysatori.ui.feature.book.component.BookContentSearchSheet
 import com.dailysatori.ui.feature.book.component.BookPickerSwipeRow
+import com.dailysatori.ui.feature.book.component.WisdomPickerRow
 import com.dailysatori.ui.theme.BorderWidth
 import com.dailysatori.ui.theme.Radius
 import com.dailysatori.ui.theme.Spacing
@@ -86,6 +88,7 @@ fun BooksScreen(
     bookAnalysisMessage: String? = null,
     onSelectedBookConsumed: () -> Unit = {},
     onBookAnalysisMessageConsumed: () -> Unit = {},
+    onCoverVisibility: (Boolean) -> Unit = {},
 ) {
     val viewModel: BooksViewModel = koinViewModel()
     val addBookViewModel: BookSearchViewModel = koinViewModel()
@@ -96,13 +99,19 @@ fun BooksScreen(
     val contentSearchState by contentSearchViewModel.state.collectAsState()
     val reflectionState by reflectionViewModel.state.collectAsState()
     var showDeleteDialog by remember { mutableStateOf<Book?>(null) }
+    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val readingScroll = expandedId?.let { rememberReadingScroll(it) }
     var showBookSheet by remember { mutableStateOf(false) }
     var showReflectionSheet by remember { mutableStateOf(false) }
     var reflectionInput by remember { mutableStateOf("") }
-    var targetViewpointId by remember { mutableStateOf<Long?>(null) }
     var inlineMode by remember { mutableStateOf(BooksInlineMode.Reading) }
     var inlineBookAnalysisMessage by remember { mutableStateOf<String?>(null) }
-    var searchReturnLocation by remember { mutableStateOf<BookReadingLocation?>(null) }
+    var searchReturnLocation by rememberSaveable { mutableStateOf<Pair<Long?, Int>?>(null) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (expandedId == null && searchReturnLocation == null && state.targetViewpointId == null &&
+            inlineMode == BooksInlineMode.Reading && !showBookSheet) viewModel.resumeCalendar()
+    }
 
     LaunchedEffect(addState.addedBookId) {
         addState.addedBookId?.let {
@@ -134,14 +143,6 @@ fun BooksScreen(
         }
     }
 
-    LaunchedEffect(inlineMode, addState.query) {
-        val query = addState.query.trim()
-        if (inlineMode == BooksInlineMode.AddBook && query.isNotBlank()) {
-            delay(500)
-            if (addState.query.trim() == query) addBookViewModel.search()
-        }
-    }
-
     LaunchedEffect(inlineMode, contentSearchState.query) {
         val query = contentSearchState.query.trim()
         if (inlineMode == BooksInlineMode.ContentSearch && query.isNotBlank()) {
@@ -150,24 +151,23 @@ fun BooksScreen(
         }
     }
 
-    LaunchedEffect(selectedBookId) {
+    LaunchedEffect(selectedBookId, selectedViewpointId) {
         selectedBookId?.let {
-            targetViewpointId = selectedViewpointId
-            viewModel.selectBook(it)
+            expandedId = null
+            viewModel.selectBook(it, viewpointId = selectedViewpointId)
             onSelectedBookConsumed()
         }
     }
 
-    LaunchedEffect(targetViewpointId, state.viewpoints) {
-        val targetId = targetViewpointId ?: return@LaunchedEffect
-        val page = state.viewpoints.indexOfFirst { it.id == targetId }
-        if (page >= 0) {
-            viewModel.setPage(page)
-            targetViewpointId = null
+    val currentBook = state.books.find { it.id == state.currentBookId }
+    val pages: List<CalendarReading> = remember(state.showingWisdom, state.wisdom, state.viewpoints, currentBook) {
+        if (state.showingWisdom) state.wisdom else {
+            val art = readingArt(state.viewpoints)
+            state.viewpoints.mapIndexed { index, point ->
+                LibraryReading(point, currentBook?.title.orEmpty(), currentBook?.author.orEmpty(), art[index].drawable)
+            }
         }
     }
-
-    val currentBook = state.books.find { it.id == state.currentBookId }
 
     fun openReflectionForCurrentPage() {
         val vp = state.viewpoints.getOrNull(state.currentPage) ?: return
@@ -184,127 +184,127 @@ fun BooksScreen(
         showReflectionSheet = true
     }
 
-    AppScaffold(
-        title = booksReaderTitle(currentBook?.title, currentBook?.author),
-        titleMeta = currentBook?.category?.takeIf { it.isNotBlank() },
-        showBack = false,
-        isMainPage = true,
-        showHeaderDivider = state.viewpoints.isNotEmpty(),
-        pageActions = buildList {
-            add(PageAction(booksAddActionContentDescription(), Icons.Default.Add) { inlineMode = BooksInlineMode.AddBook })
-            add(PageAction(booksContentSearchActionContentDescription(), Icons.Default.Search) { inlineMode = BooksInlineMode.ContentSearch })
-            add(PageAction(booksFilterMenuText(), Icons.Default.FilterList) { showBookSheet = true })
-            if (state.currentBookId != null) add(PageAction(booksRefreshCurrentBookMenuText(), Icons.Default.Refresh,
-                enabled = state.refreshingBookId == null, onClick = viewModel::refreshCurrentBook))
-            add(PageAction("随机", Icons.Default.Refresh, onClick = viewModel::shuffle))
-            if (state.currentBookId != null) add(PageAction("删除", Icons.Default.Delete, destructive = true) {
-                showDeleteDialog = state.books.find { it.id == state.currentBookId }
-            })
-        },
-        floatingActionButton = {
-            if (state.viewpoints.isNotEmpty()) {
-                MiniReflectButton(onClick = ::openReflectionForCurrentPage)
-            }
-        },
-    ) { modifier ->
-        Column(modifier = modifier.fillMaxSize()) {
-            val visibleAnalysisMessage = booksAnalysisBannerMessage(bookAnalysisMessage, inlineBookAnalysisMessage)
-            if (visibleAnalysisMessage != null) {
-                BooksInlineNotice(text = visibleAnalysisMessage)
-            }
-            if (state.refreshingBookId != null) {
-                val refreshingTitle = state.books.find { it.id == state.refreshingBookId }?.title ?: currentBook?.title.orEmpty()
-                BooksInlineNotice(text = booksRefreshInProgressText(refreshingTitle))
-            }
-            state.refreshMessage?.let { message ->
-                BooksInlineNotice(text = message)
-            }
-            state.error?.let { error ->
-                BooksInlineNotice(text = error)
-            }
-            searchReturnLocation?.let { location ->
-                BooksInlineNotice(
-                    text = booksRestoreReadingText(),
-                    onClick = {
-                        targetViewpointId = null
-                        viewModel.selectBook(location.bookId)
-                        viewModel.setPage(location.page)
-                        searchReturnLocation = null
-                    },
-                )
-            }
-
-            Box(modifier = Modifier.weight(1f).fillMaxWidth().performanceContent(
-                when {
-                    state.viewpoints.isNotEmpty() && state.viewpointsLoadedFor == state.currentBookId -> PerformanceResult.OK
-                    state.booksLoaded && (state.books.isEmpty() ||
-                        state.currentBookId != null && state.viewpointsLoadedFor == state.currentBookId) -> PerformanceResult.EMPTY
-                    else -> null
-                })) {
-                if (state.isLoading && state.viewpoints.isEmpty()) {
-                    LoadingIndicator()
-                } else if (state.viewpoints.isEmpty()) {
-                    EmptyState(
+    val assistant = LocalAssistantLauncher.current
+    val assistantLabel = stringResource(R.string.assistant_open)
+    val pageActions = buildList {
+        add(PageAction(booksAddActionContentDescription(), Icons.Default.Add) { inlineMode = BooksInlineMode.AddBook })
+        add(PageAction(booksContentSearchActionContentDescription(), Icons.Default.Search) { inlineMode = BooksInlineMode.ContentSearch })
+        add(PageAction(booksFilterMenuText(), Icons.Default.FilterList) { showBookSheet = true })
+        if (state.currentBookId != null) add(PageAction(booksRefreshCurrentBookMenuText(), Icons.Default.Refresh,
+            enabled = state.refreshingBookId == null, onClick = viewModel::refreshCurrentBook))
+        if (state.viewpoints.isNotEmpty() && assistant != null) {
+            add(PageAction(assistantLabel, Icons.Default.AutoAwesome, onClick = assistant))
+        }
+        if (state.books.isNotEmpty()) add(PageAction("随机", Icons.Default.Refresh, onClick = viewModel::shuffle))
+        if (state.currentBookId != null) add(PageAction("删除", Icons.Default.Delete, destructive = true) {
+            showDeleteDialog = state.books.find { it.id == state.currentBookId }
+        })
+    }
+    val notices: @Composable () -> Unit = {
+        val visibleAnalysisMessage = booksAnalysisBannerMessage(bookAnalysisMessage, inlineBookAnalysisMessage)
+        if (visibleAnalysisMessage != null) {
+            BooksInlineNotice(text = visibleAnalysisMessage)
+        }
+        if (state.refreshingBookId != null) {
+            val refreshingTitle = state.books.find { it.id == state.refreshingBookId }?.title ?: currentBook?.title.orEmpty()
+            BooksInlineNotice(text = booksRefreshInProgressText(refreshingTitle))
+        }
+        state.refreshMessage?.let { message ->
+            BooksInlineNotice(text = message)
+        }
+        state.error?.let { error ->
+            BooksInlineNotice(text = error)
+        }
+        searchReturnLocation?.let { (bookId, page) ->
+            BooksInlineNotice(
+                text = booksRestoreReadingText(),
+                onClick = {
+                    viewModel.selectBook(bookId, page)
+                    searchReturnLocation = null
+                },
+            )
+        }
+    }
+    val hasCover = pages.isNotEmpty() && state.viewpointsLoadedFor == state.currentBookId
+    val selected = pages.getOrNull(state.currentPage)
+    val selectionReady = !state.isLoading && state.booksLoaded && state.viewpointsLoadedFor == state.currentBookId
+    LaunchedEffect(selectionReady, selected?.key) {
+        if (selectionReady && expandedId != null && expandedId != selected?.key) expandedId = null
+    }
+    SideEffect { onCoverVisibility(hasCover) }
+    if (!hasCover) {
+        AppScaffold(
+            title = booksReaderTitle(currentBook?.title, currentBook?.author),
+            showBack = false,
+            isMainPage = true,
+            pageActions = pageActions,
+        ) { modifier ->
+            Column(modifier = modifier.fillMaxSize()) {
+                notices()
+                val loaded = state.booksLoaded && (state.books.isEmpty() ||
+                    state.currentBookId != null && state.viewpointsLoadedFor == state.currentBookId)
+                Box(Modifier.fillMaxSize().performanceContent(if (loaded) PerformanceResult.EMPTY else null)) {
+                    if (!loaded) LoadingIndicator() else EmptyState(
                         modifier = Modifier.align(Alignment.Center),
                         icon = Icons.AutoMirrored.Filled.MenuBook,
                         title = "暂无读书观点",
                         subtitle = booksEmptyStateSubtitle(state.currentBookId != null),
                     )
-                } else {
-                    val pagerState = rememberPagerState(
-                        initialPage = state.currentPage,
-                        pageCount = { state.viewpoints.size },
-                    )
-
-                    LaunchedEffect(state.currentBookId) {
-                        pagerState.scrollToPage(0)
-                    }
-
-                    LaunchedEffect(state.currentPage) {
-                        if (pagerState.currentPage != state.currentPage) pagerState.scrollToPage(state.currentPage)
-                    }
-
-                    LaunchedEffect(pagerState.currentPage) {
-                        viewModel.setPage(pagerState.currentPage)
-                    }
-
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier.fillMaxSize(),
-                    ) { page ->
-                        val vp = state.viewpoints[page]
-
-                        val pageModifier = if (page == pagerState.settledPage) {
-                            Modifier.performanceTab(PerformanceScreen.BOOK_VIEWPOINT, PerformanceResult.OK, vp.id)
-                        } else Modifier
-                        Box(pageModifier) {
-                        ViewpointCard(
-                            title = vp.title,
-                            content = vp.content,
-                            example = vp.example,
-                            bookTitle = currentBook?.title.orEmpty(),
-                            author = currentBook?.author.orEmpty(),
-                            page = page,
-                            total = state.viewpoints.size,
-                            fillAvailableHeight = true,
-                            reserveBottomSpace = true,
-                            status = vp.status,
-                            errorMessage = vp.error_message,
-                            onRetry = { viewModel.regenerateViewpoint(vp.id) },
-                        )
-                        }
-                    }
                 }
             }
+        }
+    } else key(state.currentBookId) {
+        val keys = remember(pages) { pages.map { it.key } }
+        val bookId = state.currentBookId
+        val selectedPage = state.currentPage
+        val pagerState = rememberReadingPager(keys, selectedPage, expandedId != null) { page ->
+            viewModel.settlePage(bookId, selectedPage, page)
+        }
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize().performanceContent(PerformanceResult.OK),
+            key = { pages[it].key },
+        ) { page ->
+            val reading = pages[page]
+            val pageModifier = if (page == pagerState.settledPage) {
+                Modifier.performanceTab(PerformanceScreen.BOOK_VIEWPOINT, PerformanceResult.OK, reading.key)
+            } else Modifier
+            Box(pageModifier) {
+                ReadingCalendarCover(
+                    reading = reading, progress = booksReadingProgressText(page, pages.size),
+                    date = state.readingDate, expanded = expandedId == reading.key, actions = pageActions,
+                    onPick = { showBookSheet = true },
+                    onOpen = { viewModel.setPage(page); expandedId = reading.key },
+                    onRetry = viewModel::regenerateViewpoint,
+                    notices = notices,
+                )
+            }
+        }
+        if (selected != null && expandedId == selected.key && readingScroll != null) {
+            ReadingPaperSheet(
+                reading = selected, progress = booksReadingProgressText(state.currentPage, pages.size),
+                scroll = readingScroll,
+                onReflect = ::openReflectionForCurrentPage,
+                onClose = { expandedId = null },
+            )
         }
     }
 
     if (inlineMode != BooksInlineMode.Reading) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val scope = rememberCoroutineScope()
+        val mode = inlineMode
+        val adding = mode == BooksInlineMode.AddBook
+        fun dismiss() {
+            if (inlineMode != mode) return
+            if (adding) addBookViewModel.cancelSearch()
+            inlineMode = BooksInlineMode.Reading
+        }
         ModalBottomSheet(
-            onDismissRequest = { inlineMode = BooksInlineMode.Reading },
+            onDismissRequest = ::dismiss,
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.background,
+            dragHandle = if (adding) null else ({ BottomSheetDefaults.DragHandle() }),
+            containerColor = if (adding) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(topStart = Radius.xl, topEnd = Radius.xl),
             tonalElevation = 0.dp,
@@ -313,19 +313,23 @@ fun BooksScreen(
                 BooksInlineMode.AddBook -> BookAddSearchSheet(
                     state = addState,
                     onQueryChange = { addBookViewModel.updateQuery(it) },
-                    onRetry = { addBookViewModel.search() },
+                    onSearch = addBookViewModel::search,
+                    onCancel = addBookViewModel::cancelSearch,
+                    onRetry = addBookViewModel::retry,
                     onAdd = { addBookViewModel.addAndAnalyzeBook(it) },
+                    onClose = {
+                        scope.launch {
+                            sheetState.hide()
+                            if (!sheetState.isVisible) dismiss()
+                        }
+                    },
                 )
                 BooksInlineMode.ContentSearch -> BookContentSearchSheet(
                     state = contentSearchState,
                     onQueryChange = { contentSearchViewModel.updateQuery(it) },
                     onResultClick = { result ->
-                        searchReturnLocation = searchReturnLocation ?: rememberReadingLocation(
-                            currentBookId = state.currentBookId,
-                            currentPage = state.currentPage,
-                        )
-                        targetViewpointId = result.viewpointId
-                        viewModel.selectBook(result.bookId)
+                        searchReturnLocation = searchReturnLocation ?: (state.currentBookId to state.currentPage)
+                        viewModel.selectBook(result.bookId, viewpointId = result.viewpointId)
                         inlineMode = BooksInlineMode.Reading
                     },
                 )
@@ -386,6 +390,12 @@ fun BooksScreen(
     if (showBookSheet) {
         val sheetState = rememberModalBottomSheetState()
         val scope = rememberCoroutineScope()
+        fun pickBook(id: Long?) {
+            viewModel.selectBook(id)
+            scope.launch { sheetState.hide() }.invokeOnCompletion {
+                if (!sheetState.isVisible) showBookSheet = false
+            }
+        }
 
         ModalBottomSheet(
             onDismissRequest = {
@@ -426,16 +436,17 @@ fun BooksScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
                     contentPadding = PaddingValues(bottom = bookPickerBottomPaddingDp().dp),
                 ) {
+                    if (state.wisdom.isNotEmpty()) {
+                        item(key = "wisdom") {
+                            WisdomPickerRow(state.showingWisdom) { pickBook(null) }
+                            Spacer(modifier = Modifier.height(Spacing.xs))
+                        }
+                    }
                     items(state.books, key = { it.id }) { book ->
                         BookPickerSwipeRow(
                             book = book,
                             isSelected = book.id == state.currentBookId,
-                            onSelect = {
-                                viewModel.selectBook(book.id)
-                                scope.launch { sheetState.hide() }.invokeOnCompletion {
-                                    if (!sheetState.isVisible) showBookSheet = false
-                                }
-                            },
+                            onSelect = { pickBook(book.id) },
                             onDelete = { viewModel.deleteBook(book.id) },
                             onRefresh = { viewModel.refreshBook(book.id) },
                             isRefreshing = state.refreshingBookId == book.id,
@@ -457,30 +468,6 @@ fun BooksScreen(
             },
             onDismiss = { showDeleteDialog = null },
         )
-    }
-}
-
-@Composable
-private fun MiniReflectButton(onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .padding(bottom = 88.dp)
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            modifier = Modifier.size(36.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shadowElevation = 6.dp,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.AutoAwesome, contentDescription = booksReflectionActionText(), modifier = Modifier.size(21.dp))
-            }
-        }
     }
 }
 
@@ -541,7 +528,7 @@ private fun BooksInlineNotice(text: String, onClick: (() -> Unit)? = null) {
 }
 
 fun booksEmptyStateSubtitle(hasCurrentBook: Boolean): String =
-    if (hasCurrentBook) "这本书还没有观点，点击搜索重新添加并分析" else "搜索并添加一本书开始阅读"
+    if (hasCurrentBook) "从更多菜单选择“刷新此书”，用 AI 生成观点和故事" else "搜索并添加一本书开始阅读"
 
 fun booksAddActionContentDescription(): String = "添加新书"
 
@@ -551,6 +538,27 @@ fun booksFilterMenuText(): String = "筛选书籍"
 fun booksRefreshCurrentBookMenuText(): String = "刷新此书"
 fun booksTopLevelActionCount(): Int = 1
 fun booksReaderTitle(title: String?, author: String?): String = title?.takeIf { it.isNotBlank() } ?: "读书"
+
+@Composable
+internal fun rememberReadingPager(
+    keys: List<String>, selected: Int, expanded: Boolean, onSelect: (Int) -> Unit,
+): PagerState {
+    // Only the ViewModel owns the selection. A recreated pager can report an idle
+    // reposition (even to the last page) without a swipe, including behind the sheet.
+    val pager = remember(keys) { PagerState(currentPage = selected, pageCount = { keys.size }) }
+    LaunchedEffect(pager, selected, expanded) {
+        if (pager.currentPage != selected) pager.scrollToPage(selected)
+        var scrolling = false
+        snapshotFlow { pager.settledPage.takeUnless { pager.isScrollInProgress } }.collect { page ->
+            if (page != null && page != selected) {
+                if (scrolling && !expanded) onSelect(page) else pager.scrollToPage(selected)
+            }
+            scrolling = page == null
+        }
+    }
+    return pager
+}
+
 fun booksReadingProgressText(page: Int, total: Int): String = "${(page + 1).coerceAtMost(total.coerceAtLeast(1))} / ${total.coerceAtLeast(1)}"
 fun booksAnalysisBannerMessage(routeMessage: String?, inlineMessage: String?): String? = routeMessage ?: inlineMessage
 fun booksAnalysisNoticeDurationMs(): Long = 4_000L
@@ -559,7 +567,7 @@ fun booksRefreshQueuedText(title: String): String = "《${title.ifBlank { "这�
 fun booksRefreshSuccessText(title: String): String = "《${title.ifBlank { "这本书" }}》读书观点已更新"
 fun booksAddSheetTitle(): String = "添加书籍"
 fun booksContentSearchSheetTitle(): String = "搜索读书内容"
-fun booksAddSearchLoadingText(): String = "正在搜索全网书籍资料，通常需要 5-10 秒"
+fun booksAddSearchLoadingText(): String = "默认 AI 正在搜书…"
 fun booksContentSearchLoadingText(): String = "正在搜索本地书籍和观点"
 fun booksReflectionActionText(): String = "想一想"
 fun booksRestoreReadingText(): String = "返回搜索前阅读"
@@ -586,8 +594,8 @@ fun booksSwipeDeleteUsesJoinedEdgeShapes(): Boolean = true
 fun booksSwipeRefreshUsesJoinedEdgeShapes(): Boolean = true
 fun bookPickerUsesLazyList(): Boolean = true
 fun bookPickerBottomPaddingDp(): Int = 48
-fun bookResultSourceActionDescription(): String = "打开微信读书介绍"
-fun bookResultSourceActionText(): String = "微信读书"
+fun bookResultSourceActionDescription(): String = "打开书籍来源"
+fun bookResultSourceActionText(): String = "查看来源"
 fun bookResultAddActionDescription(): String = "添加并分析"
 fun bookSearchRetryActionText(): String = "重新搜索"
 fun bookResultActionsUseBottomRow(): Boolean = true

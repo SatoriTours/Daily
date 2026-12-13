@@ -8,7 +8,7 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlin.test.*
 
 class AiPurposeRoutingTest {
-    @Test fun independentAssignmentsPersistAndUnassignedUsesDefault() = withDatabase { db ->
+    @Test fun restoredAssignmentsPersistButAllTextUsesDefault() = withDatabase { db ->
         val repo = configs(db)
         val defaultId = repo.getDefault()!!.id
         val fastId = add(repo, "deepseek", "https://api.deepseek.com", "fast-model")
@@ -20,11 +20,10 @@ class AiPurposeRoutingTest {
         repo.setPurposeConfig(AiPurpose.REFLECTION, deepId)
         val reopened = AIConfigRepository(db)
         val service = AiConfigService(reopened)
-        assertEquals("fast-model", service.getConfig(AiPurpose.INTERACTIVE)!!.model_name)
-        assertEquals("background-model", service.getConfig(AiPurpose.EXTERNAL_CONTENT)!!.model_name)
-        assertEquals("deep-model", service.getConfig(AiPurpose.REFLECTION)!!.model_name)
+        AiPurpose.entries.forEach { assertEquals(defaultId, service.getConfig(it)!!.id) }
+        assertEquals(4, reopened.getAllSync().size)
         assertEquals(defaultId, service.getDefaultConfig()!!.id)
-        assertEquals(defaultId, service.getSpeechConfig()!!.id)
+        assertNull(service.getSpeechConfig())
         repo.setPurposeConfig(AiPurpose.INTERACTIVE, null)
         assertEquals(defaultId, reopened.getForPurpose(AiPurpose.INTERACTIVE)!!.id)
         assertEquals(backgroundId, reopened.getPurposeAssignments()[AiPurpose.EXTERNAL_CONTENT])
@@ -37,7 +36,7 @@ class AiPurposeRoutingTest {
         val config = repo.getById(id)!!
         repo.update(id, config.provider, config.api_address, config.api_token, config.model_name, 1)
         assertEquals("new-default", repo.getForPurpose(AiPurpose.INTERACTIVE)!!.model_name)
-        assertEquals("default-model", repo.getForPurpose(AiPurpose.REFLECTION)!!.model_name)
+        assertEquals("new-default", repo.getForPurpose(AiPurpose.REFLECTION)!!.model_name)
     }
 
     @Test fun deletingAssignedConfigClearsEveryReferenceButProtectsDefault() = withDatabase { db ->
@@ -66,11 +65,11 @@ class AiPurposeRoutingTest {
         assertTrue(repo.getPurposeAssignments().isEmpty())
     }
 
-    @Test fun explicitAssignmentWorksWithoutAGlobalDefault() = withDatabase { db ->
+    @Test fun missingDefaultNeverSilentlyUsesAnotherConfiguration() = withDatabase { db ->
         val repo = AIConfigRepository(db)
         val id = add(repo, "deepseek", "https://api.deepseek.com", "fast-model")
         repo.setPurposeConfig(AiPurpose.INTERACTIVE, id)
-        assertEquals(id, repo.getForPurpose(AiPurpose.INTERACTIVE)!!.id)
+        assertNull(repo.getForPurpose(AiPurpose.INTERACTIVE))
         assertNull(repo.getForPurpose(AiPurpose.REFLECTION))
         repo.setPurposeConfig(AiPurpose.INTERACTIVE, null)
         assertNull(repo.getForPurpose(AiPurpose.INTERACTIVE))

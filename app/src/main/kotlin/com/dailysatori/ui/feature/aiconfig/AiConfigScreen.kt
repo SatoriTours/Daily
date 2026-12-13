@@ -1,249 +1,301 @@
 package com.dailysatori.ui.feature.aiconfig
 
-import com.dailysatori.core.diagnostics.performanceContent
-import com.dailysatori.ui.component.appbar.PageAction
-
-import androidx.activity.compose.BackHandler
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import com.dailysatori.service.ai.aiConfigDisplayName
-import com.dailysatori.service.ai.canDeleteAiConfig
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dailysatori.core.diagnostics.performanceContent
+import com.dailysatori.service.diary.*
 import com.dailysatori.service.i18n.I18nService
-import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
-import com.dailysatori.ui.component.settings.matchesSettingsQuery
-import com.dailysatori.ui.component.settings.SettingsSearchEmptyState
-import androidx.compose.runtime.saveable.rememberSaveable
+import com.dailysatori.ui.component.settings.LocalSettingsGroupNavigation
+import com.dailysatori.ui.component.settings.SettingsEditorMessage
+import com.dailysatori.ui.component.settings.rememberSettingsEditorBack
+import com.dailysatori.ui.feature.settings.speech.SPEECH_TEST_MAX_BYTES
+import com.dailysatori.ui.feature.settings.speech.SpeechSettingsViewModel
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
-internal const val aiConfigDeleteActionSizeDp = 32
-internal const val aiConfigDeleteIconSizeDp = 18
-internal const val aiConfigDefaultCardBorderAlpha = 0.28f
-internal const val aiConfigDefaultIconAlpha = 0.82f
-internal const val aiConfigDeleteIconAlpha = 0.62f
-
 @Composable
 fun AiConfigScreen(
-    onBack: () -> Unit = {},
-    onEditConfig: ((Long?) -> Unit)? = null,
+    onBack: () -> Unit,
+    text: AiConfigEditViewModel = koinViewModel(),
+    voice: SpeechSettingsViewModel = koinViewModel(),
+    i18n: I18nService = koinInject(),
 ) {
-    val viewModel: AiConfigViewModel = koinViewModel()
-    val i18n: I18nService = koinInject()
-    val state by viewModel.state.collectAsState()
-
-    var query by rememberSaveable { mutableStateOf("") }
-    val visibleConfigs = state.configs.filter { matchesSettingsQuery(query, it.provider, it.model_name) }
-    var isEditing by remember { mutableStateOf(false) }
-    var editingConfigId by remember { mutableStateOf<Long?>(null) }
-    var deletingConfigId by remember { mutableStateOf<Long?>(null) }
-
-    BackHandler(enabled = isEditing) {
-        isEditing = false
-        viewModel.loadConfigs()
+    val writing by text.state.collectAsStateWithLifecycle()
+    val speech by voice.state.collectAsStateWithLifecycle()
+    val navigation = LocalSettingsGroupNavigation.current
+    var localIndex by rememberSaveable { mutableIntStateOf(0) }
+    val index = navigation?.selectedIndex ?: localIndex
+    val audio = index == 1
+    val busy = writing.isSaving || writing.isTesting || speech.saving || speech.testing
+    val back = rememberSettingsEditorBack(writing.hasChanges || speech.hasChanges, busy, {
+        text.discardChanges()
+        voice.discardChanges()
+        onBack()
+    })
+    val resolver = LocalContext.current.contentResolver
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { voice.testConfiguration { readSpeechTestAudio(resolver, it) } }
     }
-
-    if (isEditing) {
-        AiConfigEditScreen(
-            configId = editingConfigId,
-            onBack = {
-                isEditing = false
-                viewModel.loadConfigs()
-            },
-        )
-        return
-    }
-
-    AppScaffold(
-        useGroupNavigation = true,
-        title = "AI 配置",
-        onBack = onBack,
-        searchQuery = query, onSearchQueryChange = { query = it },
-        pageActions = listOf(PageAction("添加配置", Icons.Default.Add) {
-            if (onEditConfig != null) onEditConfig(null) else { isEditing = true; editingConfigId = null }
-        }),
-    ) { modifier ->
-        if (query.isNotBlank() && visibleConfigs.isEmpty()) SettingsSearchEmptyState(modifier)
-        else if (state.configs.isEmpty()) {
-            Column(
-                modifier = modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("暂无 AI 配置", style = MaterialTheme.typography.titleLarge.editorial())
-                Spacer(modifier = Modifier.height(Spacing.s))
-                Text(
-                    "点击右上角 + 添加模型配置",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    val t: (String) -> String = { i18n.t("models.$it") }
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().performanceContent().safeDrawingPadding().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = back, enabled = !busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack, t("back")) }
+                Text(i18n.t("settings_design.models"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge.editorial())
+                TextButton(onClick = { if (audio) voice.save() else text.save() },
+                    enabled = !busy && if (audio) speech.canSave else writing.canSave) { Text(t("save")) }
             }
-        } else {
-            LazyColumn(
-                modifier = modifier.fillMaxSize().performanceContent(),
-                contentPadding = PaddingValues(Spacing.m),
-                verticalArrangement = Arrangement.spacedBy(Spacing.m),
-            ) {
-                item {
-                    Text(
-                        "${state.configs.size} 个配置",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = Spacing.xs),
-                    )
-                }
-                items(visibleConfigs, key = { it.id }) { config ->
-                    val isDefault = config.is_default == 1L
-                    val canDelete = canDeleteAiConfig(config.is_default)
-                    Card(
-                        onClick = {
-                            if (onEditConfig != null) {
-                                onEditConfig(config.id)
-                            } else {
-                                isEditing = true
-                                editingConfigId = config.id
-                            }
-                        },
-                        shape = RoundedCornerShape(Radius.card),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                        border = BorderStroke(
-                            if (isDefault) BorderWidth.s else BorderWidth.xs,
-                            if (isDefault) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = aiConfigDefaultCardBorderAlpha)
-                            } else {
-                                MaterialTheme.colorScheme.outline
-                            },
-                        ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(Spacing.m),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    aiConfigDisplayName(config.provider, config.model_name),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (isDefault) {
-                                    Spacer(modifier = Modifier.width(Spacing.xs))
-                                    Icon(
-                                        Icons.Default.CheckCircle,
-                                        contentDescription = "默认",
-                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = aiConfigDefaultIconAlpha),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                if (canDelete) {
-                                    Spacer(modifier = Modifier.width(Spacing.xs))
-                                    IconButton(
-                                        onClick = { deletingConfigId = config.id },
-                                        modifier = Modifier.size(aiConfigDeleteActionSizeDp.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Delete,
-                                            contentDescription = "删除配置",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = aiConfigDeleteIconAlpha),
-                                            modifier = Modifier.size(aiConfigDeleteIconSizeDp.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(Spacing.xs))
-                            Text(
-                                if (isDefault) "默认模型" else "备用模型",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(Spacing.xs))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    config.provider.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(modifier = Modifier.width(Spacing.s))
-                                Text(
-                                    config.api_address,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.outline,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+            ModelTabs(index, listOf(i18n.t("settings_design.ai"), i18n.t("settings_design.speech")), !busy) {
+                if (navigation == null) localIndex = it else navigation.onSelect(it)
+            }
+            key(index) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(Spacing.m),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    Hint(t(if (audio) "speech_intro" else "text_intro"))
+                    if (audio && !speech.loaded || !audio && writing.isLoading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else if (audio) {
+                        SpeechFields(voice, t, i18n) { picker.launch("audio/*") }
+                    } else {
+                        TextFields(text, t)
                     }
                 }
             }
         }
     }
+}
 
-    val targetDeleteId = deletingConfigId
-    if (targetDeleteId != null) {
-        AlertDialog(
-            onDismissRequest = { deletingConfigId = null },
-            shape = RoundedCornerShape(Radius.xl),
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            iconContentColor = MaterialTheme.colorScheme.primary,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("删除 AI 配置", style = MaterialTheme.typography.titleMedium.editorial()) },
-            text = { Text(i18n.t("ai_config.delete_confirm_with_purpose")) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.deleteConfig(targetDeleteId)
-                        deletingConfigId = null
-                    },
-                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingConfigId = null }) { Text("取消") }
-            },
-        )
+@Composable
+private fun ModelTabs(index: Int, labels: List<String>, enabled: Boolean, select: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.xs),
+        shape = RoundedCornerShape(Radius.m), color = colors.surfaceVariant) {
+        Row(Modifier.padding(Spacing.xs).selectableGroup()) {
+            labels.forEachIndexed { i, label ->
+                val active = i == index
+                Surface(Modifier.weight(1f).selectable(active, enabled, Role.Tab) { select(i) },
+                    shape = RoundedCornerShape(Radius.inset), color = if (active) colors.surface else colors.surfaceVariant) {
+                    Box(Modifier.heightIn(min = Height.touchTarget), contentAlignment = Alignment.Center) {
+                        Text(label, color = if (active) colors.primary else colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun TextFields(vm: AiConfigEditViewModel, t: (String) -> String) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val provider = state.selectedProvider
+    if (provider == null) {
+        SettingsEditorMessage(state.message ?: t("load_error"), true)
+        return
+    }
+    val models = provider.models
+    val providerName = if (provider.id == "compatible") t("text_custom") else provider.name
+    val custom = provider.id == "compatible"
+    FormCard {
+        Selector(t("provider"), providerName, textProviders.map { if (it.id == "compatible") t("text_custom") else it.name },
+            state.editable, note = customHost(state.apiAddress, provider.apiHost)) {
+            vm.selectProvider(textProviders[it])
+        }
+        if (custom) AddressField(state.apiAddress, state.editable, t, vm::updateAddress, required = true)
+        Rule()
+        val name = if (state.customModelName.isNotBlank()) t("custom") else state.selectedModel?.name ?: t("custom")
+        Selector(t("model"), name, models.map { it.name }, state.editable,
+            state.modelId, t(if (state.online) "online" else "offline"), state.online) { vm.selectModel(models[it]) }
+        Rule()
+        KeyField(state.apiToken, state.savedDraft?.apiToken, state.editable, t, vm::updateApiToken)
+    }
+    Advanced(state.apiAddress, state.customModelName, state.selectedModel?.id, state.editable, t,
+        vm::updateAddress, vm::updateCustomModelName, inlineAddress = custom)
+    val warning = state.problem?.takeIf { state.hasChanges || it != "key_error" }?.let(t)
+    TestAction(t(if (state.isTesting) "testing" else "test"), t("manual"), state.canTest, vm::testConnection,
+        state.message ?: warning, state.isError || warning != null)
+}
+
+@Composable
+private fun SpeechFields(vm: SpeechSettingsViewModel, t: (String) -> String, i18n: I18nService, pick: () -> Unit) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val config = state.config
+    val provider = speechProviders.first { it.id == config.provider }
+    val custom = provider.id == "compatible"
+    FormCard {
+        Selector(t("provider"), if (provider.id == "compatible") t("speech_custom") else provider.name,
+            speechProviders.map { if (it.id == "compatible") t("speech_custom") else it.name }, state.editable,
+            note = customHost(config.apiAddress, provider.apiAddress)) {
+            vm.selectProvider(speechProviders[it].id)
+        }
+        if (custom) AddressField(config.apiAddress, state.editable, t, vm::setAddress, required = true)
+        Rule()
+        Selector(t("asr"), speechModelDisplayName(config.model), provider.models.map(::speechModelDisplayName),
+            state.editable, config.model, provider.modelHint(config.model)) { vm.setModel(provider.models[it]) }
+        Rule()
+        KeyField(config.apiKey, state.savedConfig?.apiKey, state.editable, t, vm::setApiKey)
+    }
+    Advanced(config.apiAddress, config.model.takeIf { it !in provider.models }.orEmpty(),
+        config.model.takeIf { it in provider.models } ?: provider.models.first(),
+        state.editable, t, vm::setAddress, vm::setCustomModel, restricted = !provider.customModels, inlineAddress = custom)
+    val warning = if (state.hasChanges) config.validationError() else null
+    TestAction(i18n.t(if (state.testing) "speech_test.testing" else "speech_test.button"),
+        i18n.t("speech_test.hint"), state.canTest, pick, state.message ?: warning, state.isError || warning != null)
+}
+
+@Composable
+private fun FormCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(Radius.card),
+        border = BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.padding(horizontal = Spacing.m), content = content)
+    }
+}
+
+@Composable
+private fun Rule() = HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outlineVariant)
+
+@Composable
+private fun Hint(value: String, active: Boolean = false) {
+    Text(value, style = MaterialTheme.typography.bodySmall,
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun Selector(
+    label: String, value: String, options: List<String>, enabled: Boolean, id: String = "",
+    note: String = "", active: Boolean = false, choose: (Int) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.fillMaxWidth().heightIn(min = Height.touchTarget)
+            .clickable(enabled && options.isNotEmpty()) { expanded = true }.padding(vertical = Spacing.s + Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+                Hint(label)
+                Text(value, style = MaterialTheme.typography.titleMedium)
+                if (id.isNotBlank() && id != value) Hint(id)
+                if (note.isNotBlank()) Hint(note, active)
+            }
+            if (options.isNotEmpty()) Icon(Icons.Default.KeyboardArrowDown, null)
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            options.forEachIndexed { i, option ->
+                DropdownMenuItem(text = { Text(option) }, onClick = { expanded = false; choose(i) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyField(value: String, saved: String?, enabled: Boolean, t: (String) -> String, change: (String) -> Unit) {
+    Column(Modifier.padding(vertical = Spacing.s)) {
+        if (value.isNotEmpty() && value == saved) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Hint(t("configured"))
+                    Text("••••••••")
+                }
+                TextButton(enabled = enabled, onClick = { change("") }) { Text(t("replace")) }
+            }
+        } else {
+            OutlinedTextField(value, change, Modifier.fillMaxWidth(), singleLine = true, enabled = enabled,
+                label = { Text(t("key")) }, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+        }
+        Hint(t("key_note"))
+    }
+}
+
+@Composable
+private fun AddressField(
+    address: String, enabled: Boolean, t: (String) -> String, change: (String) -> Unit, required: Boolean = false,
+) {
+    OutlinedTextField(address, change, Modifier.fillMaxWidth(), enabled = enabled, maxLines = 3,
+        label = { Text(t("address") + if (required) " *" else "") },
+        placeholder = { Text("https://…") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+    Hint(t(if (required && address.isBlank()) "address_error" else "reset_key"))
+    if (required) Spacer(Modifier.height(Spacing.s))
+}
+
+@Composable
+private fun Advanced(
+    address: String, custom: String, preset: String?, enabled: Boolean, t: (String) -> String,
+    changeAddress: (String) -> Unit, changeModel: (String) -> Unit, restricted: Boolean = false,
+    inlineAddress: Boolean = false,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    FormCard {
+        Row(Modifier.fillMaxWidth().heightIn(min = Height.touchTarget).clickable { expanded = !expanded }
+            .padding(vertical = Spacing.s), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(t("advanced"), style = MaterialTheme.typography.titleSmall)
+                Hint(t(if (inlineAddress) "custom" else "advanced_note"))
+            }
+            Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
+        }
+        if (expanded) {
+            if (!inlineAddress) AddressField(address, enabled, t, changeAddress)
+            OutlinedTextField(custom, changeModel, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
+                label = { Text(t("custom")) }, placeholder = { Text(preset.orEmpty()) })
+            if (restricted) Hint(t("compatible"))
+            Spacer(Modifier.height(Spacing.s))
+        }
+    }
+}
+
+@Composable
+private fun TestAction(
+    label: String, note: String, enabled: Boolean, test: () -> Unit, message: String?, error: Boolean,
+) {
+    message?.let { SettingsEditorMessage(it, error) }
+    OutlinedButton(test, Modifier.fillMaxWidth().heightIn(min = Height.touchTarget), enabled = enabled,
+        shape = RoundedCornerShape(Radius.m)) { Text(label) }
+    Hint(note)
+}
+
+private fun readSpeechTestAudio(resolver: ContentResolver, uri: Uri): Pair<ByteArray, String> {
+    val extension = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.substringAfterLast('.', "")?.lowercase() else null
+    }
+    require(extension in setOf("wav", "mp3", "m4a", "mp4", "aac", "ogg", "flac", "webm"))
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val buffer = ByteArray(SPEECH_TEST_MAX_BYTES + 1)
+        var size = 0
+        while (size < buffer.size) {
+            val count = input.read(buffer, size, buffer.size - size)
+            if (count < 0) break
+            if (count == 0) continue
+            size += count
+        }
+        require(size in 1..SPEECH_TEST_MAX_BYTES)
+        buffer.copyOf(size)
+    } ?: throw java.io.IOException("Audio unavailable")
+    return bytes to "test.$extension"
 }

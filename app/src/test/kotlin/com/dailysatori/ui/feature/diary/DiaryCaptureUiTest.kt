@@ -98,9 +98,9 @@ class DiaryCaptureUiTest {
         assertTrue(screen.contains("viewModel::retryTranscription"))
         assertTrue(screen.contains("onOpenTranscriptionSettings = onMyClick"))
         val home = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/home/HomeScreen.kt").readText()
-        assertTrue(home.contains("DiaryScreen(onMyClick = onProfileClick)"))
+        assertTrue(home.contains("DiaryScreen(onMyClick = onConfigureAi)"))
         val navigation = java.io.File("src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt").readText()
-        assertTrue(navigation.contains("measuredDestination<SpeechSettingsRoute>(performance) { SpeechSettingsScreen("))
+        assertTrue(navigation.contains("onConfigureAi = { navController.navigate(AiConfigRoute) }"))
         assertTrue(viewModel.contains("transcriptionCoordinator?.retry(id)"))
         assertTrue(viewModel.contains("taskScheduler?.enqueue(result.taskId)"))
     }

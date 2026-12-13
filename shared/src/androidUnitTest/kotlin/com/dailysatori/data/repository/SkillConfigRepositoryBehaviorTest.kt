@@ -68,30 +68,7 @@ class SkillConfigRepositoryBehaviorTest {
     }
 
     @Test
-    fun ensureBuiltInWeReadIgnoresCustomWeReadRowsAndIsIdempotent() = withRepository { db, repository ->
-        repository.insert(
-            name = "Custom WeRead",
-            description = "",
-            gatewayUrl = "https://example.com/custom-weread",
-            apiToken = "custom-token",
-            skillVersion = "1.0.0",
-            enabled = 1,
-            builtin = 0,
-            templateId = BuiltInSkillTemplates.weRead,
-        )
-
-        repository.ensureBuiltInWeRead()
-        repository.ensureBuiltInWeRead()
-
-        val wereadRows = db.dailySatoriQueries.selectAllSkillConfigs().executeAsList()
-            .filter { it.template_id == BuiltInSkillTemplates.weRead }
-        assertEquals(2, wereadRows.size)
-        assertEquals(1, wereadRows.count { it.builtin == 1L })
-        assertTrue(wereadRows.any { it.builtin == 0L && it.name == "Custom WeRead" })
-    }
-
-    @Test
-    fun builtInLookupIgnoresCustomRowsWithSameTemplateId() = withRepository { _, repository ->
+    fun retiredRowsStayStoredButAreNotCallableAndCustomRowsRemainAvailable() = withRepository { db, repository ->
         repository.insert(
             name = "Custom WeRead",
             description = "",
@@ -113,12 +90,15 @@ class SkillConfigRepositoryBehaviorTest {
             templateId = BuiltInSkillTemplates.weRead,
         )
 
-        val skill = repository.getBuiltInByTemplateId(BuiltInSkillTemplates.weRead)
-
-        assertEquals("Built-in WeRead", skill?.name)
-        assertEquals("built-in-token", skill?.api_token)
-        assertEquals(1L, skill?.builtin)
-        assertEquals(1L, skill?.enabled)
+        val rows = db.dailySatoriQueries.selectAllSkillConfigs().executeAsList()
+        val retired = rows.single { it.builtin == 1L }
+        assertEquals("built-in-token", retired.api_token)
+        assertEquals(1L, retired.enabled)
+        assertEquals(null, repository.getById(retired.id))
+        assertEquals(null, repository.getBuiltInByTemplateId(BuiltInSkillTemplates.weRead))
+        assertEquals(emptyList(), repository.getEnabled())
+        val custom = rows.single { it.builtin == 0L }
+        assertEquals(custom, repository.getById(custom.id))
     }
 
     private fun withRepository(test: (DailySatoriDatabase, SkillConfigRepository) -> Unit) {

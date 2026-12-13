@@ -70,8 +70,8 @@ class ArticlePipelineRepositoryTest {
             HttpClient(MockEngine { request ->
                 requests++
                 val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
-                assertEquals("background.example", request.url.host)
-                assertEquals("deepseek-v4-flash", body["model"]!!.jsonPrimitive.content)
+                assertEquals("example.com", request.url.host)
+                assertEquals("deepseek-flash", body["model"]!!.jsonPrimitive.content)
                 assertEquals("disabled", body["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
                 val system = body["messages"]!!.jsonArray.first().jsonObject["content"]!!.jsonPrimitive.content
                 assertFalse(system.contains("\"markdown\""))
@@ -265,8 +265,7 @@ class ArticlePipelineRepositoryTest {
             ?.takeIf { it.isNotEmpty() } ?: error("Missing AI test setting: $key")
         withArticle { db, articles, _, _ ->
             val configs = AIConfigRepository(db)
-            configs.insert(required("provider"), required("apiAddress"), required("apiToken"), required("modelName"))
-            configs.setPurposeConfig(AiPurpose.EXTERNAL_CONTENT, configs.getAllSync().maxOf { it.id })
+            configs.insert(required("provider"), required("apiAddress"), required("apiToken"), required("modelName"), isDefault = 1)
             val id = importMixedXBookmark(db)
             val original = assertNotNull(articles.getById(id)?.ai_markdown_content).trim()
             HttpClient(io.ktor.client.engine.okhttp.OkHttp) {
@@ -356,9 +355,9 @@ class ArticlePipelineRepositoryTest {
             HttpClient(MockEngine {
                 requests++
                 assertEquals("/v1/chat/completions", it.url.encodedPath)
-                assertEquals("background.example", it.url.host)
+                assertEquals("example.com", it.url.host)
                 val body = Json.parseToJsonElement(it.body.toByteArray().decodeToString()).jsonObject
-                assertEquals("deepseek-v4-flash", body["model"]!!.jsonPrimitive.content)
+                assertEquals("deepseek-flash", body["model"]!!.jsonPrimitive.content)
                 assertEquals("disabled", body["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
                 respondOverview("文章处理优化", "全文先保存，再生成标题和摘要。")
             }).use { client ->

@@ -1,7 +1,7 @@
 package com.dailysatori.ui.feature.settings
 
 internal enum class SettingsPage {
-    MAIN, AI_CONFIG, AI_PURPOSE, SPEECH, DIARY_TAGS, MCP_SERVER, PLUGIN_CENTER,
+    MAIN, AI_CONFIG, SPEECH, DIARY_TAGS, MCP_SERVER, PLUGIN_CENTER,
     BACKUP_SETTINGS, BACKUP_RESTORE, SKILLS, DIAGNOSTICS,
     REMINDERS, SMS_REMINDERS, PHONE_ASSISTANT, BOOKKEEPING, AUTHORIZATION,
     CONTENT_SOURCES, HOT_NEWS, REMOTE_NEWS, EXTERNAL_FAVORITES, PRIVACY, WEB_SERVICE, UPDATES,
@@ -57,7 +57,7 @@ internal val settingsHomeEntries = listOf(
     entry("daily", "reminders", SettingsPage.REMINDERS, "提醒 通知 声音 振动 勿扰 reminder notification sound vibration quiet"),
     entry("daily", "auth", SettingsPage.AUTHORIZATION, "授权管理 授权 目的 短信 通知 来源 权限 authorization permission sms notification sources"),
     entry("daily", "tags", SettingsPage.DIARY_TAGS, "日记 标签 同义词 diary tags synonyms"),
-    entry("capabilities", "models", SettingsPage.AI_CONFIG, "模型 AI 默认 服务商 API Key model provider default"),
+    entry("capabilities", "models", SettingsPage.AI_CONFIG, "文字模型 摘要 润色 AI 找书 服务商 API Key text model provider"),
     entry("capabilities", "skills", SettingsPage.SKILLS, "提示词 技能 插件 prompt skills plugins"),
     entry("capabilities", "tools", SettingsPage.MCP_SERVER, "外部工具 工具 连接 MCP tools connection"),
     entry("data", "sources", SettingsPage.CONTENT_SOURCES, "内容 来源 新闻 收藏 RSS GitHub Hacker News X 小红书 今日头条 知乎 V2EX Linux DO RSSHub news source favorites"),
@@ -76,7 +76,6 @@ private val settingsSearchEntries = settingsHomeEntries + listOf(
     entry("daily", "notification_access", SettingsPage.AUTHORIZATION, "通知权限 应用选择 来源 notification access apps", "notification"),
     entry("daily", "reminder_access", SettingsPage.REMINDERS, "定时权限 准时提醒 exact alarm permission", "permissions"),
     entry("capabilities", "speech", SettingsPage.SPEECH, "语音 转写 录音 speech transcription audio API Key"),
-    entry("capabilities", "ai_purpose", SettingsPage.AI_PURPOSE, "功能 模型 分配 快速 经济 深度 交互 后台 总结 purpose model assignment"),
     entry("capabilities", "plugins", SettingsPage.PLUGIN_CENTER, "提示词插件 prompt plugins"),
     entry("capabilities", "web", SettingsPage.WEB_SERVICE, "Web 服务 地址 Token 令牌 token server address"),
     entry("data", "hot_news", SettingsPage.HOT_NEWS, "核心 平台 热榜 热点 GitHub Hacker News 小红书 今日头条 知乎 V2EX Linux DO RSSHub hot news"),
@@ -97,8 +96,8 @@ internal fun searchSettings(query: String, translate: (String) -> String): List<
 internal fun SettingsPage.parent(): SettingsPage = SettingsPage.MAIN
 
 internal fun SettingsPage.groupPages(): List<SettingsPage> = when (this) {
-    SettingsPage.AI_CONFIG, SettingsPage.AI_PURPOSE, SettingsPage.SPEECH ->
-        listOf(SettingsPage.AI_CONFIG, SettingsPage.AI_PURPOSE, SettingsPage.SPEECH)
+    SettingsPage.AI_CONFIG, SettingsPage.SPEECH ->
+        listOf(SettingsPage.AI_CONFIG, SettingsPage.SPEECH)
     SettingsPage.SKILLS, SettingsPage.PLUGIN_CENTER -> listOf(SettingsPage.SKILLS, SettingsPage.PLUGIN_CENTER)
     SettingsPage.MCP_SERVER, SettingsPage.WEB_SERVICE -> listOf(SettingsPage.MCP_SERVER, SettingsPage.WEB_SERVICE)
     SettingsPage.HOT_NEWS, SettingsPage.REMOTE_NEWS, SettingsPage.EXTERNAL_FAVORITES ->
@@ -110,7 +109,6 @@ internal fun SettingsPage.groupPages(): List<SettingsPage> = when (this) {
 
 internal fun SettingsPage.tabKey(): String = "settings_design." + when (this) {
     SettingsPage.AI_CONFIG -> "ai"
-    SettingsPage.AI_PURPOSE -> "ai_purpose"
     SettingsPage.SPEECH -> "speech"
     SettingsPage.SKILLS -> "skill_tab"
     SettingsPage.PLUGIN_CENTER -> "plugins"

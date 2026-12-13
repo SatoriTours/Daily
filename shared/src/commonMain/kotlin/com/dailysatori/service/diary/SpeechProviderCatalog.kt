@@ -42,14 +42,12 @@ val speechProviders: List<SpeechProvider> = listOf(
         listOf("gemini-2.5-flash", "gemini-2.5-pro"), "录音最大 20 MB", customModels = true,
     ),
     SpeechProvider(
-        "compatible", "自定义（OpenAI 兼容）", "https://api.openai.com/v1", listOf("whisper-1"),
+        "compatible", "自定义（OpenAI 兼容）", "", listOf("whisper-1"),
         "填写支持音频转写接口的服务地址、模型名称和对应 API Key。", customModels = true,
     ),
 )
 
-// Keep the compatible protocol for existing saved configurations, while the settings
-// page offers only providers with built-in, documented endpoints.
-val speechSettingsProviders: List<SpeechProvider> = speechProviders.filterNot { it.id == "compatible" }
+val speechSettingsProviders: List<SpeechProvider> = speechProviders
 
 fun speechModelDisplayName(model: String): String = when (model) {
     "qwen-audio-3.1-asr-flash" -> "千问 Audio 3.1 Flash"

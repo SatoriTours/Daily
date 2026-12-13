@@ -8,6 +8,9 @@ import com.dailysatori.service.ai.AiConfigService
 import com.dailysatori.service.diary.SpeechConfig
 import com.dailysatori.service.diary.SpeechSettingsService
 import com.dailysatori.service.diary.SpeechTranscriptionApi
+import com.dailysatori.service.diary.OpenAiCompatibleSpeechTranscriptionClient
+import com.dailysatori.service.diary.SpeechTranscriptionException
+import com.dailysatori.platform.FileManager
 import com.dailysatori.service.i18n.I18nService
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -26,6 +29,69 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpeechSettingsViewModelTest {
+    @Test fun savedGeminiEndpointIsIdenticalInDiaryRuntime() = withModel(
+        initial = SpeechConfig("gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com:8443/custom", "fixture"),
+    ) { _, settings ->
+        val targets = mutableListOf<String>()
+        HttpClient(MockEngine { request ->
+            targets += request.url.toString()
+            respond("{}", HttpStatusCode.Unauthorized)
+        }).use { client ->
+            val runtime = OpenAiCompatibleSpeechTranscriptionClient(settings, SpeechTranscriptionApi(client), FileManager())
+            val fixture = File.createTempFile("mock-asr", ".wav")
+            try {
+                fixture.writeBytes(byteArrayOf(1))
+                assertFailsWith<SpeechTranscriptionException> { runtime.transcribe(fixture.absolutePath) }
+            } finally {
+                fixture.delete()
+            }
+        }
+        assertEquals(listOf("https://generativelanguage.googleapis.com:8443/custom/v1beta/models/gemini-2.5-flash:generateContent"), targets)
+    }
+
+    @Test fun customProviderRequiresExplicitHttpsBeforeAudioReadTestOrSave() = withModel { model, service ->
+        model.selectProvider("openai")
+        model.setApiKey("fixture")
+        model.selectProvider("compatible")
+        assertEquals("", model.state.value.config.apiAddress)
+        assertEquals("", model.state.value.config.apiKey)
+        for (address in listOf("", "http://proxy.example/v1", "https:///v1")) {
+            model.setAddress(address)
+            model.setApiKey("fixture")
+            assertFalse(model.state.value.canTest)
+            assertFalse(model.state.value.canSave)
+            model.testConfiguration { error("Invalid address must not open audio") }
+            model.save()
+            assertFalse(model.state.value.testing || model.state.value.saving)
+            assertNull(service.load())
+        }
+        model.setAddress("https://proxy.example:8443/asr/v1")
+        assertFalse(model.state.value.canTest)
+        model.setApiKey("fixture")
+        assertTrue(model.state.value.canTest && model.state.value.canSave)
+    }
+
+    @Test fun savedCompatibleProxyAndGeminiDraftUseOnlyConfirmedAddresses() {
+        val sent = mutableListOf<String>()
+        val saved = SpeechConfig("compatible", "proxy-asr", "https://proxy.example:9443/asr/v1", "fixture")
+        withModel(initial = saved, engine = MockEngine {
+            sent += it.url.toString()
+            respond("{}", HttpStatusCode.Unauthorized)
+        }) { model, service ->
+            assertEquals(saved, model.state.value.config)
+            model.testConfiguration { byteArrayOf(1) to "fixture.wav" }
+            withTimeout(5_000) { model.state.first { !it.testing && it.isError } }
+            model.selectProvider("gemini")
+            model.setAddress("https://generativelanguage.googleapis.com:8443/custom")
+            model.setApiKey("other")
+            model.testConfiguration { byteArrayOf(2) to "fixture.wav" }
+            withTimeout(5_000) { model.state.first { !it.testing && it.isError } }
+            assertEquals(saved, service.load())
+            assertEquals(listOf("https://proxy.example:9443/asr/v1/audio/transcriptions",
+                "https://generativelanguage.googleapis.com:8443/custom/v1beta/models/gemini-2.5-flash:generateContent"), sent)
+        }
+    }
+
     @Test fun testUsesUnsavedKeyAndModelWithoutSavingOrCreatingDiary() = withModel(
         engine = MockEngine { request ->
             assertEquals("Bearer draft-key", request.headers[HttpHeaders.Authorization])
@@ -121,13 +187,25 @@ class SpeechSettingsViewModelTest {
         assertEquals("saved-key", service.load()?.apiKey)
     }
 
-    @Test fun endpointDependentCustomProviderCannotBeSelected() = withModel { model, _ ->
-        val original = model.state.value.config
+    @Test fun customAddressAndModelAreExplicitAndChangingPathClearsKey() = withModel { model, _ ->
+        model.setApiKey("draft")
         model.selectProvider("compatible")
-        assertEquals(original, model.state.value.config)
+        assertEquals("", model.state.value.config.apiKey)
+        model.setAddress("https://custom.example/v1")
+        model.setCustomModel("custom-asr")
+        model.setApiKey("new")
+        assertTrue(model.state.value.canTest)
+        model.setAddress("https://custom.example/v2")
+        assertFalse(model.state.value.canTest)
+        assertEquals("", model.state.value.config.apiKey)
     }
 
     @Test fun modelSelectionOnlyAcceptsProviderModels() = withModel { model, _ ->
+        model.setCustomModel("not-a-documented-model")
+        model.setApiKey("draft")
+        assertFalse(model.state.value.canTest)
+        model.setCustomModel("")
+        assertTrue(model.state.value.canTest)
         model.selectProvider("gemini")
         val original = model.state.value.config.model
         model.setModel("arbitrary-chat-model")
@@ -137,24 +215,25 @@ class SpeechSettingsViewModelTest {
     @Test fun oldProxyCredentialsAreNotMovedToTheOfficialEndpoint() = withModel(
         SpeechConfig("minimax", "asr-1.0", "https://proxy.example.com/v1", "proxy-key"),
     ) { model, service ->
-        assertEquals("https://api.minimax.cn/v1", model.state.value.config.apiAddress)
+        assertEquals("https://proxy.example.com/v1", model.state.value.config.apiAddress)
+        model.setAddress("https://api.minimax.cn/v1")
         assertEquals("", model.state.value.config.apiKey)
         assertEquals("https://proxy.example.com/v1", service.load()?.apiAddress)
         assertFalse(model.state.value.canSave)
     }
 
-    @Test fun switchingProvidersKeepsDraftsSeparateAndDoesNotSaveWithoutAnExplicitSave() = withModel { model, service ->
+    @Test fun switchingProvidersAlwaysClearsKeysAndDoesNotSaveWithoutAnExplicitSave() = withModel { model, service ->
         model.setApiKey("aliyun-key")
         model.selectProvider("minimax")
         assertEquals("", model.state.value.config.apiKey)
         assertEquals("asr-1.0", model.state.value.config.model)
         model.setApiKey("minimax-key")
         model.selectProvider("dashscope")
-        assertEquals("aliyun-key", model.state.value.config.apiKey)
+        assertEquals("", model.state.value.config.apiKey)
         model.selectProvider("minimax")
-        assertEquals("minimax-key", model.state.value.config.apiKey)
+        assertEquals("", model.state.value.config.apiKey)
         assertNull(service.load())
-        assertTrue(model.state.value.canSave)
+        assertFalse(model.state.value.canSave)
     }
 
     @Test fun savePersistsSelectedProviderAndCanBeReloaded() = withModel { model, service ->
