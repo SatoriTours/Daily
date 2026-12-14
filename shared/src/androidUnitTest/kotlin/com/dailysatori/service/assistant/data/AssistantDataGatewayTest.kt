@@ -9,6 +9,58 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class AssistantDataGatewayTest {
+    @Test fun vectorCacheBoundsAndIncrementalRebuild() = runBlocking<Unit> {
+        withGateway { data, driver ->
+            repeat(120) { id ->
+                driver.execute(null, "INSERT INTO diary(id,content,created_at,updated_at) VALUES($id,'养老金领取材料',$id,1)", 0)
+            }
+            val start = kotlin.time.TimeSource.Monotonic.markNow()
+            assertTrue(data.search("退休金", listOf("diary"))["rows"]!!.jsonArray.isNotEmpty())
+            val cold = start.elapsedNow().inWholeMicroseconds
+            val builds = data.semanticBuilds
+            assertTrue(builds in 1..96)
+            val hot = kotlin.time.TimeSource.Monotonic.markNow()
+            repeat(5) { data.search("退休金", listOf("diary")) }
+            val warm = hot.elapsedNow().inWholeMicroseconds / 5
+            assertEquals(builds, data.semanticBuilds)
+            driver.execute(null, "UPDATE diary SET content='提交离职材料',updated_at=2 WHERE id=119", 0)
+            assertEquals("119", data.search("辞职", listOf("diary"))["rows"]!!.jsonArray.single().jsonObject["id"]!!.jsonPrimitive.content)
+            assertEquals(builds + 1, data.semanticBuilds)
+            AssistantPrivacyRepository(driver).exclude("diary", "119")
+            assertTrue(data.search("辞职", listOf("diary"))["rows"]!!.jsonArray.isEmpty())
+            println("INDEX 120 rows: coldUs=$cold warmMeanUs=$warm coldBuilds=$builds hotBuilds=0 editedBuilds=1")
+        }
+    }
+
+    @Test fun semanticEvidenceIsScopedRevalidatedAndNeverReusesOtherDatabaseRows() = runBlocking<Unit> {
+        withGateway { data, driver ->
+            driver.execute(null, "INSERT INTO article(id,title,original_markdown_content,created_at,updated_at) VALUES " +
+                "(1,'职业发展','离职前需要和主管沟通，办好工作交接。',1,1)", 0)
+            val query = "辞职需要注意什么"
+            val rows = data.search(query, listOf("article"))["rows"]!!.jsonArray
+            assertEquals("1", rows.single().jsonObject["id"]!!.jsonPrimitive.content)
+            assertTrue(rows.single().jsonObject["snippet"]!!.jsonPrimitive.content.contains("离职"))
+            assertTrue(data.search(query, listOf("diary"))["rows"]!!.jsonArray.isEmpty())
+            withGateway { other, _ -> assertTrue(other.search(query)["rows"]!!.jsonArray.isEmpty()) }
+            driver.execute(null, "UPDATE article SET origin_cloud_denied=1 WHERE id=1", 0)
+            assertTrue(data.search(query)["rows"]!!.jsonArray.isEmpty())
+            driver.execute(null, "UPDATE article SET origin_cloud_denied=0,original_markdown_content='养老金领取手续',updated_at=2 WHERE id=1", 0)
+            assertTrue(data.search(query)["rows"]!!.jsonArray.isEmpty())
+            assertEquals(1, data.search("退休金", listOf("article"))["rows"]!!.jsonArray.size)
+            driver.execute(null, "DELETE FROM article WHERE id=1", 0)
+            assertTrue(data.search("退休金")["rows"]!!.jsonArray.isEmpty())
+        }
+    }
+
+    @Test fun calendarWordsRestrictBothLexicalAndSemanticSearch() = runBlocking<Unit> {
+        withGateway { data, driver ->
+            driver.execute(null, "INSERT INTO diary(id,content,created_at,updated_at) VALUES " +
+                "(1,'通勤记录',1718452800000,1),(2,'通勤记录',1749988800000,1)", 0)
+            val ids = data.search("2024年的通勤记录", listOf("diary"))["rows"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+            assertEquals(listOf("1"), ids)
+        }
+    }
+
     @Test fun diaryTagProjectionUsesCurrentRelationsNotRetiredCsv() = runBlocking<Unit> {
         withGateway { data,driver ->
             val db=DailySatoriDatabase(driver)
@@ -117,6 +169,49 @@ class AssistantDataGatewayTest {
                 { app.cash.sqldelight.db.QueryResult.Value(it.let { cursor -> cursor.next().value; cursor.getString(0) }) }, 0).value
             assertEquals(secret, raw) // Model projections must not mutate the user's original input.
             assertTrue(data.read("diary", "1")["ok"]!!.jsonPrimitive.boolean)
+        }
+    }
+
+    @Test
+    fun favoriteWinsEqualTitleAndSourceRestrictionIsRespected() = runBlocking<Unit> {
+        withGateway { data, driver ->
+            driver.execute(null, "INSERT INTO article(id,title,is_favorite,created_at,updated_at) VALUES " +
+                "(1,'复盘记录',1,1,1),(2,'复盘记录',0,9,9)", 0)
+            driver.execute(null, "INSERT INTO diary(id,content,created_at,updated_at) VALUES(1,'复盘记录',20,20)", 0)
+            val hits = data.search("复盘记录", listOf("article", "diary"))["rows"]!!.jsonArray
+            assertEquals(listOf("article/1", "article/2", "diary/1"), hits.map {
+                it.jsonObject["source"]!!.jsonPrimitive.content + "/" + it.jsonObject["id"]!!.jsonPrimitive.content
+            })
+            assertEquals(1, data.search("复盘记录", listOf("diary"))["rows"]!!.jsonArray.size)
+        }
+    }
+
+    @Test
+    fun focusedSearchUsesOriginalEvidenceAndRanksTitleBeforeRecency() = runBlocking<Unit> {
+        withGateway { data, driver ->
+            driver.execute(null, "INSERT INTO article(id,title,original_markdown_content,created_at,updated_at) VALUES " +
+                "(1,'投资分析','年度回撤幅度为17%，控制仓位。',1,1),(2,'随笔','谈到投资分析。',9,9)", 0)
+            driver.execute(null, "INSERT INTO article_ai_source(article_id,body_hash,body_kind,cache_hits) VALUES (1,'hash','remote',0)", 0)
+            insertResult(driver, "translation", 1, "译文测试")
+            insertResult(driver, "summary", 1, "摘要测试")
+            assertEquals("译文测试", articleContent(data, 1))
+            fun JsonObject.firstHit() = this["rows"]!!.jsonArray.first().jsonObject
+            val hit = data.search("回撤幅度", listOf("article")).firstHit()
+            assertEquals("original", hit["evidence"]!!.jsonPrimitive.content)
+            assertTrue(hit["snippet"]!!.jsonPrimitive.content.contains("17%"))
+            assertEquals("summary", data.search("摘要测试", listOf("article")).firstHit()["evidence"]!!.jsonPrimitive.content)
+            val longText = "背景资料。".repeat(1400) + "回撤幅度为17%。"
+            driver.execute(null, "UPDATE article SET original_markdown_content=? WHERE id=1", 1) { bindString(0, longText) }
+            val detail = data.read("article", "1", query = "回撤幅度是多少？")
+            assertEquals("original", detail["evidence"]!!.jsonPrimitive.content)
+            assertTrue(detail["content"]!!.jsonPrimitive.content.contains("17%"))
+            assertTrue(detail["offset"]!!.jsonPrimitive.int > 0)
+            assertEquals("译文测试", data.read("article", "1", evidence = "translation")["content"]!!.jsonPrimitive.content)
+            assertEquals("1", data.search("帮我找一下关于投资分析的文章", limit = 1).firstHit()["id"]!!.jsonPrimitive.content)
+            assertTrue(data.search("不存在的检索词")["rows"]!!.jsonArray.isEmpty())
+            driver.execute(null, "UPDATE article SET origin_cloud_denied=1 WHERE id=1", 0)
+            assertFalse(data.read("article", "1", evidence = "original")["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(data.search("回撤幅度", listOf("article"))["rows"]!!.jsonArray.isEmpty())
         }
     }
 

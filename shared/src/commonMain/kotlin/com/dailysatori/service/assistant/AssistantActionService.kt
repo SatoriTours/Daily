@@ -35,7 +35,9 @@ class AssistantActionService(driver: SqlDriver, private val business: Repository
                 val nearby = safeInput.substring((at - 100).coerceAtLeast(0), (at + 100).coerceAtMost(safeInput.length))
                 require(!Regex("(不要|不用|无需|不必|不|别).{0,4}(保存|收录|收藏)|仅.{0,3}(询问|解释|分析)|do not save|don't save", RegexOption.IGNORE_CASE).containsMatchIn(nearby))
             } else {
-                require(Regex("提醒我|待办|闹钟|remind me|todo", RegexOption.IGNORE_CASE).containsMatchIn(request.sourceQuote)) { "reminder_quote_must_contain_instruction" }
+                require(hasReminderDirective(safeInput) && hasReminderDirective(request.sourceQuote)) {
+                    "reminder_quote_must_contain_instruction"
+                }
                 require(!Regex("(不要|不用|无需|不必|别).{0,3}(提醒|待办|闹钟)|don't remind|do not remind", RegexOption.IGNORE_CASE).containsMatchIn(request.sourceQuote))
             }
         }
@@ -61,6 +63,7 @@ class AssistantActionService(driver: SqlDriver, private val business: Repository
         for (action in stored(turn.id)) {
             require(turns.canExecute(requireNotNull(turns.get(turn.id)), owner))
             if (action.status in setOf("cancelled", "needs_input", "succeeded")) continue
+            if (action.kind == "article" && action.targetId != null && action.message != "schedule_pending") continue
             var current = action
             if (current.targetId == null) {
                 try {
@@ -68,8 +71,9 @@ class AssistantActionService(driver: SqlDriver, private val business: Repository
                         require(turns.canExecute(requireNotNull(turns.get(turn.id)), owner))
                         val raw = requireNotNull(store.text("SELECT parameters_json FROM assistant_action WHERE id = ?", action.id))
                         current = business.prepare(action.id, turn, Json.decodeFromString(raw), requireNotNull(turns.input(turn)))
-                        store.exec("UPDATE assistant_action SET status=?, target_id=?, task_id=?, error_code='' WHERE id=?",
-                            current.status, current.targetId, current.taskId, action.id)
+                        store.exec("UPDATE assistant_action SET status=?, target_id=?, task_id=?, error_code=? WHERE id=?",
+                            current.status, current.targetId, current.taskId,
+                            if (current.status == "succeeded") "" else "schedule_pending", action.id)
                     }
                 } catch (_: Exception) {
                     store.transaction {
@@ -80,6 +84,7 @@ class AssistantActionService(driver: SqlDriver, private val business: Repository
                 }
             }
             if (current.status == "succeeded") continue
+            if (current.kind == "article" && business.current(current).status in setOf("succeeded", "failed", "cancelled")) continue
             try {
                 require(turns.canExecute(requireNotNull(turns.get(turn.id)), owner))
                 business.dispatch(current)
@@ -121,7 +126,7 @@ class AssistantActionService(driver: SqlDriver, private val business: Repository
     }
 
     fun list(turnId: Long): List<AssistantActionView> = stored(turnId).map { action ->
-        business.current(action).let { view -> if (action.message == "schedule_pending" && view.status != "failed") view.copy(
+        business.current(action).let { view -> if (action.message == "schedule_pending" && view.status == "submitted") view.copy(
             status = "schedule_pending", message = "已保存，通知/后台调度尚未确认；重试只补调度，不重复创建",
         ) else view }
     }

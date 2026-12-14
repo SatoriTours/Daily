@@ -31,6 +31,12 @@ internal fun exportEncryptedDatabase(driver: SqlDriver, destination: String, key
 }
 
 internal expect fun prepareEncryptedSnapshotFile(path: String)
+internal expect fun installTransferCopy(source: String, destination: String)
+
+/** Null source means a migrated, isolated restore copy. Never pass the running DB as path. */
+internal expect fun prepareVectorFreeSnapshot(
+    path: String, key: DatabaseKey, source: SqlDriver?, open: (String, DatabaseKey) -> SqlDriver,
+)
 
 private fun exportKeyedDatabase(driver: SqlDriver, destination: String, key: DatabaseKey) {
     prepareEncryptedSnapshotFile(destination)

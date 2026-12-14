@@ -25,6 +25,8 @@ class KoogAiPromptExecutor(
     private val onPartial: (suspend (String) -> Unit)? = null,
     private val streamFilter: (() -> AssistantStreamRedactor)? = null,
     private val timeSource: kotlin.time.TimeSource = kotlin.time.TimeSource.Monotonic,
+    private val verifyLocalAnswer: ((String) -> String)? = null,
+    private val selectOnly: ((JsonObject) -> String)? = null,
 ) : PromptExecutor() {
     override fun close() = Unit // AiService and its transport are owned by the application.
 
@@ -40,7 +42,8 @@ class KoogAiPromptExecutor(
                 temperature = prompt.params.temperature ?: 0.5,
                 purpose = AiPurpose.INTERACTIVE
             ) ?: error("Missing response")
-            decodeResponse(response)
+            if (selectOnly != null) Message.Assistant(listOf(MessagePart.Text(selectOnly(response))),
+                ResponseMetaInfo(kotlin.time.Clock.System.now())) else decodeResponse(response)
         }
 
     override fun executeStreaming(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Flow<StreamFrame> = channelFlow {
@@ -187,7 +190,7 @@ class KoogAiPromptExecutor(
             ?: error("Missing assistant message")
         val reasoning = message["reasoning_content"]?.jsonPrimitive?.contentOrNull
         val meta = ResponseMetaInfo(kotlin.time.Clock.System.now(), metadata = buildJsonObject {
-            reasoning?.let { put("reasoning_content", sanitize(it)) }
+            if (verifyLocalAnswer == null) reasoning?.let { put("reasoning_content", sanitize(it)) }
         })
         val calls = message["tool_calls"]?.jsonArray.orEmpty()
         val parts = calls.map { element ->
@@ -202,7 +205,11 @@ class KoogAiPromptExecutor(
         val content = message["content"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
         require(parts.isNotEmpty() || content != null) { "Empty assistant response" }
         return Message.Assistant(buildList {
-            content?.let { add(MessagePart.Text(sanitize(it))) }
+            // Verify before Koog can persist an assistant message. Tool calls need no speculative prose.
+            if (parts.isEmpty() || verifyLocalAnswer == null) content?.let {
+                val safe = sanitize(it)
+                add(MessagePart.Text(verifyLocalAnswer?.invoke(safe) ?: safe))
+            }
             addAll(parts)
         }, meta)
     }

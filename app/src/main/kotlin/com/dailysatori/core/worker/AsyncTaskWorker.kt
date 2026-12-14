@@ -61,7 +61,8 @@ class AsyncTaskScheduler(private val context: Context) {
         val runAfter = task.run_after_ms
         val delayed = if (runAfter != null && runAfter > now) enqueueRetry(taskId, runAfter) else null
         // Enqueue is also a queue kick: a superseded head may have left another target up next.
-        val next = if (isSerialAsyncTaskType(task.type)) repo.serialHead(task, now) else task
+        val next = if (isSerialAsyncTaskType(task.type)) repo.serialHeads(task.type, now)
+            .let { heads -> heads.firstOrNull { it.id == taskId } ?: heads.firstOrNull() } else task
         return if (next != null && repo.canScheduleNow(next, now)) {
             enqueueWork(asyncTaskWorkName(next.id), next)
         } else delayed
@@ -77,7 +78,7 @@ class AsyncTaskScheduler(private val context: Context) {
         val targets = repo.successorIdsOf(ownerTaskId).toMutableSet()
         // Compaction already leaves a wake for the queue. Replayed legacy WorkSpecs never owned it.
         if (!favoriteOwner && owner.last_error_code != REDUNDANT_ARTICLE_AI_WAKEUP) {
-            repo.serialHead(owner, now)?.id?.let(targets::add)
+            repo.serialHeads(owner.type, now).mapTo(targets) { it.id }
         }
         // The dedicated favourite worker drains its own lane; only explicit cross-type dependencies escape it.
         val woken = targets.mapNotNull(repo::getById)
@@ -93,8 +94,8 @@ class AsyncTaskScheduler(private val context: Context) {
         val deadline = task.run_after_ms ?: return
         enqueueRetry(taskId, deadline)
         val now = Clock.System.now().toEpochMilliseconds()
-        val head = repo.serialHead(task, now)
-        if (head != null && head.id != taskId && repo.canScheduleNow(head, now)) {
+        for (head in repo.serialHeads(task.type, now)) {
+            if (head.id == taskId || !repo.canScheduleNow(head, now)) continue
             enqueueWork(asyncTaskWakeUpWorkName(head.id, "$taskId-retry-$deadline"), head)
         }
     }
@@ -171,7 +172,7 @@ class AsyncTaskScheduler(private val context: Context) {
             targets[task.id] = ownerId to task
         }
         cancelled.distinctBy { it.type }.forEach { owner ->
-            repo.serialHead(owner.type, now)?.let { targets.putIfAbsent(it.id, owner.id to it) }
+            repo.serialHeads(owner.type, now).forEach { targets.putIfAbsent(it.id, owner.id to it) }
         }
         var wakeFavorites = false
         targets.values.forEach { (ownerId, task) ->
@@ -202,8 +203,12 @@ class AsyncTaskScheduler(private val context: Context) {
         val repo = GlobalContext.get().get<AsyncTaskRepository>()
         val now = Clock.System.now().toEpochMilliseconds()
         repo.markExpiredRunningForRetry(now)
+        repo.assistantHeads(now).forEach { task ->
+            if (task.id !in alreadyWoken && repo.canScheduleNow(task, now)) enqueueWork(asyncTaskWorkName(task.id), task)
+        }
         val serialTypes = hashSetOf<String>()
         repo.runnableTasks(now, Long.MAX_VALUE).forEach { task ->
+            if (task.type == AsyncTaskType.assistant_turn.name) return@forEach
             if (task.type == AsyncTaskType.external_favorite_sync.name) return@forEach
             if (isSerialAsyncTaskType(task.type) && !serialTypes.add(task.type)) return@forEach
             if (task.id !in alreadyWoken && repo.canScheduleNow(task, now)) {
@@ -216,10 +221,11 @@ class AsyncTaskScheduler(private val context: Context) {
         }
     }
 
-    private fun AsyncTaskRepository.serialHead(owner: Async_task, now: Long): Async_task? = serialHead(owner.type, now)
-
-    private fun AsyncTaskRepository.serialHead(type: String, now: Long): Async_task? =
-        if (isSerialAsyncTaskType(type)) runnableTasksByType(type, now, 1).firstOrNull() else null
+    private fun AsyncTaskRepository.serialHeads(type: String, now: Long): List<Async_task> = when {
+        type == AsyncTaskType.assistant_turn.name -> assistantHeads(now)
+        isSerialAsyncTaskType(type) -> runnableTasksByType(type, now, 1)
+        else -> emptyList()
+    }
 
     private fun AsyncTaskRepository.canScheduleNow(task: Async_task, now: Long): Boolean =
         task.isPending() && (task.run_after_ms ?: Long.MIN_VALUE) <= now &&

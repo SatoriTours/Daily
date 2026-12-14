@@ -80,6 +80,56 @@ class HistoricalSchemaUpgradeTest {
         upgrade.upgrade(PreparationReporter { error("Reopening a current database should be silent") })
     }
 
+    @Test fun v67AddsOnlyEmptyVectorStructuresAndPreservesKeywordState() = fixture { root, db, key ->
+        jdbc(db).use { driver ->
+            advanceHistoricalTo(driver, 67)
+            assertTrue(sqlStrings(driver, "SELECT name FROM sqlite_master WHERE name LIKE 'assistant_vector_%'").isEmpty())
+            driver.execute(null, "INSERT INTO diary(id,content,created_at,updated_at) VALUES(908172,'已索引的旧日记',1,1)", 0)
+            driver.execute(null, "UPDATE assistant_feature_work SET ready=1,position=1024 WHERE source='diary' AND record_id='908172'", 0)
+            driver.execute(null, """INSERT INTO assistant_feature_posting(version,field_no,position,dimension,weight)
+                SELECT version,0,0,31,1000 FROM assistant_feature_work WHERE source='diary' AND record_id='908172'""", 0)
+            driver.execute(null, "INSERT INTO assistant_feature_cursor(source,last_key) VALUES('diary',908172)", 0)
+        }
+        val installer = upgrade(root, db, key, export = { _, _ -> error("V67 -> V68 must not copy the database") })
+        installer.upgrade()
+        jdbc(db).use { driver ->
+            assertEquals("68", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals(listOf("已索引的旧日记"), sqlStrings(driver, "SELECT content FROM diary WHERE id=908172"))
+            assertEquals(listOf("908172"), sqlStrings(driver, "SELECT last_key FROM assistant_feature_cursor WHERE source='diary'"))
+            assertEquals(listOf("1000.0"), sqlStrings(driver, """SELECT p.weight FROM assistant_feature_work w
+                JOIN assistant_feature_posting p ON w.version=p.version WHERE w.record_id='908172' AND w.position=1024 AND w.ready=1"""))
+            for (table in listOf("owner", "record", "segment")) {
+                assertEquals(listOf("0"), sqlStrings(driver, "SELECT count(*) FROM assistant_vector_$table"))
+            }
+            DatabaseSchemaInventory.validate(driver, 68)
+            assertEquals(listOf("assistant_vector_page"), sqlStrings(driver,
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='assistant_vector_page'"))
+            driver.execute(null, "DROP INDEX assistant_vector_page", 0)
+            assertTrue("index:assistant_vector_page" in DatabaseSchemaInventory.missingObjects(driver, 68))
+            assertTrue("index:assistant_vector_page" !in DatabaseSchemaInventory.missingObjects(driver, 67))
+            DatabaseSchemaInventory.missingObjects(driver, 68).getValue("index:assistant_vector_page").let {
+                driver.execute(null, it, 0)
+            }
+            DatabaseSchemaInventory.validate(driver, 68)
+        }
+        installer.upgrade(PreparationReporter { error("Already current") })
+    }
+
+    @Test fun historicalV66GainsEmptyFeatureTablesWithoutTouchingSourceRows() = fixture { root, db, key ->
+        jdbc(db).use { driver ->
+            advanceHistoricalTo(driver, 66)
+            assertTrue(sqlStrings(driver, "SELECT name FROM sqlite_master WHERE name LIKE 'assistant_feature_%'").isEmpty())
+        }
+        val installer = upgrade(root, db, key, export = { _, _ -> error("Only derived structures are added") })
+        installer.upgrade()
+        jdbc(db).use { driver ->
+            assertEquals(DatabaseConfig.currentSchemaVersion.toString(), settings(driver).get(SettingKeys.schemaVersion))
+            assertDomains(driver)
+            assertEquals(listOf("0"), sqlStrings(driver, "SELECT count(*) FROM assistant_feature_work"))
+        }
+        installer.upgrade(PreparationReporter { error("Already upgraded") })
+    }
+
     @Test fun authenticVersion35RunsTheOlderMigrationChainWithoutLosingDomains() {
         for (missing in listOf(false, true)) fixture(historicalVersion = 35) { root, db, key ->
             val drafts = jdbc(db).use { driver ->
@@ -608,6 +658,16 @@ class HistoricalSchemaUpgradeTest {
         if (version >= 66) {
             driver.execute(null, "ALTER TABLE article ADD COLUMN origin_cloud_denied INTEGER NOT NULL DEFAULT 0", 0)
             driver.execute(null, "ALTER TABLE assistant_turn ADD COLUMN response_policy_version INTEGER NOT NULL DEFAULT 0", 0)
+        }
+        if (version >= 67) {
+            DatabaseSchemaInventory.objectStatements(driver)
+                .filterKeys { it.substringAfter(':').startsWith("assistant_feature_") }
+                .values.forEach { driver.execute(null, it, 0) }
+        }
+        if (version >= 68) {
+            DatabaseSchemaInventory.objectStatements(driver)
+                .filterKeys { it.substringAfter(':').startsWith("assistant_vector_") }
+                .values.forEach { driver.execute(null, it, 0) }
         }
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)

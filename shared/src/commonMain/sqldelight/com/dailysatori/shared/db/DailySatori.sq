@@ -1482,6 +1482,13 @@ WHERE id = ? AND terminal_notification_at IS NULL AND status IN ('READY_FOR_CONF
 selectAsyncTaskByUniqueKey:
 SELECT * FROM async_task WHERE unique_key = ? ORDER BY created_at DESC, id DESC LIMIT 1;
 
+selectActiveArticleSave:
+SELECT * FROM async_task WHERE type = 'save_article' AND status IN ('queued','running','retrying')
+AND (rtrim(unique_key, '/') = :url_key OR unique_key IN (
+    SELECT 'save_article:' || id FROM article WHERE rtrim(trim(url), '/') = :normalized_url
+))
+ORDER BY id LIMIT 1;
+
 selectAsyncTasksByUniqueKeys:
 SELECT * FROM async_task WHERE unique_key IN ?;
 
@@ -1489,6 +1496,25 @@ selectRunningAsyncTasksByType:
 SELECT * FROM async_task
 WHERE type = ? AND status = 'running'
 ORDER BY created_at ASC, id ASC;
+
+selectAssistantSessionBlocker:
+SELECT other.task_id FROM assistant_turn candidate
+JOIN assistant_turn other ON other.session_id = candidate.session_id AND other.id != candidate.id
+JOIN async_task active ON active.id = other.task_id
+WHERE candidate.task_id = ?
+AND (active.status = 'running' OR (other.id < candidate.id AND active.status IN ('queued','retrying')))
+ORDER BY other.id LIMIT 1;
+
+selectAssistantHeads:
+SELECT * FROM async_task
+WHERE type = 'assistant_turn' AND status IN ('queued','retrying')
+AND (run_after_ms IS NULL OR run_after_ms <= :now_ms)
+AND id IN (
+    SELECT MIN(t.task_id) FROM assistant_turn t JOIN async_task work ON work.id = t.task_id
+    WHERE work.status IN ('queued','running','retrying')
+    GROUP BY t.session_id HAVING SUM(CASE WHEN work.status = 'running' THEN 1 ELSE 0 END) = 0
+)
+ORDER BY id LIMIT :slots;
 
 selectSerialClaimBlocker:
 SELECT id FROM async_task
@@ -1737,7 +1763,16 @@ WHERE id = :candidate_id
   AND type = :serial_type
   AND status IN ('queued', 'retrying')
   AND (run_after_ms IS NULL OR run_after_ms <= :runnable_at)
-  AND NOT EXISTS (
+  AND ((:serial_type = 'assistant_turn'
+    AND (SELECT COUNT(*) FROM async_task WHERE type = 'assistant_turn' AND status = 'running') < :assistant_slots
+    AND NOT EXISTS (
+        SELECT 1 FROM assistant_turn candidate
+        JOIN assistant_turn other ON other.session_id = candidate.session_id AND other.id != candidate.id
+        JOIN async_task active ON active.id = other.task_id
+        WHERE candidate.task_id = :candidate_id
+          AND (active.status = 'running' OR (other.id < candidate.id AND active.status IN ('queued','retrying')))
+    )
+  ) OR (:serial_type != 'assistant_turn' AND NOT EXISTS (
       SELECT 1 FROM async_task running
       WHERE running.type = :serial_type AND running.status = 'running'
   )
@@ -1751,7 +1786,7 @@ WHERE id = :candidate_id
             (earlier.priority = async_task.priority AND earlier.created_at < async_task.created_at) OR
             (earlier.priority = async_task.priority AND earlier.created_at = async_task.created_at AND earlier.id < async_task.id)
         )
-  );
+  )));
 
 updateAsyncTaskProgress:
 UPDATE async_task
@@ -3352,6 +3387,175 @@ CREATE TABLE assistant_reference (
     title TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (turn_id, source_type, source_id)
 );
+
+-- Numeric concept postings only. Replacing a work identity invalidates the entire previous version.
+CREATE TABLE assistant_feature_work (
+    version INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    ready INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(source, record_id)
+);
+CREATE INDEX assistant_feature_pending ON assistant_feature_work(ready, source, version);
+
+CREATE TABLE assistant_feature_posting (
+    version INTEGER NOT NULL,
+    field_no INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    dimension INTEGER NOT NULL,
+    weight REAL NOT NULL,
+    PRIMARY KEY(version, field_no, position, dimension)
+);
+CREATE INDEX assistant_feature_lookup ON assistant_feature_posting(dimension, version);
+
+CREATE TABLE assistant_feature_cursor (
+    source TEXT NOT NULL PRIMARY KEY,
+    last_key INTEGER NOT NULL
+);
+
+CREATE TRIGGER assistant_feature_purge AFTER DELETE ON assistant_feature_work BEGIN
+    DELETE FROM assistant_feature_posting WHERE version=old.version;
+END;
+
+CREATE TRIGGER assistant_feature_article_insert AFTER INSERT ON article BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('article',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_article_update AFTER UPDATE OF title, ai_title, original_markdown_content, ai_markdown_content, ai_content, comment, origin_cloud_denied, source_type, url ON article BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('article',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_article_delete AFTER DELETE ON article BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id =CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER assistant_feature_diary_insert AFTER INSERT ON diary BEGIN
+    DELETE FROM assistant_feature_work WHERE source='diary' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('diary',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_diary_update AFTER UPDATE ON diary BEGIN
+    DELETE FROM assistant_feature_work WHERE source='diary' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('diary',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_diary_delete AFTER DELETE ON diary BEGIN
+    DELETE FROM assistant_feature_work WHERE source='diary' AND record_id =CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER assistant_feature_book_insert AFTER INSERT ON book BEGIN
+    DELETE FROM assistant_feature_work WHERE source='book' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('book',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_book_update AFTER UPDATE ON book BEGIN
+    DELETE FROM assistant_feature_work WHERE source='book' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('book',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_book_delete AFTER DELETE ON book BEGIN
+    DELETE FROM assistant_feature_work WHERE source='book' AND record_id =CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER assistant_feature_book_viewpoint_insert AFTER INSERT ON book_viewpoint BEGIN
+    DELETE FROM assistant_feature_work WHERE source='book_viewpoint' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('book_viewpoint',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_book_viewpoint_update AFTER UPDATE ON book_viewpoint BEGIN
+    DELETE FROM assistant_feature_work WHERE source='book_viewpoint' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('book_viewpoint',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_book_viewpoint_delete AFTER DELETE ON book_viewpoint BEGIN
+    DELETE FROM assistant_feature_work WHERE source='book_viewpoint' AND record_id =CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER assistant_feature_idea_topic_insert AFTER INSERT ON idea_topic BEGIN
+    DELETE FROM assistant_feature_work WHERE source='idea_topic' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('idea_topic',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_idea_topic_update AFTER UPDATE ON idea_topic BEGIN
+    DELETE FROM assistant_feature_work WHERE source='idea_topic' AND record_id =CAST(new.id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('idea_topic',CAST(new.id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_idea_topic_delete AFTER DELETE ON idea_topic BEGIN
+    DELETE FROM assistant_feature_work WHERE source='idea_topic' AND record_id =CAST(old.id AS TEXT);
+END;
+
+CREATE TRIGGER assistant_feature_article_ai_source_insert AFTER INSERT ON article_ai_source BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id =CAST(new.article_id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('article',CAST(new.article_id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_article_ai_source_update AFTER UPDATE OF body_hash, article_id ON article_ai_source BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id =CAST(new.article_id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('article',CAST(new.article_id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_article_ai_source_delete AFTER DELETE ON article_ai_source BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id =CAST(old.article_id AS TEXT);
+    INSERT INTO assistant_feature_work(source,record_id) VALUES('article',CAST(old.article_id AS TEXT));
+END;
+
+CREATE TRIGGER assistant_feature_article_ai_result_insert AFTER INSERT ON article_ai_result BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id IN (SELECT CAST(article_id AS TEXT) FROM article_ai_source WHERE body_hash=new.body_hash);
+    INSERT INTO assistant_feature_work(source,record_id) SELECT 'article',CAST(article_id AS TEXT) FROM article_ai_source WHERE body_hash=new.body_hash;
+END;
+
+CREATE TRIGGER assistant_feature_article_ai_result_update AFTER UPDATE ON article_ai_result BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id IN (SELECT CAST(article_id AS TEXT) FROM article_ai_source WHERE body_hash=new.body_hash);
+    INSERT INTO assistant_feature_work(source,record_id) SELECT 'article',CAST(article_id AS TEXT) FROM article_ai_source WHERE body_hash=new.body_hash;
+END;
+
+CREATE TRIGGER assistant_feature_article_ai_result_delete AFTER DELETE ON article_ai_result BEGIN
+    DELETE FROM assistant_feature_work WHERE source='article' AND record_id IN (SELECT CAST(article_id AS TEXT) FROM article_ai_source WHERE body_hash=old.body_hash);
+    INSERT INTO assistant_feature_work(source,record_id) SELECT 'article',CAST(article_id AS TEXT) FROM article_ai_source WHERE body_hash=old.body_hash;
+END;
+
+-- Explicit local index only. No model, source text, title, query or secret is stored here.
+CREATE TABLE assistant_vector_owner (
+    id INTEGER PRIMARY KEY,
+    generation TEXT NOT NULL,
+    model_hash TEXT NOT NULL,
+    source_no INTEGER NOT NULL,
+    last_row INTEGER NOT NULL
+);
+
+CREATE TABLE assistant_vector_record (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    signature TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    ready INTEGER NOT NULL,
+    UNIQUE(source, record_id)
+);
+
+CREATE INDEX assistant_vector_page ON assistant_vector_record(source, ready, id);
+
+CREATE TABLE assistant_vector_segment (
+    record INTEGER NOT NULL,
+    field TEXT NOT NULL,
+    offset_utf16 INTEGER NOT NULL,
+    checksum TEXT NOT NULL,
+    embedding BLOB NOT NULL,
+    PRIMARY KEY(record, field, offset_utf16)
+);
+
+CREATE TRIGGER assistant_vector_invalidate AFTER DELETE ON assistant_feature_work BEGIN
+    DELETE FROM assistant_vector_record WHERE source=old.source AND record_id=old.record_id;
+END;
+
+CREATE TRIGGER assistant_vector_purge AFTER DELETE ON assistant_vector_record BEGIN
+    DELETE FROM assistant_vector_segment WHERE record=old.id;
+END;
 
 CREATE TABLE assistant_index_segment (
     source_id INTEGER NOT NULL,

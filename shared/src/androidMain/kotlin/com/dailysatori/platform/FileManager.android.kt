@@ -19,7 +19,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import javax.crypto.spec.GCMParameterSpec
-import com.dailysatori.service.backup.createSqliteBackupSnapshot
+import com.dailysatori.service.backup.prepareVectorFreeSnapshot
 import com.dailysatori.service.backup.BackupRestoreTransaction
 import kotlin.system.exitProcess
 
@@ -66,11 +66,12 @@ actual class FileManager actual constructor() {
     actual fun createDatabaseSnapshot(destination: String) {
         val target = File(destination).apply { parentFile?.mkdirs() }
         check(!target.exists()) { "备份临时数据库已存在" }
-        val driver = DatabaseDriverFactory(PlatformContext(appContext)).createDriver()
+        val factory = DatabaseDriverFactory(PlatformContext(appContext))
+        val driver = factory.createDriver()
         try {
             val key = com.dailysatori.service.security.DatabaseKeyStore(PlatformContext(appContext)).readExisting()
                 ?: throw com.dailysatori.service.security.DatabaseSecurityException()
-            com.dailysatori.service.backup.exportEncryptedDatabase(driver, destination, key)
+            prepareVectorFreeSnapshot(destination, key, driver, factory::createBackupDriver)
         }
         finally { driver.close() }
     }
@@ -110,6 +111,13 @@ actual class FileManager actual constructor() {
         restoreTransaction().applyPending(progress)
 
     private fun preparePendingDatabase(incoming: File) {
+        if (incoming.resolve("device-transfer").isFile) {
+            val sealed = incoming.resolve("transfer-hashes")
+            val hashes = sealed.readText()
+            check(sealed.delete())
+            check(hashes == com.dailysatori.service.backup.transferHashes(this, incoming))
+            com.dailysatori.service.backup.prepareTransferInstall(PlatformContext(appContext), this, incoming)
+        }
         val database = File(incoming, "database.db")
         val envelope = File(incoming, "database_key.sec")
         val keys = com.dailysatori.service.security.DatabaseKeyStore(PlatformContext(appContext))
@@ -124,15 +132,18 @@ actual class FileManager actual constructor() {
         val key = keys.unwrap(envelope.readBytes())
         val factory = DatabaseDriverFactory(PlatformContext(appContext))
         if (isPlaintextDatabase(database)) factory.encryptLegacyDatabase(database.path, key)
+        var current = false
         factory.createBackupDriver(database.path, key).let { driver ->
             try {
                 com.dailysatori.service.security.validate(driver)
                 val settings = com.dailysatori.data.repository.SettingRepository(com.dailysatori.shared.db.DailySatoriDatabase(driver))
-                if (settings.get(com.dailysatori.config.SettingKeys.schemaVersion)?.toLongOrNull() ==
-                    com.dailysatori.config.DatabaseConfig.currentSchemaVersion)
-                    com.dailysatori.service.migration.DatabaseSchemaInventory.validate(driver)
+                current = settings.get(com.dailysatori.config.SettingKeys.schemaVersion)?.toLongOrNull() ==
+                    com.dailysatori.config.DatabaseConfig.currentSchemaVersion
+                if (current) com.dailysatori.service.migration.DatabaseSchemaInventory.validate(driver)
             } finally { driver.close() }
         }
+        // Also guard pending V68 restores staged by a previous build, before swapping the live files.
+        if (current) prepareVectorFreeSnapshot(database.path, key, null, factory::createBackupDriver)
     }
 
     actual fun extractZip(zipPath: String, destDir: String, progress: (Double) -> Unit) {

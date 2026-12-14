@@ -55,6 +55,8 @@ data class AsyncTaskCancellationSnapshot(
 
 const val REDUNDANT_ARTICLE_AI_WAKEUP = "redundant_article_ai_wakeup"
 
+fun articleSaveKey(url: String): String = "save_article:" + url.trim().trimEnd('/')
+
 class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
     private val articleAi get() = ArticleAiRepository(db, SettingRepository(db))
@@ -109,6 +111,8 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     /** The running owner or earlier due task preventing a serial claim. */
     fun serialClaimBlocker(taskId: Long, nowMs: Long = Clock.System.now().toEpochMilliseconds()): Long? {
         val task = getById(taskId) ?: return null
+        if (task.type == "assistant_turn") return assistantSessionBlocker(taskId)
+            ?: runningTasksOfType(task.type, ASSISTANT_SLOTS).takeIf { it.size >= ASSISTANT_SLOTS }?.first()?.id
         return q.selectSerialClaimBlocker(
             task_type = task.type,
             candidate_id = taskId,
@@ -116,6 +120,13 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             candidate_priority = task.priority,
             candidate_created_at = task.created_at,
         ).executeAsOneOrNull()
+    }
+
+    fun assistantSessionBlocker(taskId: Long): Long? = q.selectAssistantSessionBlocker(taskId).executeAsOneOrNull()
+
+    fun assistantHeads(nowMs: Long): List<Async_task> {
+        val available = ASSISTANT_SLOTS - runningTasksOfType("assistant_turn", ASSISTANT_SLOTS).size
+        return if (available <= 0) emptyList() else q.selectAssistantHeads(nowMs, available).executeAsList()
     }
 
     /**
@@ -280,6 +291,9 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         }
     }
 
+    fun activeArticleSave(url: String): Async_task? =
+        q.selectActiveArticleSave(articleSaveKey(url), url.trim().trimEnd('/')).executeAsOneOrNull()
+
     private fun insertTask(
         type: String,
         payloadJson: String,
@@ -289,6 +303,11 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         priority: Long,
     ): Long {
         val now = Clock.System.now().toEpochMilliseconds()
+        val saveUrl = uniqueKey?.removePrefix("save_article:")?.takeIf {
+            type == "save_article" && (it.startsWith("https://", true) || it.startsWith("http://", true))
+        }
+        // Keep the existing payload, lease and backoff even when the previous key used the article id.
+        if (saveUrl != null) activeArticleSave(saveUrl)?.let { return it.id }
         val existing = uniqueKey?.let { q.selectAsyncTaskByUniqueKey(it).executeAsOneOrNull() }
         if (existing != null && existing.status in activeStatuses) {
             if (existing.status != AsyncTaskStatus.running.name) {
@@ -308,7 +327,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             attempt_count = 0,
             max_attempts = asyncTaskMaxAttempts(type, maxAttempts),
             priority = priority,
-            unique_key = uniqueKey,
+            unique_key = saveUrl?.let(::articleSaveKey) ?: uniqueKey,
             batch_id = batchId,
             run_after_ms = null,
             lease_owner = null,
@@ -479,6 +498,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             candidate_id = id,
             serial_type = type,
             runnable_at = now,
+            assistant_slots = ASSISTANT_SLOTS,
         )
         return q.selectAsyncTaskById(id).executeAsOneOrNull()?.lease_owner == leaseOwner
     }
@@ -665,6 +685,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
 
     private companion object {
         const val ARTICLE_AI_WAKE_REVISION = "article_ai_wake_revision"
+        private const val ASSISTANT_SLOTS = 2L
         const val DEFAULT_TASK_RETENTION_COUNT = 20L
 
         val activeStatuses = setOf(

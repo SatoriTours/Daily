@@ -18,7 +18,7 @@ actual class DatabaseKeyStore internal constructor(
     private val loadKey: (Boolean) -> SecretKey,
 ) {
     actual constructor(context: PlatformContext) : this(
-        File(context.context.noBackupFilesDir, "database_key.sec"), ::databaseWrappingKey,
+        File(context.context.noBackupFilesDir, "database_key.sec"), { databaseWrappingKey(it, "daily_satori_database_key") },
     )
 
     actual fun storagePath(): String = file.absolutePath
@@ -47,12 +47,16 @@ actual class DatabaseKeyStore internal constructor(
     private fun <T> secured(block: () -> T): T = try { block() } catch (_: Exception) { throw DatabaseSecurityException() }
 }
 
-private fun databaseWrappingKey(create: Boolean): SecretKey {
+internal fun transferKeyStore(context: PlatformContext) = DatabaseKeyStore(
+    File(context.context.noBackupFilesDir, "transfer-safety/key"),
+) { databaseWrappingKey(it, "daily_satori_transfer_safety_v1") }
+
+private fun databaseWrappingKey(create: Boolean, alias: String): SecretKey {
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (store.getKey("daily_satori_database_key", null) as? SecretKey)?.let { return it }
+    (store.getKey(alias, null) as? SecretKey)?.let { return it }
     check(create) { "数据库包装密钥缺失" }
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-    generator.init(KeyGenParameterSpec.Builder("daily_satori_database_key", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+    generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
         .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
     return generator.generateKey()

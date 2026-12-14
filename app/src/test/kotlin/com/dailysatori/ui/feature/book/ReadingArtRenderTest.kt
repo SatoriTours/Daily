@@ -54,6 +54,8 @@ class ReadingArtRenderTest {
         }
         for (painting in art) {
             compose.runOnIdle { current.value = reading(painting) }
+            compose.onNodeWithText("《小王子》").assertIsDisplayed()
+            compose.onNodeWithText("观点 1 / 10").assertIsDisplayed()
             compose.onNodeWithText("13").assertIsDisplayed()
             compose.onNodeWithText("真正", substring = true).assertIsDisplayed()
             compose.onNodeWithText("上滑阅读").assertIsDisplayed()

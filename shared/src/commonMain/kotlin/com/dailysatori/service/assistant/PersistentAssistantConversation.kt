@@ -83,9 +83,11 @@ class PersistentAssistantConversation(
             val task = turn?.taskId?.let(tasks::getById)
             val actionViews = turnId?.let(actions::list).orEmpty()
             val pendingSchedule = actionViews.any { it.status == "schedule_pending" }
-            val saved = AssistantMessage(message.id, message.role, message.content, message.created_at, turnId, turn?.taskId,
+            val exhausted = turn != null && turn.responseMessageId == null && task?.status == "failed" &&
+                (task.last_error_code == "assistant_budget_exhausted" || settings.assistantBudgetSpent(turn.id))
+            val saved = AssistantMessage(message.id, message.role, message.content, message.created_at, turnId.takeUnless { exhausted }, turn?.taskId,
                 status = if (turn?.requiresResume == true || pendingSchedule) "requires_resume" else if (turn?.responseMessageId != null) "complete" else task?.status ?: "complete",
-                error = task?.last_error_message.orEmpty(), excluded = privacy.isExcluded("chat", message.id.toString()),
+                error = if (exhausted) BUDGET_EXHAUSTED else task?.last_error_message.orEmpty(), excluded = privacy.isExcluded("chat", message.id.toString()),
                 references = turnId?.let(::references).orEmpty(), actions = actionViews,
                 requestStage = if (task?.status == "retrying") "retrying" else when (task?.progress_message) {
                     "等待 AI 请求配额" -> "queued"
@@ -105,7 +107,7 @@ class PersistentAssistantConversation(
     }
 
     private fun references(turnId: Long): List<AssistantReference> = store.rows(
-        "SELECT source_type,source_id,title FROM assistant_reference WHERE turn_id=?", turnId,
+        "SELECT source_type,source_id,title FROM assistant_reference WHERE turn_id=? AND source_type NOT GLOB '@*' ORDER BY rowid", turnId,
     ) { AssistantReference(it.getString(0)!!, it.getString(1)!!, it.getString(2).orEmpty()) }
         .filterNot { privacy.isExcluded(it.source, it.id) }
 
@@ -114,23 +116,18 @@ class PersistentAssistantConversation(
 
     override fun sendWithContext(sessionId: String, clientMessageId: String, content: String,
         explicitContext: com.dailysatori.service.diary.DiaryThoughtChatContext?, includeThoughts: Boolean): AssistantTurn {
+        // Also kick pending raw-SQL imports; indexing never runs on the send path.
+        store.connection.notifyListeners("assistant_feature_work")
         val turn = store.transactionWithResult {
-            val accepted = turns.accept(sessionId, clientMessageId, content, Clock.System.now().toEpochMilliseconds(), TimeZone.currentSystemDefault().id)
+            val accepted = turns.accept(sessionId, clientMessageId, content, Clock.System.now().toEpochMilliseconds(),
+                TimeZone.currentSystemDefault().id, allowLocalLookup = true)
             val context = explicitContext ?: if (includeThoughts) runCatching { contextProvider?.getContext() }.getOrNull() else null
             inputContext.capture(accepted.id, context)
-            accepted
+            if (turns.answerLocally(accepted.id)) requireNotNull(turns.get(accepted.id)) else accepted
         }
-        // Local-only lookup runs before the cloud gate: finding an article needs no model or consent.
-        val localReply = runCatching {
-            AssistantLocalLookup(store.connection, privacy, cloudEnabled = cloudConsent())
-                .answer(sessionId, turn.id, content)
-        }.getOrNull()
-        if (localReply != null && turns.completeLocally(
-                turn.id, localReply.text,
-                localReply.articles.map { AssistantReference("article", it.id.toString(), it.title) },
-            )) {
+        if (turn.responseMessageId != null) {
             store.changed()
-            return requireNotNull(turns.get(turn.id))
+            return turn
         }
         if (!cloudConsent()) {
             store.transaction {
@@ -163,16 +160,21 @@ class PersistentAssistantConversation(
     override fun retry(turnId: Long) {
         val turn = requireNotNull(turns.get(turnId))
         require(turns.input(turn) != null && !privacy.isExcluded("chat", turn.id.toString()))
-        store.transaction {
+        val changed = store.transactionWithResult {
             val task = requireNotNull(tasks.getById(turn.taskId))
-            if (task.status in setOf("queued", "running", "retrying")) return@transaction
+            if (task.status in tasks.activeStatusNames() || !cloudConsent()) return@transactionWithResult false
+            if (turn.responseMessageId == null && (settings.assistantBudgetSpent(turnId) ||
+                    task.last_error_code == "assistant_budget_exhausted")) return@transactionWithResult false
+            if (turn.responseMessageId != null && settings.assistantBudgetSpent(turnId) &&
+                actions.list(turnId).none { it.status == "schedule_pending" })
+                return@transactionWithResult false
             store.exec("UPDATE assistant_turn SET requires_resume=0 WHERE id=?", turnId)
             store.exec("""UPDATE async_task SET status='retrying',run_after_ms=NULL,lease_owner=NULL,lease_until_ms=NULL,
                 finished_at=NULL,last_error_code='',last_error_message='',attempt_count=0 WHERE id=?""".trimIndent(), turn.taskId)
             store.exec("UPDATE assistant_action SET status='planned' WHERE turn_id=? AND status='cancelled' AND target_id IS NULL", turnId)
-            store.exec("""UPDATE async_task SET status='retrying',run_after_ms=NULL,attempt_count=0,finished_at=NULL
-                WHERE status='failed' AND id IN (SELECT task_id FROM assistant_action WHERE turn_id=?)""".trimIndent(), turnId)
+            true
         }
+        if (!changed) return
         store.changed()
         if (cloudConsent() && turn.responseMessageId != null) enqueueIndex(turn.id)
         runCatching { schedule(turn.taskId) }
@@ -186,8 +188,12 @@ class PersistentAssistantConversation(
     }
 
     override fun deleteMessage(messageId: Long) {
+        val taskId = store.rows("SELECT task_id FROM assistant_turn WHERE id=? OR response_message_id=?", messageId, messageId) {
+            it.getLong(0)
+        }.firstOrNull()
         privacy.deleteConversationMessage(messageId)
         store.changed()
+        taskId?.let { runCatching { stopTask(it) } }
     }
 
     override fun deleteSession(sessionId: String) {

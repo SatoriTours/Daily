@@ -56,20 +56,24 @@ internal data class AssistantSource(
     }
 }
 
+private fun latestArticleResult(kind: String) =
+    "(SELECT ar.markdown FROM article_ai_source s JOIN article_ai_result ar ON ar.body_hash=s.body_hash " +
+        "WHERE s.article_id=r.id AND ar.kind='$kind' AND ar.markdown<>'' " +
+        "ORDER BY ar.version DESC, ar.target ASC LIMIT 1)"
+
+// Ordered by the reader's default precedence. Search and focused reads may use every safe variant.
+internal val articleEvidence = linkedMapOf(
+    "translation" to latestArticleResult("translation"),
+    "summary" to latestArticleResult("summary"),
+    "legacy_markdown" to "r.ai_markdown_content",
+    "original" to "r.original_markdown_content",
+    "legacy_summary" to "r.ai_content",
+)
+
 internal val assistantSources = listOf(
     AssistantSource("article", text = "title ai_title content comment status source_type",
         numbers = "id is_favorite pub_date created_at updated_at", search = "title ai_title content comment", content = "content",
-        // Reader-visible text prefers the newest cached translation, then the newest summary, then legacy columns.
-        expressions = mapOf("content" to (
-            "COALESCE(" +
-                "NULLIF((SELECT ar.markdown FROM article_ai_source s JOIN article_ai_result ar ON ar.body_hash=s.body_hash " +
-                "WHERE s.article_id=r.id AND ar.kind='translation' AND ar.markdown<>'' " +
-                "ORDER BY ar.version DESC, ar.target ASC LIMIT 1),'')," +
-                "NULLIF((SELECT ar.markdown FROM article_ai_source s JOIN article_ai_result ar ON ar.body_hash=s.body_hash " +
-                "WHERE s.article_id=r.id AND ar.kind='summary' AND ar.markdown<>'' " +
-                "ORDER BY ar.version DESC, ar.target ASC LIMIT 1),'')," +
-                "NULLIF(r.ai_markdown_content,''),NULLIF(r.original_markdown_content,''),r.ai_content,'')"
-            ))),
+        expressions = mapOf("content" to articleEvidence.values.joinToString(",", "COALESCE(", ",'')") { "NULLIF($it,'')" })),
     AssistantSource("diary", text = "content tags mood", numbers = "id parent_diary_id created_at updated_at",
         search = "content tags", content = "content",
         expressions = mapOf("tags" to "(SELECT p.tags FROM diary_active_tags p WHERE p.diary_id=r.id)")),

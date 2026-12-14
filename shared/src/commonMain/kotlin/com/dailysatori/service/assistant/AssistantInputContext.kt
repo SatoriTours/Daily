@@ -27,6 +27,7 @@ internal class AssistantInputContext(driver: SqlDriver) {
 
     fun prompt(turnId: Long): String {
         val snapshot = runCatching { Json.decodeFromString<Snapshot>(store.text("SELECT context_json FROM assistant_turn WHERE id=?", turnId).orEmpty()) }.getOrNull() ?: return ""
+        if (snapshot.sources.isEmpty() && snapshot.prompt.isBlank()) return ""
         if (snapshot.sources.any { raw(it.type, it.id)?.let(::sha256Hex) != it.version }) return ""
         // Screen-selected context follows the same visibility owner as tool reads.
         if (snapshot.sources.any { !AssistantModelVisibility.sourceVisible(store.connection, it.type, it.id) }) return ""

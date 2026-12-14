@@ -270,7 +270,9 @@ internal class HostSqlCipherDriver(binary: String, database: File) : SqlDriver {
             override fun bindLong(index: Int, long: Long?) { values[index] = long?.toString() ?: "NULL" }
             override fun bindDouble(index: Int, double: Double?) { values[index] = double?.toString() ?: "NULL" }
             override fun bindBoolean(index: Int, boolean: Boolean?) = bindLong(index, boolean?.let { if (it) 1 else 0 })
-            override fun bindBytes(index: Int, bytes: ByteArray?) = error("Unused blob binding")
+            override fun bindBytes(index: Int, bytes: ByteArray?) {
+                values[index] = bytes?.let { "X'${it.toHexString()}'" } ?: "NULL"
+            }
         }
         binders?.invoke(statement)
         var index = 0

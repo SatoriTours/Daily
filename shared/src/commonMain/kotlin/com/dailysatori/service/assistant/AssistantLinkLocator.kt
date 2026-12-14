@@ -8,12 +8,8 @@ import com.dailysatori.service.assistant.data.AssistantModelVisibility
  * "still saving". A prefix of the URL never counts.
  */
 internal fun exactSaveTaskQueued(store: AssistantStore, url: String): Boolean {
-    val key = url.trim().trimEnd('/')
-    return store.text(
-        "SELECT 1 FROM async_task WHERE type = 'save_article' " +
-            "AND status IN ('queued','running','retrying') AND unique_key = ? LIMIT 1",
-        "save_article:" + key,
-    ) != null
+    val db = com.dailysatori.shared.db.DailySatoriDatabase(store.connection)
+    return com.dailysatori.data.repository.AsyncTaskRepository(db).activeArticleSave(url) != null
 }
 
 /** Local identity, bounded title and state of one resolved link handle. */
@@ -127,9 +123,11 @@ internal fun recentTurnReferences(
     turnId: Long,
     limit: Int = 8,
 ): List<AssistantReference> = store.rows(
-    "SELECT source_type,source_id FROM assistant_reference WHERE turn_id IN (" +
-        "SELECT id FROM assistant_turn WHERE session_id=? AND id<? ORDER BY id DESC LIMIT 2) " +
-        "ORDER BY turn_id DESC LIMIT ?",
+    "SELECT source_type,source_id FROM assistant_reference WHERE source_type IN ('article','reminder') AND turn_id IN (" +
+        "SELECT t.id FROM assistant_turn t WHERE t.session_id=? AND t.id<? AND NOT EXISTS (" +
+        "SELECT 1 FROM assistant_memory_exclusion x WHERE x.source_type='chat' AND x.source_id IN " +
+        "(CAST(t.id AS TEXT),CAST(t.response_message_id AS TEXT))) ORDER BY t.id DESC LIMIT 2) " +
+        "ORDER BY turn_id DESC,rowid LIMIT ?",
     sessionId, turnId, limit.toLong(),
 ) { it.getString(0)!! to it.getString(1)!! }
     .mapNotNull { (source, id) -> currentReference(store, source, id) }

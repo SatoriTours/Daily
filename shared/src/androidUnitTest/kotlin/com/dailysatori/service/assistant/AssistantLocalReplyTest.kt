@@ -83,6 +83,126 @@ class AssistantLocalReplyTest {
     }
 
     @Test
+    fun onlyUnconfirmedArticleDispatchIsRepeatedAndTerminalChildWins() = env { env ->
+        var calls = 0
+        val actions = AssistantActionService(env.driver, RepositoryAssistantBusiness(env.driver) { _, _ ->
+            if (++calls == 1) error("failed to schedule")
+        })
+        val turn = env.turns.accept("s", "1", "保存 https://example.com/save/", 1L, "UTC")
+        assertTrue(env.tasks.claimForSerialRun(turn.taskId, "assistant_turn", "owner", Long.MAX_VALUE))
+        val plan = listOf(AssistantActionRequest("article", "保存 [input_link_0]", urlRef = "input_link_0"))
+        val action = actions.submit(turn, "owner", plan).single()
+        assertEquals("schedule_pending", action.status)
+        val child = requireNotNull(action.taskId)
+        assertEquals("save_article:https://example.com/save", env.tasks.getById(child)!!.unique_key)
+        assertEquals("submitted", actions.resume(turn, "owner").single().status)
+        actions.resume(turn, "owner")
+        assertEquals(2, calls)
+        assertTrue(env.tasks.claimForRun(child, "child", Long.MAX_VALUE))
+        env.tasks.finishFailure(child, "offline", "失败")
+        assertEquals("failed", actions.resume(turn, "owner").single().status)
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun legacyAndNormalizedSavesShareOneTaskAndCancellationIsFinal() = env { env ->
+        val url = "https://example.com/legacy"
+        val article = env.articles.recordManualIntake(url)
+        val old = env.tasks.enqueue("save_article", """{"url":"$url/"}""", "save_article:$article")
+        assertTrue(exactSaveTaskQueued(env.store, "$url/"))
+        assertEquals(old, env.tasks.enqueue("save_article", """{"url":"$url"}""", "save_article:$url"))
+        val turn = env.turns.accept("s", "1", "保存 $url/", 1L, "UTC")
+        assertTrue(env.tasks.claimForSerialRun(turn.taskId, "assistant_turn", "owner", Long.MAX_VALUE))
+        val plan = listOf(AssistantActionRequest("article", "保存 [input_link_0]", urlRef = "input_link_0"))
+        assertEquals(old, env.actions.submit(turn, "owner", plan).single().taskId)
+        env.tasks.cancel(old)
+        assertEquals("cancelled", env.actions.list(turn.id).single().status)
+        assertFalse(exactSaveTaskQueued(env.store, url))
+    }
+
+    @Test
+    fun singleSelectionKeepsOriginalListPositionsAndSupportsImplicitComparison() = env { env ->
+        val second = env.articles.insert(url = "https://example.org/a", title = "投资策略", status = "completed")
+        val first = env.articles.insert(url = "https://example.org/b", title = "投资策略", status = "completed")
+        env.store.exec("UPDATE article SET original_markdown_content='正文'")
+        env.conversation.setCloudConsent(true)
+        for (session in listOf("compare", "select")) {
+            env.answer(session, "1", "帮我找一下《投资策略》")
+            val picked = env.answer(session, "2", "第二篇")
+            assertEquals(second.toString(), env.references(picked).single().id)
+        }
+        assertEquals(first.toString(), env.references(env.answer("select", "3", "第一篇")).single().id)
+        val input = "和第一篇比较"
+        val turn = env.conversation.send("compare", "3", input)
+        assertNull(turn.responseMessageId)
+        val lookup = AssistantLocalLookup(env.driver, env.privacy, true)
+        assertEquals(listOf(second, first), lookup.modelTargets(turn, input).map { it.id })
+        env.store.exec("DELETE FROM article WHERE id=?", second)
+        assertTrue(lookup.modelTargets(turn, input).isEmpty())
+        assertTrue(env.references(env.answer("another", "1", input)).isEmpty())
+    }
+
+    @Test
+    fun explicitOtherSourceWinsOverTitleAndQuotedDataIsNotAContentQuestion() = env { env ->
+        env.articles.insert(url = "https://example.org/title", title = "投资策略", status = "completed")
+        val id = env.articles.insert(url = "https://example.org/data", title = "大数据", status = "completed")
+        val marker = env.articles.insert(url = "https://example.org/数据", title = "@article", status = "completed")
+        env.store.exec("UPDATE article SET original_markdown_content='真实正文'")
+        env.conversation.setCloudConsent(true)
+        assertNotHandled(env, "diary", "1", "帮我找一下标题为《投资策略》的日记")
+        assertNotHandled(env, "book", "1", "帮我查一下《投资策略》的读书笔记")
+        assertEquals(id.toString(), env.references(env.answer("article", "1", "帮我找一下《大数据》")).single().id)
+        assertEquals(marker.toString(), env.references(env.answer("link", "1", "https://example.org/数据")).single().id)
+        assertNotHandled(env, "article", "2", "《大数据》这篇具体讲了什么？")
+    }
+
+    @Test
+    fun ordinalUsesDisplayedOrderAndNeverShiftsAfterExclusion() = env { env ->
+        val older = env.articles.insert(url = "https://example.com/a", title = "投资分析", status = "completed")
+        val newer = env.articles.insert(url = "https://example.com/b", title = "投资分析", status = "completed")
+        env.store.exec("UPDATE article SET original_markdown_content='正文'")
+        env.conversation.setCloudConsent(true)
+        val found = env.answer("s", "1", "帮我找一下《投资分析》")
+        assertTrue(env.reply(found).indexOf("article/$newer") < env.reply(found).indexOf("article/$older"))
+        val clarify = env.answer("s", "2", "这篇具体讲了什么？")
+        assertTrue(env.reply(clarify).contains("选择"))
+        env.privacy.exclude("article", newer.toString())
+        val first = env.answer("s", "3", "第一篇讲了什么？")
+        assertTrue(env.references(first).isEmpty())
+        val cross = env.answer("other", "4", "第二篇讲了什么？")
+        assertTrue(env.references(cross).isEmpty())
+    }
+
+    @Test
+    fun articleLookupRequiresArticleIntentAndStripsParticles() = env { env ->
+        assertNotHandled(env, "s", "1", "帮我查一下上周的日记")
+        assertNotHandled(env, "s", "1b", "帮我查一下提到“香山”的日记")
+        assertNotHandled(env, "s", "1c", "帮我查一下提到“投资文章”的日记")
+        val id = env.articles.insert(url = "https://example.com/i", title = "投资心得", status = "completed")
+        val found = env.answer("s", "2", "帮我找一下关于投资的文章")
+        assertEquals(listOf(id.toString()), env.references(found).map { it.id })
+        env.store.exec("UPDATE article SET original_markdown_content='有关定投回撤的经验'")
+        val byBody = env.answer("s", "3", "帮我找一下关于定投回撤的文章")
+        assertEquals(listOf(id.toString()), env.references(byBody).map { it.id })
+    }
+
+    @Test
+    fun localFollowUpCannotOvertakeQueuedQuestion() = env { env ->
+        env.conversation.setCloudConsent(true)
+        val first = env.conversation.send("s", "1", "投资的风险有哪些？")
+        val follow = env.conversation.send("s", "2", "这篇具体讲了什么？")
+        assertNull(follow.responseMessageId)
+        assertEquals(first.taskId, env.tasks.assistantSessionBlocker(follow.taskId))
+        env.conversation.cancel(first.id)
+        val handler = AssistantTurnTaskHandler(env.turns, env.tasks) { error("本机可答，不应调用模型") }
+        val runner = com.dailysatori.service.asynctask.AsyncTaskRunner(env.tasks,
+            com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry(listOf(handler)))
+        runner.run(follow.taskId)
+        assertTrue(env.reply(follow).contains("没有找到"))
+        assertEquals("succeeded", env.tasks.getById(follow.taskId)!!.status)
+    }
+
+    @Test
     fun titleLookupFindsTheSameArticleAndLooksItUpAgainByPronoun() = env { env ->
         val id = env.articles.insert(url = "https://example.com/amber", title = "State of AI, 2026", status = "completed")
         env.driver.execute(null, "UPDATE article SET original_markdown_content='夹具正文' WHERE id=$id", 0)

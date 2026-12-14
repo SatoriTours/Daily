@@ -17,10 +17,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/**
- * First read-only slice. This is not a durable turn scheduler and deliberately offers no business writes.
- * UI/background adoption waits for the durable-turn/action integration rather than silently losing old capabilities.
- */
+internal class AssistantConfigurationException : IllegalStateException("AI 服务未配置，请配置后再重试，原始输入已保存")
+
+/** Model generation only; the durable scheduler owns completion and business actions. */
 class KoogReadOnlyAssistant(
     private val ai: AiService,
     private val configs: AiConfigService,
@@ -33,6 +32,10 @@ class KoogReadOnlyAssistant(
     private val transformInput: (String) -> String = { it },
     private val checkpointFactory: ((String) -> PersistenceStorageProvider<Unit>)? = null,
     private val onPartial: (suspend (String) -> Unit)? = null,
+    private val onHistoryReplies: (List<String>) -> Unit = {},
+    private val includeHistory: Boolean = true,
+    private val selectOnly: ((kotlinx.serialization.json.JsonObject) -> String)? = null,
+    private val verifyLocalAnswer: ((String) -> String)? = null,
     private val ensureAuthority: () -> Unit = {},
 ) {
     private val turns = Mutex()
@@ -56,13 +59,19 @@ class KoogReadOnlyAssistant(
             ?: throw CancellationException("原始输入不存在")
         val config = configs.getConfig(AiPurpose.INTERACTIVE)
             ?.takeIf { it.api_address.isNotBlank() && it.api_token.isNotBlank() && it.model_name.isNotBlank() }
-            ?: throw IllegalStateException("AI 服务未配置，原始输入已保存")
-        val context = boundedHistory(sessionId, inputId)
+            ?: throw AssistantConfigurationException()
+        val context = if (includeHistory) boundedHistory(sessionId, inputId) else emptyList()
+        onHistoryReplies(context.filter { it.role == "assistant" }.map { it.id })
         val contextHash = sha256Hex(modePrompt + config.provider + config.model_name + config.api_address +
             sha256Hex(input) + context.joinToString { "${it.id}:${it.role}:${sha256Hex(it.content)}" })
-        val checkpoints = checkpointFactory?.invoke(contextHash)
+        val checkpoints = checkpointFactory?.invoke(when {
+            selectOnly != null -> "bound-local-v3:$contextHash"
+            verifyLocalAnswer != null -> "verified-local-v10:$contextHash"
+            else -> contextHash
+        })
         val agent = AIAgent<String, String>(
-            promptExecutor = KoogAiPromptExecutor(ai, config, data::redact, onPartial, data::streamRedactor),
+            promptExecutor = KoogAiPromptExecutor(ai, config, data::redact, onPartial, data::streamRedactor,
+                verifyLocalAnswer = verifyLocalAnswer, selectOnly = selectOnly),
             strategy = if (checkpoints != null) assistantKoogStrategy() else singleRunStrategy(parallelTools = false),
             agentConfig = AIAgentConfig(
                 prompt = prompt("daily-assistant") {

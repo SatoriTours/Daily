@@ -5,7 +5,9 @@ import com.dailysatori.data.repository.ReminderAiBatchRepository
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ReminderRepository
 import com.dailysatori.core.navigation.ReminderAiBatchRoute
+import com.dailysatori.service.asynctask.AsyncTaskExecutionLease
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
+import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.AsyncTaskRunOutcome
@@ -24,6 +26,7 @@ import com.dailysatori.service.reminder.ReminderProfileSnapshot
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDate
@@ -266,6 +269,140 @@ class ReminderAiParseTaskHandlerTest {
             assertEquals(ReminderAiBatchStatus.PARSE_FAILED, batches.getBatch(batch.id)?.status)
             assertEquals("keep this input", batches.getBatch(batch.id)?.originalInput)
         }
+    }
+
+    @Test
+    fun timeoutBeforeHandlerConsumesEachLeasedAttempt() = verifyTimeouts(emptySet())
+
+    @Test
+    fun timeoutAfterMarkRunningDoesNotConsumeTwice() = verifyTimeouts(setOf(1, 2, 3))
+
+    @Test
+    fun timeoutBeforeHandlerAfterEarlierMarkRunningUsesCurrentAttempt() = verifyTimeouts(setOf(1, 3))
+
+    private fun verifyTimeouts(enterHandler: Set<Int>) = withDatabase { database, driver ->
+        val batches = ReminderAiBatchRepository(database)
+        val tasks = AsyncTaskRepository(database)
+        val input = "明天取件\n后天还书"
+        val batch = batches.enqueueOrReuse(input, TimeZone.UTC, LocalDate(2026, 9, 2))
+        val notifier = RecordingNotifier()
+        val remote = RecordingRemote("[]")
+        val handler = ReminderAiParseTaskHandler(batches, remote, fixedBatchCodec(), FixedClock, notifier)
+        val taskId = tasks.enqueue(handler.type, reminderAiParseTaskPayloadJson(batch.id), maxAttempts = 5)
+        var run = 0
+        val interrupted = object : AsyncTaskHandler by handler {
+            override suspend fun execute(taskId: Long, payloadJson: String, checkpointJson: String,
+                reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult {
+                // Trigger the runner's timeout path without depending on a scheduler or a wall-clock race.
+                if (++run !in enterHandler) withTimeout(0L) { error("must not enter handler") }
+                return handler.execute(taskId, payloadJson, checkpointJson, object : AsyncTaskProgressReporter by reporter {
+                    override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
+                        assertEquals(run.toLong(), batches.getBatch(batch.id)?.attemptCount)
+                        withTimeout(0L) { error("must not pass first progress report") }
+                    }
+                })
+            }
+        }
+        val now = FixedClock.now().toEpochMilliseconds()
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(interrupted)), nowMs = { now })
+        for ((index, wait) in listOf(30_000L, 120_000L).withIndex()) {
+            assertEquals(AsyncTaskRunOutcome.RetryScheduled, runner.run(taskId))
+            assertEquals(now + wait, tasks.getById(taskId)?.run_after_ms)
+            assertEquals(index + 1L, tasks.getById(taskId)?.attempt_count)
+            assertEquals(index + 1L, batches.getBatch(batch.id)?.attemptCount)
+            assertTrue(notifier.failed.isEmpty())
+            makeRunnable(driver, taskId)
+        }
+        assertEquals(AsyncTaskRunOutcome.Failed, runner.run(taskId))
+        assertEquals("failed", tasks.getById(taskId)?.status)
+        val failed = requireNotNull(batches.getBatch(batch.id))
+        assertEquals(3L, failed.attemptCount)
+        assertEquals(ReminderAiBatchStatus.PARSE_FAILED, failed.status)
+        assertEquals(input, failed.originalInput)
+        assertEquals(listOf(batch.id), notifier.failed)
+        assertEquals(0, remote.calls)
+    }
+
+    @Test
+    fun interruptedAttemptIsReusedAfterTakeoverAndStaleTimeoutCannotFailBatch() = withDatabase { database, _ ->
+        val batches = ReminderAiBatchRepository(database)
+        val tasks = AsyncTaskRepository(database)
+        val batch = batches.enqueueOrReuse("keep original", TimeZone.UTC, LocalDate(2026, 9, 2))
+        val payload = reminderAiParseTaskPayloadJson(batch.id)
+        val handler = ReminderAiParseTaskHandler(batches, RecordingRemote(IllegalStateException("timeout")), fixedBatchCodec(), FixedClock)
+        val id = tasks.enqueue(handler.type, payload, maxAttempts = 5)
+        fun reporter(owner: String) = object : AsyncTaskProgressReporter by RecordingReporter() {
+            override val executionLease = AsyncTaskExecutionLease(id, owner)
+        }
+        assertTrue(tasks.claimForRun(id, "old", 1L))
+        assertTrue(batches.markRunning(batch.id, id, 1))
+        tasks.markExpiredRunningForRetry(2L)
+        assertTrue(tasks.claimForRun(id, "new", Long.MAX_VALUE))
+        val retry = assertIs<AsyncTaskExecutionResult.RetryableFailure>(handler.execute(id, payload, "", reporter("new")))
+        assertEquals(FixedClock.now().toEpochMilliseconds() + 30_000L, retry.retryAfterMs)
+        assertEquals(1L, batches.getBatch(batch.id)?.attemptCount)
+        tasks.markRetry(id, retry.code, retry.message, 0L)
+        assertTrue(tasks.claimForRun(id, "third", Long.MAX_VALUE))
+        handler.onExecutionTimeout(id, payload, "", reporter("old"))
+        assertEquals(1L, batches.getBatch(batch.id)?.attemptCount)
+        tasks.cancel(id)
+        handler.onExecutionTimeout(id, payload, "", reporter("third"))
+        assertEquals(1L, batches.getBatch(batch.id)?.attemptCount)
+        assertEquals(ReminderAiBatchStatus.RUNNING, batches.getBatch(batch.id)?.status)
+    }
+
+    @Test
+    fun cancellationAtFinalTimeoutReportCannotCommitFailure() = withDatabase { database, _ ->
+        val batches = ReminderAiBatchRepository(database)
+        val tasks = AsyncTaskRepository(database)
+        val batch = batches.enqueueOrReuse("原输入", TimeZone.UTC, LocalDate(2026, 9, 2))
+        val notifier = RecordingNotifier()
+        val handler = ReminderAiParseTaskHandler(batches, RecordingRemote("[]"), fixedBatchCodec(), FixedClock, notifier)
+        val payload = reminderAiParseTaskPayloadJson(batch.id)
+        val id = tasks.enqueue(handler.type, payload, maxAttempts = 5)
+        for (index in 1..2) {
+            assertTrue(tasks.claimForRun(id, "owner-$index", Long.MAX_VALUE))
+            tasks.markRetry(id, "timeout", "", 0L)
+        }
+        assertTrue(tasks.claimForRun(id, "last", Long.MAX_VALUE))
+        assertTrue(batches.markRunning(batch.id, id, 3))
+        handler.onExecutionTimeout(id, payload, "", object : AsyncTaskProgressReporter {
+            override val executionLease = AsyncTaskExecutionLease(id, "last")
+            override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
+                tasks.cancel(id)
+            }
+        })
+        assertEquals("cancelled", tasks.getById(id)?.status)
+        assertEquals(ReminderAiBatchStatus.RUNNING, batches.getBatch(batch.id)?.status)
+        assertTrue(notifier.failed.isEmpty())
+    }
+
+    @Test
+    fun timeoutAfterThirdFailureWasPersistedKeepsTaskFailed() = withDatabase { database, _ ->
+        val batches = ReminderAiBatchRepository(database)
+        val tasks = AsyncTaskRepository(database)
+        val batch = batches.enqueueOrReuse("保留原文", TimeZone.UTC, LocalDate(2026, 9, 2))
+        val notifier = RecordingNotifier()
+        val handler = ReminderAiParseTaskHandler(batches, RecordingRemote(IllegalStateException("timeout")),
+            fixedBatchCodec(), FixedClock, notifier)
+        val id = tasks.enqueue(handler.type, reminderAiParseTaskPayloadJson(batch.id), maxAttempts = 5)
+        for (index in 1..2) {
+            assertTrue(tasks.claimForRun(id, "owner-$index", Long.MAX_VALUE))
+            tasks.markRetry(id, "timeout", "", 0L)
+        }
+        val interrupted = object : AsyncTaskHandler by handler {
+            override suspend fun execute(taskId: Long, payloadJson: String, checkpointJson: String,
+                reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult {
+                assertIs<AsyncTaskExecutionResult.PermanentFailure>(handler.execute(taskId, payloadJson, checkpointJson, reporter))
+                return withTimeout(0L) { error("cannot return the result before timeout") }
+            }
+        }
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(interrupted)))
+        assertEquals(AsyncTaskRunOutcome.Failed, runner.run(id))
+        assertEquals("failed", tasks.getById(id)?.status)
+        assertEquals(ReminderAiBatchStatus.PARSE_FAILED, batches.getBatch(batch.id)?.status)
+        assertEquals(3L, batches.getBatch(batch.id)?.attemptCount)
+        assertEquals(listOf(batch.id), notifier.failed)
     }
 
     private fun withRepository(block: suspend (ReminderAiBatchRepository) -> Unit) = withDatabase { database, _ ->

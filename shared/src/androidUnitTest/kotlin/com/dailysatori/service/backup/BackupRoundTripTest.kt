@@ -25,6 +25,131 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class BackupRoundTripTest {
+    @Test fun transferRetainsOnlyRssSecretsAndRejectsMixedCredentialsOnImport() = runBlocking {
+        withVerificationFixture { files, sender, old ->
+            val x = """{"rss_url":"https://feed.test/x","rss_token":"private-x"}"""
+            val github = """{"github_rss_url":"https://feed.test/gh","github_rss_token":"private-g"}"""
+            fun mixed(value: String) = value.dropLast(1) + ""","access_token":"oauth","cookie":"session"}"""
+            withDatabase(files.getDatabasePath()) { d ->
+                for ((provider, auth) in listOf("x" to x, "github" to github)) {
+                    d.execute(null, """INSERT INTO external_favorite_source(provider,display_name,account_id,
+                        auth_json,config_json,created_at,updated_at) VALUES(?, 'name', 'account', ?, '{"transport":"rss"}',1,1)""", 2) {
+                        bindString(0, provider); bindString(1, mixed(auth))
+                    }
+                }
+            }
+            val out = old.parentFile.parentFile.resolve("rss").apply { mkdir() }
+            sender.exportTransfer(out.path)
+            withDatabase(out.resolve(DatabaseConfig.name).path) { d ->
+                assertEquals(listOf(x, github), com.dailysatori.service.migration.DatabaseSchemaInventory.strings(d,
+                    "SELECT auth_json FROM external_favorite_source WHERE enabled=1 ORDER BY id"))
+                val data = BackupDatabaseData(d)
+                data.transferCopy(DeviceCipher("target"), true)
+                for ((provider, auth) in listOf("x" to x, "github" to github)) {
+                    val other = if (provider == "x") github else x
+                    for (invalid in listOf(mixed(auth), other, auth.replace("https://", "file://"))) {
+                        d.execute(null, "UPDATE external_favorite_source SET auth_json=? WHERE provider=?", 2) {
+                            bindString(0, invalid); bindString(1, provider)
+                        }
+                        assertFails { data.transferCopy(DeviceCipher("target"), true) }
+                    }
+                    d.execute(null, "UPDATE external_favorite_source SET auth_json=? WHERE provider=?", 2) {
+                        bindString(0, auth); bindString(1, provider)
+                    }
+                }
+            }
+            withDatabase(files.getDatabasePath()) { d ->
+                assertEquals(listOf(mixed(x), mixed(github)), com.dailysatori.service.migration.DatabaseSchemaInventory.strings(d,
+                    "SELECT auth_json FROM external_favorite_source ORDER BY id"))
+            }
+        }
+    }
+
+    @Test fun transferRecordsMissingHistoricalImageButNotLostMediaOrRecording() = runBlocking {
+        withVerificationFixture { files, service, old ->
+            fun dir(name: String) = old.parentFile.parentFile.resolve(name).apply { mkdirs() }
+            val complete = dir("complete")
+            val full = service.exportTransfer(complete.path)
+            complete.resolve("diary_images/photo.jpg").delete()
+            assertFails { service.prepareTransfer(complete.path, full) }
+            File(files.getAppDataDir(), "diary_images/photo.jpg").delete()
+            val content = dir("historical")
+            val counts = service.exportTransfer(content.path)
+            assertEquals(1L, counts["missing"])
+            val modified = dir("forged")
+            assertTrue(content.copyRecursively(modified))
+            val forged = modified.resolve("manifest.json")
+            val original = Json.decodeFromString<BackupManifest>(forged.readText())
+            forged.writeText(Json.encodeToString(original.copy(missingImages = listOf("diary_images/other.jpg"))))
+            assertFails { service.prepareTransfer(forged.parent, counts) }
+            val wrong = dir("miscount")
+            content.copyRecursively(wrong)
+            assertFails { service.prepareTransfer(wrong.path, counts + ("diary" to 99L)) }
+            val ready = File(service.prepareTransfer(content.path, counts))
+            assertTrue(ready.resolve("app_data/diary/audio/23/voice.m4a").isFile)
+            assertFalse(ready.resolve("app_data/diary_images/photo.jpg").exists())
+            File(files.getAppDataDir(), "diary/audio/23/voice.m4a").delete()
+            assertFails { service.exportTransfer(dir("lost-audio").path) }
+        }
+    }
+
+    @Test fun transferProtectsConfiguredDevicesButNotFreshInstallOrTransientSessions() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { d ->
+            DailySatoriDatabase.Schema.create(d)
+            val data = BackupDatabaseData(d)
+            val settings = SettingRepository(DailySatoriDatabase(d))
+            settings.upsert(SettingKeys.schemaVersion, DatabaseConfig.currentSchemaVersion.toString())
+            settings.upsert("web_server_token", "temporary")
+            settings.upsert("phone_assistant.notification_sessions", "{}")
+            assertFalse(data.hasTransferContent())
+            settings.upsert("phone_assistant.sms", """{"enabled":true,"cloud":true}""")
+            settings.upsert("sms_reminder.cloud_allowed", "true")
+            assertTrue(data.hasTransferContent())
+            data.transferCopy(DeviceCipher("local"), false)
+            assertNull(settings.get("phone_assistant.sms"))
+            assertNull(settings.get("sms_reminder.cloud_allowed"))
+            assertNull(settings.get("phone_assistant.notification_sessions"))
+            settings.upsert("openai_token", "private-test-fixture")
+            assertTrue(data.hasTransferContent())
+        }
+    }
+
+    @Test fun transferRoundTripWithoutBackupSetupPreservesLocalPasswordAndDirectory() = runBlocking {
+        withVerificationFixture { files, _, old ->
+            val root = old.parentFile.parentFile
+            withDatabase(files.getDatabasePath()) { d ->
+                d.execute(null, "INSERT INTO session(session_id,last_accessed_at,created_at,updated_at) VALUES('browser',1,1,1)", 0)
+                SettingRepository(DailySatoriDatabase(d)).upsert("web_server_token", "private")
+            }
+            val sender = service(files, old.parentFile, DeviceCipher("source"), """{"records":[{"title":"policy"}]}""", false)
+            val out = root.resolve("export").apply { mkdirs() }
+            val preview = sender.exportTransfer(out.path)
+            assertTrue(preview.getValue("diary") > 0)
+            withDatabase(out.resolve(DatabaseConfig.name).path) { d ->
+                assertEquals(listOf("0"), com.dailysatori.service.migration.DatabaseSchemaInventory.strings(d, "SELECT COUNT(*) FROM session"))
+                assertNull(SettingRepository(DailySatoriDatabase(d)).get("web_server_token"))
+            }
+            withDatabase(files.getDatabasePath()) { d ->
+                assertEquals("private", SettingRepository(DailySatoriDatabase(d)).get("web_server_token"))
+            }
+            val target = DiskFiles(root.resolve("target"))
+            val cipher = DeviceCipher("target")
+            target.password.writeText("local-password")
+            val receiver = service(target, old.parentFile, cipher, "")
+            val audio = out.resolve("diary/audio/23/voice.m4a")
+            audio.appendText("corrupt")
+            assertFails { receiver.prepareTransfer(out.path, preview) }
+            assertFalse(target.pending.exists())
+            audio.writeText("voice bytes")
+            receiver.commitTransfer(receiver.prepareTransfer(out.path, preview))
+            target.applyTransfer()
+            assertEquals("local-password", target.password.readText())
+            assertTrue(cipher.decrypt(target.life.resolve("archive.json.enc").readText()).contains("policy"))
+            withDatabase(target.getDatabasePath()) { d ->
+                assertEquals(old.parentFile.path, SettingRepository(DailySatoriDatabase(d)).get(SettingKeys.backupDir))
+            }
+        }
+    }
     @Test fun physical44RetirementSurvivesRebackupAndRestoreAfterDeletingSourceDevice()=runBlocking {
         var time=Instant.parse("2026-10-30T00:00:00Z").toEpochMilliseconds()
         val clock=object:Clock { override fun now()=Instant.fromEpochMilliseconds(time.also { time+=60_000 }) }
@@ -698,12 +823,104 @@ class BackupRoundTripTest {
         assertTrue(File(files.getCacheDir()).listFiles().orEmpty().isEmpty())
     }
 
-    private suspend fun withVerificationFixture(clock: Clock = Clock.System, block: suspend (DiskFiles, BackupService, File) -> Unit) {
+    private fun addDerivedRows(driver: JdbcSqliteDriver) {
+        driver.execute(null, "INSERT INTO assistant_vector_owner VALUES(1,'private-generation','private-model',2,99)", 0)
+        driver.execute(null, """INSERT INTO assistant_vector_record(id,source,record_id,version,signature,position,ready)
+            VALUES(71,'diary','23',1,'private-digest',1,0)""", 0)
+        driver.execute(null, """INSERT INTO assistant_vector_segment VALUES(71,'content',0,'hash',x'1122'),
+            (98,'title',0,'orphan',CAST('vector-only-sentinel' AS BLOB))""", 0)
+        driver.execute(null, "INSERT INTO assistant_feature_cursor(source,last_key) VALUES('diary',23)", 0)
+        driver.execute(null, """INSERT INTO assistant_feature_posting(version,field_no,position,dimension,weight)
+            SELECT version,0,0,7,89 FROM assistant_feature_work WHERE source='diary' AND record_id='23'""", 0)
+    }
+
+    private fun assertDerivedRows(driver: JdbcSqliteDriver, dirty: Boolean) {
+        val db = com.dailysatori.service.assistant.AssistantStore(driver)
+        for ((table, count) in mapOf("owner" to 1, "record" to 1, "segment" to 2))
+            assertEquals(if (dirty) count.toString() else "0", db.text("SELECT count(*) FROM assistant_vector_$table"), table)
+        assertEquals("23", db.text("SELECT last_key FROM assistant_feature_cursor WHERE source='diary'"))
+        assertEquals("1", db.text("SELECT count(*) FROM assistant_feature_posting WHERE dimension=7 AND weight=89"))
+        assertEquals("journal entry", db.text("SELECT content FROM diary WHERE id=23"))
+        assertEquals("3", db.text("SELECT count(*) FROM sqlite_master WHERE name IN ('assistant_vector_invalidate','assistant_vector_purge','assistant_vector_page')"))
+    }
+
+    @Test fun vectorArchiveIsCleanWithoutTouchingLiveDatabaseOrAttachments() = runBlocking {
+        withVerificationFixture(seedVectors = true) { files, service, backup ->
+            val source = File(files.getDatabasePath())
+            val original = source.readBytes()
+            withDatabase(source.path) { assertDerivedRows(it, true) }
+            rewriteBackup(backup) { dir ->
+                withDatabase(dir.resolve(DatabaseConfig.name).path) { assertDerivedRows(it, false) }
+                assertEquals("voice bytes", dir.resolve("diary/audio/23/voice.m4a").readText())
+                assertEquals("photo bytes", dir.resolve("diary_images/photo.jpg").readText())
+            }
+            assertEquals(BackupVerificationStatus.PASSED, service.verifyLatestBackup("correct horse battery").status)
+            assertContentEquals(original, source.readBytes())
+            withDatabase(source.path) { assertDerivedRows(it, true) }
+        }
+    }
+
+    @Test fun vectorBearingLegacyArchiveIsPreparedOnlyInIsolation() = runBlocking {
+        withVerificationFixture { files, service, backup ->
+            rewriteBackup(backup) { dir -> withDatabase(dir.resolve(DatabaseConfig.name).path, ::addDerivedRows) }
+            val bytes = backup.readBytes()
+            val live = File(files.getDatabasePath()).readBytes()
+            assertEquals(BackupVerificationStatus.PASSED, service.verifyLatestBackup("correct horse battery").status)
+            assertContentEquals(bytes, backup.readBytes())
+            assertContentEquals(live, File(files.getDatabasePath()).readBytes())
+            assertTrue(service.restoreFile(backup.path, "correct horse battery"), service.lastMessage.value)
+            withDatabase(files.getDatabasePath()) { assertDerivedRows(it, false) }
+            assertContentEquals(bytes, backup.readBytes())
+        }
+    }
+
+    @Test fun vectorAbsentV67MigratesBeforeCleanAndKeepsOldRecords() = runBlocking {
+        withVerificationFixture { files, service, backup ->
+            rewriteBackup(backup) { dir -> withDatabase(dir.resolve(DatabaseConfig.name).path) { driver ->
+                driver.execute(null, "DROP TRIGGER assistant_vector_invalidate", 0)
+                for (table in listOf("owner", "record", "segment")) driver.execute(null, "DROP TABLE assistant_vector_$table", 0)
+                driver.execute(null, "UPDATE setting SET value='67' WHERE key='schema_version'", 0)
+            } }
+            assertEquals(BackupVerificationStatus.PASSED, service.verifyLatestBackup("correct horse battery").status)
+            assertTrue(service.restoreFile(backup.path, "correct horse battery"))
+            withDatabase(files.getDatabasePath()) {
+                val db = com.dailysatori.service.assistant.AssistantStore(it)
+                assertEquals("68", db.text("SELECT value FROM setting WHERE key='schema_version'"))
+                assertEquals("0", db.text("SELECT count(*) FROM assistant_vector_segment"))
+                assertEquals("journal entry", db.text("SELECT content FROM diary WHERE id=23"))
+            }
+        }
+    }
+
+    @Test fun vectorCleanupFailureCannotPublishOrInstallAnUncleanArchive() = runBlocking {
+        withVerificationFixture { files, service, backup ->
+            fun blockDelete(driver: JdbcSqliteDriver) {
+                addDerivedRows(driver)
+                driver.execute(null, """CREATE TRIGGER refuse_vector_delete BEFORE DELETE ON assistant_vector_segment
+                    BEGIN SELECT RAISE(ABORT,'test failure'); END""", 0)
+            }
+            withDatabase(files.getDatabasePath(), ::blockDelete)
+            val source = File(files.getDatabasePath()).readBytes()
+            val previous = backup.readBytes()
+            assertFalse(service.backupNow())
+            assertContentEquals(previous, backup.readBytes())
+            assertEquals(listOf(backup), backup.parentFile.listFiles()!!.toList())
+            rewriteBackup(backup) { dir -> withDatabase(dir.resolve(DatabaseConfig.name).path, ::blockDelete) }
+            assertVerificationFailure(files, service, BackupVerificationStage.PREPARING)
+            assertFalse(service.restoreFile(backup.path, "correct horse battery"))
+            assertContentEquals(source, File(files.getDatabasePath()).readBytes())
+            assertFalse(files.pending.exists())
+        }
+    }
+
+    private suspend fun withVerificationFixture(clock: Clock = Clock.System, seedVectors: Boolean = false,
+        block: suspend (DiskFiles, BackupService, File) -> Unit) {
         val root = Files.createTempDirectory("verify-round-trip").toFile()
         try {
             val files = DiskFiles(root.resolve("source"))
             val cipher = DeviceCipher("source")
             seedDatabase(files, cipher)
+            if (seedVectors) withDatabase(files.getDatabasePath(), ::addDerivedRows)
             files.writeFile("${files.getAppDataDir()}/diary/audio/23/voice.m4a", "voice bytes".toByteArray())
             files.writeFile("${files.getAppDataDir()}/diary_images/photo.jpg", "photo bytes".toByteArray())
             val backups = root.resolve("backups").apply { mkdirs() }
@@ -984,13 +1201,27 @@ class BackupRoundTripTest {
         }
         // JDBC exercises archive/storage semantics only; native encryption has separate host probes.
         val secrets = object : BackupDatabaseAccess {
+            override fun exportTransferSnapshot(databasePath: String) = exportSnapshot(databasePath).also {
+                withDatabase(databasePath) { BackupDatabaseData(it).transferCopy(cipher, false) }
+            }
+            override fun importTransferSnapshot(databasePath: String, key: DatabaseKey) = key.also {
+                withDatabase(databasePath) { BackupDatabaseData(it).transferCopy(cipher, true) }
+            }
             override fun exportSnapshot(databasePath: String): DatabaseKey {
                 files.createDatabaseSnapshot(databasePath)
-                withDatabase(databasePath) { SecretFieldProcessor(it, cipher).decryptLegacyFields() }
+                withDatabase(databasePath) {
+                    SecretFieldProcessor(it, cipher).decryptLegacyFields()
+                    val copy = BackupDatabaseData(it)
+                    if (copy.hasVectorState()) copy.stripVectorState()
+                }
                 return DatabaseKey.fromHex("ab".repeat(32))
             }
             override fun prepareRestoredDatabase(databasePath: String, key: DatabaseKey?): DatabaseKey {
-                withDatabase(databasePath) { BackupDatabaseData(it).prepareSecrets(cipher) }
+                withDatabase(databasePath) {
+                    val copy = BackupDatabaseData(it)
+                    copy.prepareSecrets(cipher)
+                    if (copy.hasVectorState()) copy.stripVectorState()
+                }
                 return key ?: DatabaseKey.fromHex("cd".repeat(32))
             }
             override fun wrapRestoredKey(key: DatabaseKey) = cipher.encrypt(key.portableJson()).toByteArray()
@@ -1047,6 +1278,7 @@ class BackupRoundTripTest {
         override fun fileSize(path: String) = manager.fileSize(path)
         override fun sha256(path: String) = manager.sha256(path)
         override fun stageRestore(directory: String) = installer.stage(File(directory))
+        fun applyTransfer() = installer.applyPending()
         override fun deleteFile(path: String) = manager.deleteFile(path)
         override fun exists(path: String) = manager.exists(path)
         override fun listFiles(path: String) = manager.listFiles(path)

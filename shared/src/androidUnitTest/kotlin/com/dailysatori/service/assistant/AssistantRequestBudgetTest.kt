@@ -12,6 +12,30 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class AssistantRequestBudgetTest {
+    @Test fun exhaustedTurnCannotBeRescheduledButNewQuestionHasItsOwnBudget() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val tasks = AsyncTaskRepository(db)
+            val scheduled = mutableListOf<Long>()
+            val actions = AssistantActionService(driver, RepositoryAssistantBusiness(driver) { _, _ -> })
+            val chat = PersistentAssistantConversation(driver, actions, AssistantMemoryService(driver), scheduled::add)
+            chat.setCloudConsent(true)
+            val turn = chat.send("s", "1", "问题")
+            assertTrue(tasks.claimForSerialRun(turn.taskId, "assistant_turn", "owner", Long.MAX_VALUE))
+            val budget = AssistantRequestBudget(driver, turn, "owner")
+            repeat(6) { budget.beforeSend() }
+            tasks.finishFailure(turn.taskId, "assistant_budget_exhausted", "上限")
+            chat.retry(turn.id)
+            assertEquals(listOf(turn.taskId), scheduled)
+            assertEquals("failed", tasks.getById(turn.taskId)!!.status)
+            val fresh = chat.send("s", "2", "仅回答问题")
+            assertTrue(tasks.claimForSerialRun(fresh.taskId, "assistant_turn", "new", Long.MAX_VALUE))
+            AssistantRequestBudget(driver, fresh, "new").beforeSend()
+            assertEquals("6", SettingRepository(db).get("assistant.ai.requests.${turn.id}"))
+        }
+    }
+
     @Test fun aLongProcessPauseCannotPublishAnExpiredResponse() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)

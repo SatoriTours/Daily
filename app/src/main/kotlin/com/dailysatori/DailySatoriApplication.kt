@@ -104,7 +104,18 @@ open class DailySatoriApplication : Application() {
             // Bootstrap already migrates/repairs and validates the installed schema, before DI.
             // Running DatabaseMigration again scans the same columns, identities and foreign keys.
             startupStep("task_recovery") {
-                get<AsyncTaskScheduler>(AsyncTaskScheduler::class.java).recoverAfterProcessStart()
+                val notice = noBackupFilesDir.resolve("transfer-notice")
+                if (notice.isFile && notice.readText().endsWith(":success")) {
+                    // Workers await Ready. Cancel old row identities before a new DB can reuse them.
+                    androidx.work.WorkManager.getInstance(this).cancelAllWork().result.get(30, java.util.concurrent.TimeUnit.SECONDS)
+                    com.dailysatori.core.reminder.ExactAlarmReminderScheduler(this,
+                        getSystemService(android.app.AlarmManager::class.java)).cancelBeforeTransfer()
+                    getSystemService(android.app.NotificationManager::class.java).cancelAll()
+                    getSharedPreferences("article_processing_pending", MODE_PRIVATE).edit().clear().commit()
+                    get<com.dailysatori.core.reminder.ReminderCoordinator>(
+                        com.dailysatori.core.reminder.ReminderCoordinator::class.java).recomputeAll()
+                }
+                if (!backgroundHeld()) get<AsyncTaskScheduler>(AsyncTaskScheduler::class.java).recoverAfterProcessStart()
             }
             startupStep("translations_language") {
                 val i18n = get<I18nService>(I18nService::class.java)
@@ -113,6 +124,16 @@ open class DailySatoriApplication : Application() {
             }
             startupStep("translations_assets") {
                 I18nInitializer.loadTranslations(this, get<I18nService>(I18nService::class.java))
+                val notice = noBackupFilesDir.resolve("transfer-notice")
+                if (notice.isFile) {
+                    val outcome = notice.readText()
+                    startupNotice = get<I18nService>(I18nService::class.java).t("transfer." + when (outcome) {
+                        "receive:success" -> "success"
+                        "undo:success" -> "restored"
+                        else -> "failed"
+                    })
+                    check(notice.delete())
+                }
             }
         } catch (failure: Exception) {
             try { driver?.close() } finally { stopKoin() }
@@ -138,7 +159,13 @@ open class DailySatoriApplication : Application() {
         }
     }
 
+    private fun backgroundHeld() = get<SettingRepository>(SettingRepository::class.java)
+        .get("transfer.background_hold") == "true"
+
     private fun initializeSchedulers() {
+        com.dailysatori.core.worker.DatabaseRelationWorker.ensureScheduled(this)
+        BackupScheduler(this).ensureScheduled()
+        if (backgroundHeld()) return
         runCatching { com.dailysatori.core.sms.recoverPendingSms(this) }.onFailure {
             com.dailysatori.core.diagnostics.SafeAndroidLog.w("DailySatoriStartup", "Pending SMS recovery deferred", it)
         }
@@ -151,6 +178,9 @@ open class DailySatoriApplication : Application() {
             )
         }
         get<AsyncTaskScheduler>(AsyncTaskScheduler::class.java).recoverAndEnqueueRunnable()
+        com.dailysatori.service.assistant.data.AssistantFeatureIndex(
+            get<app.cash.sqldelight.db.SqlDriver>(app.cash.sqldelight.db.SqlDriver::class.java)
+        ).start(applicationScope)
         get<DiaryThoughtService>(DiaryThoughtService::class.java).start(applicationScope) {
             DiaryThoughtScheduler(this).enqueue()
         }
@@ -161,8 +191,6 @@ open class DailySatoriApplication : Application() {
         ).start(applicationScope) { get<AsyncTaskScheduler>(AsyncTaskScheduler::class.java).enqueue(it) }
         get<ExternalFavoriteSyncScheduler>(ExternalFavoriteSyncScheduler::class.java).recover()
         get<ArticleProcessingScheduler>(ArticleProcessingScheduler::class.java).enqueueResume()
-        com.dailysatori.core.worker.DatabaseRelationWorker.ensureScheduled(this)
-        BackupScheduler(this).ensureScheduled()
         // Suspends on the WorkManager enqueue result; a failed arming is recorded and repaired on
         // the next process start instead of being treated as scheduled.
         applicationScope.launch {

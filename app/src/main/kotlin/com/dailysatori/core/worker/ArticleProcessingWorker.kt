@@ -16,6 +16,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.dailysatori.normalizeArticleUrl
+import com.dailysatori.data.repository.articleSaveKey
 import com.dailysatori.core.task.saveArticleTaskPayloadJson
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ArticleRepository
@@ -53,7 +54,8 @@ class ArticleProcessingScheduler(
             val taskId = asyncTaskRepo.enqueue(
                 type = AsyncTaskType.save_article.name,
                 payloadJson = saveArticleTaskPayloadJson(url),
-                uniqueKey = saveTaskUniqueKey(normalizedUrl),
+                uniqueKey = articleSaveKey(normalizedUrl),
+                priority = if (manualIntake) 1 else 0,
             )
             // Persist the owner before publishing the article, so startup recovery cannot claim it.
             persistIntake(normalizedUrl, manualIntake)
@@ -74,8 +76,6 @@ class ArticleProcessingScheduler(
     private fun persistIntake(url: String, manualIntake: Boolean) {
         if (manualIntake) articleRepo?.recordManualIntake(url) else articleRepo?.createPendingFromUrl(url)
     }
-
-    private fun saveTaskUniqueKey(normalizedUrl: String): String = "save_article:$normalizedUrl"
 
     fun isSavePending(url: String): Boolean {
         val normalizedUrl = normalizeArticleUrl(url)

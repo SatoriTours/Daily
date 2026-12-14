@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import kotlinx.datetime.toInstant
+import kotlinx.io.IOException
 import kotlin.time.TimeSource
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -109,6 +110,14 @@ internal inline fun <T> tolerateAdvisory(block: () -> T): T? =
         null
     }
 
+/** Admission intent only. Purpose affects priority and thinking, not the selected model. */
+internal enum class AiRequestPriority : CoroutineContext.Element {
+    INTERACTIVE, USER_ACTION, NORMAL, MAINTENANCE;
+
+    override val key get() = Key
+    companion object Key : CoroutineContext.Key<AiRequestPriority>
+}
+
 /** One shared admission gate, not a second task queue. Conservatively share quotas per origin. */
 class AiRequestCoordinator(
     private val settings: SettingRepository? = null,
@@ -125,6 +134,10 @@ class AiRequestCoordinator(
         var background = 0
         var nextBackgroundAt = 0L
         var cooldownUntil = 0L
+        var transientFailures = 0
+        var lastTransientAt = 0L
+        var suppressedUntil = 0L
+        var admissions = 0L
         // Highest value already handed to persistence: an older or weaker write can never win later.
         var persistedBackgroundAt = 0L
         var persistedCooldownUntil = 0L
@@ -132,7 +145,12 @@ class AiRequestCoordinator(
         var changed = CompletableDeferred<Unit>()
         fun signal() { changed.complete(Unit); changed = CompletableDeferred() }
     }
-    private class Ticket(val background: Boolean)
+    private class Ticket(val priority: AiRequestPriority) {
+        val background = priority != AiRequestPriority.INTERACTIVE
+        var joined = 0L
+        // Promote one class every three admissions. minByOrNull preserves FIFO on ties.
+        fun rank(admissions: Long): Long = (priority.ordinal - (admissions - joined) / 3).coerceAtLeast(0L)
+    }
 
     /** Returned to the caller so releasing a permit never depends on a separate flag being written. */
     private class Permit(val background: Boolean)
@@ -148,7 +166,8 @@ class AiRequestCoordinator(
         val url = Url(apiAddress.trim())
         // No API key, private path or prompt participates in persisted throttle keys.
         val key = sha256Hex("${url.protocol.name}://${url.host.lowercase()}:${url.port}")
-        val ticket = Ticket(purpose != null && purpose != AiPurpose.INTERACTIVE)
+        val ticket = Ticket(coroutineContext[AiRequestPriority]
+            ?: if (purpose == AiPurpose.INTERACTIVE) AiRequestPriority.INTERACTIVE else AiRequestPriority.NORMAL)
         val observer = coroutineContext[AiRequestObserver]
         requestState("queued", observer)
         val group = mutex.withLock {
@@ -158,7 +177,7 @@ class AiRequestCoordinator(
                 nextBackgroundAt = readSetting("ai.next-background.$key")?.toLongOrNull() ?: 0
                 persistedCooldownUntil = cooldownUntil
                 persistedBackgroundAt = nextBackgroundAt
-            } }.also { it.waiting += ticket; it.signal() }
+            } }.also { ticket.joined = it.admissions; it.waiting += ticket; it.signal() }
         }
         var permit: Permit? = null
         try {
@@ -171,8 +190,19 @@ class AiRequestCoordinator(
             granted.persistBackgroundAt?.let { persistBestEffort("ai.next-background.$key", it) }
             observer?.beforeSend?.invoke()
             requestState("requesting", observer)
-            return block().also { observer?.progress?.invoke(); requestState("received", observer) }
+            val result = block()
+            mutex.withLock { group.transientFailures = 0; group.suppressedUntil = 0L }
+            observer?.progress?.invoke()
+            requestState("received", observer)
+            return result
+        } catch (error: IOException) {
+            if (permit != null) transientFailure(group)
+            throw error
         } catch (error: AiHttpFailure) {
+            if (permit != null) {
+                if (error.status == 408 || error.status in 500..599) transientFailure(group)
+                else mutex.withLock { group.transientFailures = 0 }
+            }
             if (error.status == 429) {
                 // In-memory cooldown first: a failing store must never weaken rate limiting.
                 val persist = mutex.withLock {
@@ -198,6 +228,18 @@ class AiRequestCoordinator(
         }
     }
 
+    private suspend fun transientFailure(group: Group) = mutex.withLock {
+        val now = nowMs()
+        if (now - group.lastTransientAt !in 0L..60_000L) group.transientFailures = 0
+        group.lastTransientAt = now
+        group.transientFailures = (group.transientFailures + 1).coerceAtMost(7)
+        if (group.transientFailures >= 3) {
+            val delay = (2_000L shl (group.transientFailures - 3)).coerceAtMost(30_000L)
+            group.suppressedUntil = now + delay
+            group.signal()
+        }
+    }
+
     private fun requestState(stage: String, observer: AiRequestObserver?) {
         observer?.state?.invoke(stage)
         DiagnosticLog.diagnostics.emit(DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.AI,
@@ -212,11 +254,15 @@ class AiRequestCoordinator(
             val step = mutex.withLock {
                 val now = nowMs()
                 if (group.cooldownUntil > now) throw AiHttpFailure(429, group.cooldownUntil)
-                val first = group.waiting.firstOrNull { !it.background } ?: group.waiting.firstOrNull()
-                val available = group.active < 2 && (!ticket.background || group.background == 0)
+                if (group.suppressedUntil > now) throw AiHttpFailure(503, group.suppressedUntil)
+                val backgroundReady = group.background == 0 && now >= group.nextBackgroundAt
+                val first = group.waiting.asSequence().filter { !it.background || backgroundReady }
+                    .minByOrNull { it.rank(group.admissions) }
+                val available = group.active < 2
                 val delayMs = if (ticket.background) (group.nextBackgroundAt - now).coerceAtLeast(0) else 0
-                if (first === ticket && available && delayMs == 0L) {
+                if (first === ticket && available) {
                     group.waiting.remove(ticket)
+                    group.admissions++
                     group.active++
                     val persistAt = if (ticket.background) {
                         group.background++
@@ -229,7 +275,7 @@ class AiRequestCoordinator(
                 } else {
                     Admission.Waiting(
                         group.changed,
-                        if (first === ticket && available && delayMs > 0) delayMs else null,
+                        if (available && group.background == 0 && delayMs > 0) delayMs else null,
                     )
                 }
             }

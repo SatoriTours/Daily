@@ -9,11 +9,14 @@ import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.reminderAiRetryDecision
 import com.dailysatori.service.reminder.ReminderAiBatchDraft
 import com.dailysatori.service.reminder.ReminderAiBatchResponseException
+import com.dailysatori.service.reminder.ReminderAiBatchStatus
 import com.dailysatori.service.reminder.ReminderBatchCodec
 import com.dailysatori.service.reminder.ReminderInputFragment
 import com.dailysatori.service.reminder.ReminderInterpretationRemote
 import com.dailysatori.service.reminder.TimedReminderInterpretationRemote
 import com.dailysatori.service.reminder.splitReminderInput
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -42,8 +45,13 @@ class ReminderAiParseTaskHandler(
             ?: return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "提醒解析任务参数无效")
         val batch = batchRepository.getBatch(batchId)
             ?: return AsyncTaskExecutionResult.PermanentFailure("batch_missing", "提醒解析请求不存在")
-        val attempt = batch.attemptCount + 1
-        if (!batchRepository.markRunning(batchId, taskId, attempt)) {
+        val lease = reporter.executionLease
+        val attempt = if (lease != null) {
+            batchRepository.markLeasedAttempt(batchId, lease)
+        } else {
+            (batch.attemptCount + 1).takeIf { batchRepository.markRunning(batchId, taskId, it) }
+        }
+        if (attempt == null) {
             notifyTerminalIfNeeded(batchId)
             return AsyncTaskExecutionResult.Success()
         }
@@ -55,6 +63,8 @@ class ReminderAiParseTaskHandler(
 
         reporter.report(1, 4, "正在等待 AI 返回", checkpoint(startedMs - batch.createdAt.toEpochMilliseconds()))
         val timed = remoteCall(fragments, batch.timeZone)
+        // The remote may wrap coroutine cancellation in a timing result. Leave it to the runner.
+        currentCoroutineContext().ensureActive()
         val queueWait = startedMs - batch.createdAt.toEpochMilliseconds()
         timed.error?.let { return fail(batchId, it, attempt, reporter, startedMs, batch.createdAt.toEpochMilliseconds(), timed.configMs, timed.requestMs) }
         val response = requireNotNull(timed.response)
@@ -104,8 +114,16 @@ class ReminderAiParseTaskHandler(
     override suspend fun onExecutionTimeout(taskId: Long, payloadJson: String, checkpointJson: String, reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult? {
         val batchId = runCatching { Json.decodeFromString<ReminderAiParseTaskPayload>(payloadJson).batchId }.getOrNull() ?: return null
         val batch = batchRepository.getBatch(batchId) ?: return null
+        val lease = reporter.executionLease
+        // The deadline can also win after fail() committed, while the runner is joining its heartbeat.
+        if (batch.status == ReminderAiBatchStatus.PARSE_FAILED) {
+            return AsyncTaskExecutionResult.PermanentFailure("reminder_ai_parse_permanent", batch.errorSummary)
+        }
+        val attempt = if (lease == null) batch.attemptCount else {
+            batchRepository.markLeasedAttempt(batchId, lease) ?: return AsyncTaskExecutionResult.Success()
+        }
         val now = clock.now().toEpochMilliseconds()
-        return fail(batchId, IllegalStateException("提醒 AI 解析超时"), batch.attemptCount, reporter, now, batch.createdAt.toEpochMilliseconds())
+        return fail(batchId, IllegalStateException("提醒 AI 解析超时"), attempt, reporter, now, batch.createdAt.toEpochMilliseconds())
     }
 
     private suspend fun fail(
@@ -114,8 +132,7 @@ class ReminderAiParseTaskHandler(
     ): AsyncTaskExecutionResult {
         reporter.report(0, 1, "提醒解析失败", checkpoint(startedMs - createdAtMs, configMs, requestMs))
         val decision = reminderAiRetryDecision(error, attempt)
-        if (decision.permanent) {
-            batchRepository.markFailed(batchId, decision.message)
+        if (decision.permanent && batchRepository.markFailed(batchId, decision.message, reporter.executionLease)) {
             notifyTerminalIfNeeded(batchId)
         }
         return if (decision.permanent) {
@@ -144,8 +161,8 @@ class ReminderAiParseTaskHandler(
 
     private fun notifyTerminalIfNeeded(batchId: String) {
         val ready = when (batchRepository.getBatch(batchId)?.status) {
-            com.dailysatori.service.reminder.ReminderAiBatchStatus.READY_FOR_CONFIRMATION -> true
-            com.dailysatori.service.reminder.ReminderAiBatchStatus.PARSE_FAILED -> false
+            ReminderAiBatchStatus.READY_FOR_CONFIRMATION -> true
+            ReminderAiBatchStatus.PARSE_FAILED -> false
             else -> return
         }
         if (!batchRepository.claimTerminalNotification(batchId)) return

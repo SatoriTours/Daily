@@ -1,6 +1,7 @@
 package com.dailysatori.data.repository
 
 import app.cash.sqldelight.coroutines.asFlow
+import com.dailysatori.service.asynctask.AsyncTaskExecutionLease
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.combine
 import com.dailysatori.service.reminder.ReminderAiBatch
@@ -158,6 +159,23 @@ class ReminderAiBatchRepository(private val db: DailySatoriDatabase) {
         return q.markReminderAiBatchRunning(taskId, attemptCount, now, now, batchId).value == 1L
     }
 
+    // Only the runner consumes a retry. Entry and timeout may both observe the same attempt,
+    // and an interrupted or reclaimed lease has not consumed it yet.
+    fun markLeasedAttempt(batchId: String, lease: AsyncTaskExecutionLease): Long? = q.transactionWithResult {
+        val task = ownedTask(lease) ?: return@transactionWithResult null
+        val batch = q.selectReminderAiBatchById(batchId).executeAsOneOrNull() ?: return@transactionWithResult null
+        if (batch.task_id != null && batch.task_id != task.id) return@transactionWithResult null
+        val attempt = task.attempt_count + 1
+        if (batch.status == ReminderAiBatchStatus.RUNNING.name && batch.task_id == task.id &&
+            batch.attempt_count == attempt) return@transactionWithResult attempt
+        attempt.takeIf { markRunning(batchId, task.id, attempt) }
+    }
+
+    private fun ownedTask(lease: AsyncTaskExecutionLease) =
+        q.selectAsyncTaskById(lease.taskId).executeAsOneOrNull()?.takeIf {
+            it.status == "running" && it.lease_owner == lease.owner
+        }
+
     fun markReady(batchId: String, drafts: List<ReminderAiBatchDraft>): Boolean = q.transactionWithResult {
         require(drafts.map { it.sourceIndex }.distinct().size == drafts.size) { "Draft source indexes must be unique" }
         val now = Clock.System.now().toEpochMilliseconds()
@@ -167,9 +185,15 @@ class ReminderAiBatchRepository(private val db: DailySatoriDatabase) {
         true
     }
 
-    fun markFailed(batchId: String, errorSummary: String): Boolean {
+    fun markFailed(
+        batchId: String, errorSummary: String, lease: AsyncTaskExecutionLease? = null,
+    ): Boolean = q.transactionWithResult {
+        if (lease != null) {
+            val task = ownedTask(lease) ?: return@transactionWithResult false
+            if (q.selectReminderAiBatchById(batchId).executeAsOneOrNull()?.task_id != task.id) return@transactionWithResult false
+        }
         val now = Clock.System.now().toEpochMilliseconds()
-        return q.markReminderAiBatchFailed(errorSummary.take(MAX_ERROR_LENGTH), now, batchId).value == 1L
+        q.markReminderAiBatchFailed(errorSummary.take(MAX_ERROR_LENGTH), now, batchId).value == 1L
     }
 
     /** Reopens only a terminal parse failure and clears its consumed notification marker. */

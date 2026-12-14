@@ -20,7 +20,7 @@ sealed interface CalendarReading {
 }
 
 internal fun CalendarReading.progressLabel(progress: String) =
-    if (this is WisdomEntry) "每日一悟 $progress" else "观点 $progress"
+    if (this is WisdomEntry) progress else "观点 $progress"
 
 internal class LibraryReading(
     val viewpoint: Book_viewpoint,

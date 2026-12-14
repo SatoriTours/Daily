@@ -8,6 +8,31 @@ import kotlinx.coroutines.*
 import kotlin.test.*
 
 class AsyncTaskLeaseFencingTest {
+    @Test fun assistantHeadsRunAcrossSessionsButNeverPassBackoff() = runBlocking {
+        fixture { turns, tasks ->
+            fun accept(s: String, client: String) = turns.accept(s, client, "问题", 1L, "UTC").taskId
+            val first = accept("s", "1")
+            val next = accept("s", "2")
+            val other = accept("t", "1")
+            val third = accept("u", "1")
+            assertEquals(listOf(first, other), tasks.assistantHeads(Long.MAX_VALUE).map { it.id })
+            fun claim(id: Long) = tasks.claimForSerialRun(id, "assistant_turn", "worker-$id", Long.MAX_VALUE)
+            assertTrue(claim(first))
+            assertFalse(claim(next))
+            assertTrue(claim(other))
+            assertFalse(claim(third))
+            tasks.markRetry(first, "offline", "", Long.MAX_VALUE)
+            assertEquals(listOf(third), tasks.assistantHeads(Long.MAX_VALUE - 1).map { it.id })
+            assertEquals(first, tasks.serialClaimBlocker(next))
+            assertFalse(claim(next))
+            assertTrue(claim(third))
+            tasks.cancel(first)
+            tasks.cancel(other)
+            assertEquals(listOf(next), tasks.assistantHeads(Long.MAX_VALUE).map { it.id })
+            assertTrue(claim(next))
+        }
+    }
+
     private suspend fun fixture(block: suspend (AssistantTurnRepository, AsyncTaskRepository) -> Unit) {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)

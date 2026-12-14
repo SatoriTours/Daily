@@ -9,6 +9,39 @@ import java.nio.file.StandardCopyOption
 import kotlin.test.*
 
 class BackupRestoreTransactionTest {
+    @Test fun failureToCreateSafetySnapshotDoesNotRetirePreviousCopyOrOverwriteLocalDatabase() = withFiles { root ->
+        root.resolve("transfer-result").writeText("receive:success\n{\"diary\":999}")
+        val db = root.resolve("database").apply { writeText("latest write") }
+        val previous = root.resolve("transfer-safety").apply { writeText("old") }
+        val txn = BackupRestoreTransaction(root.resolve("pending"), root.resolve("app"), db,
+            root.resolve("life"), root.resolve("password"), prepareIncoming = { error("keystore") })
+        txn.stage(prepare(root).apply { resolve("device-transfer").writeText("receive") })
+        txn.applyPending()
+        assertEquals("latest write", db.readText())
+        assertEquals("old", previous.readText())
+        assertEquals("receive:failed", root.resolve("transfer-result").readText())
+    }
+
+    @Test fun transferNeverInstallsSessionPasswordAndCommitsSafetyCopyTogether() = withFiles { root ->
+        val password = root.resolve("password").apply { writeText("local") }
+        val previous = root.resolve("transfer-safety").apply { writeText("previous") }
+        val pending = root.resolve("pending")
+        val txn = BackupRestoreTransaction(pending, root.resolve("app"), root.resolve("db"), root.resolve("life"), password)
+        fun stage() = txn.stage(prepare(root).apply {
+            resolve("device-transfer").writeText("receive")
+            resolve("transfer-safety").writeText("fresh")
+            resolve(TransferCountsName).writeText("{\"diary\":3}")
+        })
+        stage()
+        pending.resolve("committed.tmp").mkdir()
+        txn.applyPending()
+        assertEquals("previous", previous.readText())
+        stage()
+        txn.applyPending()
+        assertEquals("local", password.readText())
+        assertEquals("fresh", previous.readText())
+        assertEquals("receive:success\n{\"diary\":3}", root.resolve("transfer-result").readText())
+    }
     @Test fun restoredFilesAreNotReportedAsCompletedWhenCommitMarkerFails() = withFiles { root ->
         val pending = File(root, "pending")
         val db = File(root, "db").apply { writeText("original") }

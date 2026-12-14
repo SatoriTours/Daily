@@ -66,7 +66,7 @@ internal fun ReadingCalendarCover(
             val compact = maxHeight < maxWidth || maxHeight < Breakpoint.mobile + Height.touchTarget * 3
             val sky = if (maxWidth > maxHeight) 0.76f else 0.52f
             Column(Modifier.fillMaxWidth().fillMaxHeight(sky).statusBarsPadding()) {
-                CoverHeader(viewpointBookLine(reading.book, reading.author), reading.progressLabel(progress), actions, onPick)
+                CoverHeader(viewpointBookLine(reading.book, author = ""), reading.progressLabel(progress), actions, onPick)
                 notices()
                 Column(Modifier.padding(horizontal = Spacing.l)) {
                     CalendarDate(date, compact)
@@ -100,10 +100,11 @@ private fun CoverHeader(line: String, progress: String, actions: List<PageAction
         Row(Modifier.weight(1f).heightIn(min = Height.touchTarget).clickable(onClickLabel = "切换书籍", onClick = onPick),
             verticalAlignment = Alignment.CenterVertically) {
             Text(line, color = ink, style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(IconSize.xs), tint = ink)
+                modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(IconSize.xs), tint = ReadingCalendarStyle.dateInk)
         }
-        Text(progress, color = ink, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = Spacing.s))
+        Text(progress, color = ink, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+            modifier = Modifier.padding(start = Spacing.s))
         MaterialTheme(colorScheme = LightColorScheme) {
             PageActions(actions)
         }

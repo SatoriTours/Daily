@@ -55,6 +55,7 @@ class MainActivity : StartupActivity() {
                     openArticleState = pendingArticleId,
                     onOpenArticleConsumed = { id -> pendingArticleId.compareAndSet(id, null) },
                 )
+                com.dailysatori.ui.feature.settings.backup.TransferResultDialog()
                 LaunchedEffect(Unit) {
                     withContext(Dispatchers.IO) {
                         DiagnosticRecoveryReader.startupCompleted(File(noBackupFilesDir, "diagnostics"))

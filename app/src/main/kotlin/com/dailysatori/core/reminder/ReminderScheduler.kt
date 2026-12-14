@@ -74,6 +74,10 @@ class ExactAlarmReminderScheduler(
 ) : ReminderScheduleBackend {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
+    fun cancelBeforeTransfer() {
+        preferences.all.filterValues { it is Long }.keys.forEach(::cancel)
+    }
+
     override fun schedule(request: ReminderScheduleRequest) {
         cancel(request.id)
         val identity = request.identity()

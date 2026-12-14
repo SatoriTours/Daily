@@ -4,6 +4,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -95,6 +97,8 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
+        <service android:name=".core.transfer.TransferService"
+            android:exported="false" android:foregroundServiceType="dataSync" />
         <service
             android:name=".core.recording.DiaryRecordingService"
             android:exported="false"

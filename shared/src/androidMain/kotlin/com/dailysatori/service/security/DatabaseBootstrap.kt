@@ -65,7 +65,7 @@ internal fun cleanBackupTemporaries(cache: File) {
     val temporaryDirectory = Regex("temp_$timestamp")
     val temporaryArchive = Regex("daily_satori_backup_$timestamp(?:_hint_[^./]{3})?\\.zip(?:\\.enc)?")
     cache.listFiles().orEmpty().filter { file ->
-        file.name in setOf("verify_temp", "restore_temp") ||
+        file.name in setOf("verify_temp", "restore_temp", "device-transfer") ||
             temporaryDirectory.matches(file.name) || temporaryArchive.matches(file.name)
     }.forEach { file ->
         // Files.walk does not follow links, unlike recursive java.io.File traversal.

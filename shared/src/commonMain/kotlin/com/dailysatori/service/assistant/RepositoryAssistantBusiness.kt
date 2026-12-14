@@ -53,7 +53,7 @@ class RepositoryAssistantBusiness(
         // An existing readable body is reused; only genuinely unfinished records are scheduled again.
         val reusable = existing != null && existing.hasStoredBody() && existing.status !in UNFINISHED_ARTICLE_STATUS
         val taskId = if (completed || reusable) null
-            else tasks.enqueue("save_article", buildJsonObject { put("url", url) }.toString(), "save_article:$articleId")
+            else tasks.enqueue("save_article", buildJsonObject { put("url", url) }.toString(), articleSaveKey(url), priority = 1)
         return AssistantActionView(id, "article", if (completed || reusable) "succeeded" else "submitted",
             articleId.toString(), taskId)
     }
@@ -125,9 +125,15 @@ class RepositoryAssistantBusiness(
         if (action.kind == "article") {
             val status = action.targetId?.toLongOrNull()?.let(articles::getById)?.status
             val task = action.taskId?.let(tasks::getById)
+            when (task?.status) {
+                "cancelled" -> return action.copy(status = "cancelled", message = "文章收录任务已取消，已保存的资料仍保留")
+                "failed" -> return action.copy(status = "failed", message = "文章收录任务失败，可在任务中心查看")
+                "retrying" -> return action.copy(status = "submitted", message = "文章收录等待重试")
+                "running" -> return action.copy(status = "submitted", message = "文章收录处理中")
+            }
             val hasBody = action.targetId?.toLongOrNull()?.let(articles::getById)?.hasStoredBody() == true
             return action.copy(status = when {
-                status == "error" || task?.status == "failed" -> "failed"
+                status == "error" -> "failed"
                 status in setOf("completed", "success", "done") || task?.status == "succeeded" -> "succeeded"
                 else -> "submitted"
             }, message = when (status) {
@@ -144,6 +150,13 @@ class RepositoryAssistantBusiness(
     }
 }
 
+private val reminderDirective = Regex("提醒我|待办|闹钟|remind me|todo", RegexOption.IGNORE_CASE)
+private val quotedDirective = Regex("""“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』|《[^》]*》|```[\s\S]*?```|^\s*>[^\n]*""", RegexOption.MULTILINE)
+
+/** Routing may expose an action tool, but only the checked current source quote can authorize it. */
+internal fun hasReminderDirective(input: String): Boolean =
+    reminderDirective.containsMatchIn(quotedDirective.replace(input, " "))
+
 /** A quoted sentence is data, not an instruction; the complete outer directive must be the evidence. */
 internal fun isQuotedAssistantEvidence(input: String, quote: String): Boolean {
     val start = input.indexOf(quote)
@@ -158,8 +171,8 @@ internal fun isQuotedAssistantEvidence(input: String, quote: String): Boolean {
 internal fun hasNegatedAssistantAction(input: String, quote: String, kind: String): Boolean {
     val start = input.indexOf(quote).coerceAtLeast(0)
     val prefix = input.substring((start-12).coerceAtLeast(0),start).takeLastWhile { it !in "。！？；\n.!?;" }
-    val verb = if (kind == "article") "(保存|收录|收藏)" else "(提醒|待办|闹钟)"
-    val english = if (kind == "article") "save" else "remind"
+    val verb = if (kind == "article") "(保存|收录|收藏)" else "(提醒|待办|闹钟|remind me|todo)"
+    val english = if (kind == "article") "save" else "(?:remind|(?:create |add )?(?:a )?todo)"
     return Regex("(不要|不用|无需|不必|别)[^，,。！？；\\n]{0,24}$verb|don't $english|do not $english",RegexOption.IGNORE_CASE)
         .containsMatchIn(prefix + quote)
 }

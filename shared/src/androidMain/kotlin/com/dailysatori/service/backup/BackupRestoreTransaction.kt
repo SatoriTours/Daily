@@ -29,6 +29,8 @@ internal class BackupRestoreTransaction(
     private val ready get() = File(root, "ready")
     private val committed get() = File(root, "committed")
     private val rolledBack get() = File(root, "rolled-back")
+    private val transfer get() = File(incoming, "device-transfer").isFile
+    private val safety get() = File(root.parentFile, "transfer-safety")
 
     fun stage(prepared: File) {
         check(!ready.exists() && !journal.exists()) { "已有待恢复数据，请重启应用" }
@@ -113,7 +115,7 @@ internal class BackupRestoreTransaction(
     private fun targets(): List<Pair<String, File>> {
         val names = (appData.listFiles().orEmpty().map { it.name } +
             File(incoming, "app_data").listFiles().orEmpty().map { it.name })
-            .filter { isBackupUserFile(it) }.distinct().sorted()
+            .filter { if (transfer) isTransferMedia("$it/file") else isBackupUserFile(it) }.distinct().sorted()
         return listOf("database.db" to database,
             "database.db-wal" to File("${database.path}-wal"),
             "database.db-shm" to File("${database.path}-shm"),
@@ -122,7 +124,8 @@ internal class BackupRestoreTransaction(
             listOfNotNull(
                 databaseKey?.let { "database_key.sec" to it },
                 ("life_archive" to lifeArchive).takeIf { File(incoming, "life_archive").exists() },
-                ("backup_password.sec" to password).takeIf { File(incoming, "backup_password.sec").exists() },
+                ("backup_password.sec" to password).takeIf { !transfer && File(incoming, "backup_password.sec").exists() },
+                ("transfer-safety" to safety).takeIf { transfer && File(incoming, "transfer-safety").exists() },
             )
     }
 
@@ -133,6 +136,7 @@ internal class BackupRestoreTransaction(
         "database.db-journal" -> File("${database.path}-journal")
         "life_archive" -> lifeArchive
         "backup_password.sec" -> password
+        "transfer-safety" -> safety
         "database_key.sec" -> checkNotNull(databaseKey)
         else -> {
             require(key.startsWith("app_data/") && isBackupUserFile(key.removePrefix("app_data/")) &&
@@ -168,6 +172,13 @@ internal class BackupRestoreTransaction(
     }
 
     private fun discardFinished() {
+        if (transfer) {
+            val mode = File(incoming, "device-transfer").readText()
+            val outcome = if (committed.exists()) "success" else "failed"
+            val counts = incoming.resolve(TransferCountsName).takeIf { committed.exists() && it.isFile }?.readText()
+            durableWrite(File(root.parentFile, "transfer-result"), "$mode:$outcome" + (counts?.let { "\n$it" } ?: ""))
+            durableWrite(File(root.parentFile, "transfer-notice"), "$mode:$outcome")
+        }
         // Retire the entire journal atomically before deleting anything in it. A crash
         // during cleanup must never turn a committed restore into a partial rollback.
         try {

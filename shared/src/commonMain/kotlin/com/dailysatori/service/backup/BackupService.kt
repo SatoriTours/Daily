@@ -22,6 +22,7 @@ import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Duration.Companion.days
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
@@ -297,20 +298,46 @@ class BackupService internal constructor(
         return if (result && cleanupSucceeded) BackupOutcome.COMPLETED else BackupOutcome.FAILED
     }
 
-    private suspend fun prepareBackupContent(directory: String): List<String> {
+    internal suspend fun exportTransfer(directory: String): Map<String, Long> = operationMutex.withLock {
+        val counts = mutableMapOf<String, Long>()
+        val before = lifeArchive.exportSnapshot()
+        prepareBackupContent(directory, counts)
+        check(before == files.readFile("$directory/$LifeArchiveBackupName").decodeToString()) {
+            "生活档案已变化，请重试"
+        }
+        counts
+    }
+
+    internal suspend fun prepareTransfer(directory: String, counts: Map<String, Long>): String = operationMutex.withLock {
+        prepareRestoreData(directory, selectedBackupDir().orEmpty(), null, counts)
+    }
+
+    internal suspend fun commitTransfer(prepared: String) = operationMutex.withLock {
+        check(files.exists("$prepared/device-transfer"))
+        files.stageRestore(prepared)
+    }
+
+    private suspend fun prepareBackupContent(directory: String, transfer: MutableMap<String, Long>? = null): List<String> {
         _progress.value = 0.05
         _lastMessage.value = "Preparing backup..."
         val database = "$directory/${DatabaseConfig.name}"
-        val key = secrets.exportSnapshot(database)
-        secrets.backupDatabaseSummary(database, key)
+        val appDataDir = files.getAppDataDir()
+        val before = if (transfer == null) emptySet() else files.listFilesRecursively(appDataDir)
+            .map { it.removePrefix("$appDataDir/") }.filter(::isTransferMedia).toSet()
+        val key = if (transfer == null) secrets.exportSnapshot(database) else secrets.exportTransferSnapshot(database)
+        val counts = secrets.backupDatabaseSummary(database, key)
+        transfer?.putAll(counts.filterKeys { it in transferTables })
         val keyPath = "$directory/$DatabaseKeyBackupName"
         files.writeFile(keyPath, key.portableJson().encodeToByteArray())
         _progress.value = 0.1
         _lastMessage.value = "Collecting user files..."
         val content = mutableListOf(database, keyPath)
-        val appDataDir = files.getAppDataDir()
-        val userFiles = files.listFilesRecursively(appDataDir).filter { isBackupUserFile(it.removePrefix("$appDataDir/")) }
+        val userFiles = files.listFilesRecursively(appDataDir).filter {
+            val relative = it.removePrefix("$appDataDir/")
+            if (transfer == null) isBackupUserFile(relative) else isTransferMedia(relative)
+        }
         userFiles.forEachIndexed { index, path ->
+            currentCoroutineContext().ensureActive()
             val relative = path.removePrefix("$appDataDir/")
             if (isBackupUserFile(relative)) {
                 val destination = "$directory/$relative"
@@ -320,16 +347,30 @@ class BackupService internal constructor(
             _progress.value = 0.1 + 0.25 * (index + 1) / userFiles.size.coerceAtLeast(1)
         }
         val archive = "$directory/$LifeArchiveBackupName"
-        files.writeFile(archive, lifeArchive.exportSnapshot().encodeToByteArray())
+        val snapshot = lifeArchive.exportSnapshot()
+        files.writeFile(archive, snapshot.encodeToByteArray())
+        transfer?.put("life", lifeCount(snapshot))
+        transfer?.put("media", userFiles.size.toLong())
         content.add(archive)
         _lastMessage.value = "Validating backup..."
         val entries = content.mapIndexed { index, path ->
+            currentCoroutineContext().ensureActive()
             BackupManifestFile(path.removePrefix("$directory/"), files.fileSize(path), files.sha256(path)).also {
                 _progress.value = 0.35 + 0.15 * (index + 1) / content.size
             }
         }
-        checkRequiredAttachments(database, appDataDir, key, entries.map { it.path }.toSet())
-        val manifest = BackupManifest(formatVersion = 2, schemaVersion = DatabaseConfig.currentSchemaVersion, sourceAppDataDir = appDataDir, files = entries)
+        val available = entries.map { it.path }.toSet()
+        val gaps = if (transfer == null) {
+            checkRequiredAttachments(database, appDataDir, key, available)
+            null
+        } else {
+            val missing = transferGaps(secrets.attachmentReferences(database, appDataDir, key), available)
+            check(missing.none { it in before || files.exists("$appDataDir/$it") })
+            transfer["missing"] = missing.size.toLong()
+            missing
+        }
+        val manifest = BackupManifest(formatVersion = 2, schemaVersion = DatabaseConfig.currentSchemaVersion,
+            sourceAppDataDir = appDataDir, files = entries, missingImages = gaps)
         val manifestPath = "$directory/$BackupManifestName"
         files.writeFile(manifestPath, Json.encodeToString(manifest).encodeToByteArray())
         _progress.value = 0.5
@@ -471,18 +512,32 @@ class BackupService internal constructor(
         return true
     }
 
-    private suspend fun prepareRestoreData(tempDir: String, backupDir: String, password: String): String {
+    private suspend fun prepareRestoreData(tempDir: String, backupDir: String, password: String?,
+        expected: Map<String, Long>? = null): String {
         val restoredFiles = files.listFilesRecursively(tempDir).map { it.removePrefix("$tempDir/") }.toSet()
         _lastMessage.value = "Validating backup..."
-        val manifest = validateManifest(tempDir, restoredFiles)
+        val context = currentCoroutineContext()
+        if (password == null) {
+            require(files.fileSize("$tempDir/$BackupManifestName") in 1..(32L shl 20))
+            require(files.fileSize("$tempDir/$LifeArchiveBackupName") in 1..(32L shl 20))
+            require(restoredFiles.all { it in transferMetadata || isTransferMedia(it) })
+        }
+        val manifest = validateManifest(tempDir, restoredFiles) { context.ensureActive() }
+        if (password == null) require(manifest?.formatVersion == 2 && manifest.schemaVersion == DatabaseConfig.currentSchemaVersion)
         val portableKey = readPortableKey(tempDir, manifest, restoredFiles)
         _lastMessage.value = "Preparing restore..."
         val database = "$tempDir/${DatabaseConfig.name}"
         check(files.exists(database)) { "备份中未找到数据库文件" }
         secrets.checkBackupDatabase(database, portableKey)
-        val key = secrets.prepareRestoredDatabase(database, portableKey)
+        val key = if (password != null) secrets.prepareRestoredDatabase(database, portableKey)
+            else secrets.importTransferSnapshot(database, checkNotNull(portableKey))
+        if (password == null) {
+            val transfer = checkNotNull(manifest)
+            val references = secrets.attachmentReferences(database, transfer.sourceAppDataDir, key)
+            check(transferGaps(references, restoredFiles) == transfer.missingImages)
+        }
         secrets.relocateRestoredData(database, files.getAppDataDir(), backupDir, key)
-        secrets.backupDatabaseSummary(database, key)
+        val counts = secrets.backupDatabaseSummary(database, key)
         _progress.value = 0.7
         val prepared = "$tempDir/_restore"
         deleteRecursive(prepared)
@@ -498,8 +553,20 @@ class BackupService internal constructor(
             val encrypted = lifeArchive.prepareRestore(files.readFile(archive).decodeToString())
             files.writeFile("$prepared/life_archive/archive.json.enc", encrypted)
         } else files.writeFile("$prepared/preserve-life-archive", byteArrayOf())
-        files.writeFile("$prepared/backup_password.sec", passwords.encryptedPassword(password))
-        if (backupDir.isBlank()) files.writeFile("$prepared/needs-backup-directory", byteArrayOf())
+        if (password == null) {
+            val gaps = checkNotNull(manifest?.missingImages)
+            val actual = counts.filterKeys { it in transferTables } + mapOf(
+                "missing" to gaps.size.toLong(), "media" to restoredFiles.count(::isTransferMedia).toLong(),
+                "life" to lifeCount(files.readFile(archive).decodeToString()))
+            check(expected == actual)
+            files.writeFile("$prepared/$TransferGapsName", Json.encodeToString(gaps).encodeToByteArray())
+            files.writeFile("$prepared/$TransferCountsName", Json.encodeToString(actual).encodeToByteArray())
+            files.writeFile("$prepared/device-transfer", "receive".encodeToByteArray())
+        }
+        else {
+            files.writeFile("$prepared/backup_password.sec", passwords.encryptedPassword(password))
+            if (backupDir.isBlank()) files.writeFile("$prepared/needs-backup-directory", byteArrayOf())
+        }
         return prepared
     }
 
@@ -680,6 +747,8 @@ internal interface BackupPasswords {
 
 internal interface BackupDatabaseAccess {
     fun exportSnapshot(databasePath: String): DatabaseKey
+    fun exportTransferSnapshot(databasePath: String): DatabaseKey = error("Unsupported")
+    fun importTransferSnapshot(databasePath: String, key: DatabaseKey): DatabaseKey = error("Unsupported")
     fun prepareRestoredDatabase(databasePath: String, key: DatabaseKey?): DatabaseKey
     fun wrapRestoredKey(key: DatabaseKey): ByteArray
     fun attachmentReferences(databasePath: String, appDataDir: String, key: DatabaseKey): List<BackupAttachmentReference>
@@ -743,9 +812,36 @@ private class DatabaseBackupAccess(
     private val factory: DatabaseDriverFactory,
     private val legacyCipher: SecretValueCipher,
 ) : BackupDatabaseAccess {
+    override fun exportTransferSnapshot(databasePath: String): DatabaseKey {
+        val key = DatabaseKey.generate()
+        withDatabase(DatabaseConfig.name, factory.readDatabaseKey()) {
+            prepareVectorFreeSnapshot(databasePath, key, it, factory::createBackupDriver)
+        }
+        return cleanTransferCopy(databasePath, key, false)
+    }
+
+    override fun importTransferSnapshot(databasePath: String, key: DatabaseKey) = cleanTransferCopy(databasePath, key, true)
+
+    private fun cleanTransferCopy(path: String, key: DatabaseKey, receiving: Boolean): DatabaseKey {
+        checkBackupDatabase(path, key)
+        withDatabase(path, key) { BackupDatabaseData(it).transferCopy(legacyCipher, receiving) }
+        // Export live rows only. Neither free pages containing revoked credentials
+        // nor the sender's key are retained by the destination.
+        if (!receiving) {
+            prepareVectorFreeSnapshot(path, key, null, factory::createBackupDriver)
+            return key
+        }
+        val local = DatabaseKey.generate()
+        val target = "$path.local"
+        withDatabase(path, key) { exportEncryptedDatabase(it, target, local) }
+        installTransferCopy(target, path)
+        checkBackupDatabase(path, local)
+        return local
+    }
+
     override fun exportSnapshot(databasePath: String): DatabaseKey {
         val key = factory.readDatabaseKey()
-        withDatabase(DatabaseConfig.name, key) { exportEncryptedDatabase(it, databasePath, key) }
+        withDatabase(DatabaseConfig.name, key) { prepareVectorFreeSnapshot(databasePath, key, it, factory::createBackupDriver) }
         checkBackupDatabase(databasePath, key)
         return key
     }
@@ -753,6 +849,7 @@ private class DatabaseBackupAccess(
     override fun prepareRestoredDatabase(databasePath: String, key: DatabaseKey?): DatabaseKey {
         val restoredKey = key ?: DatabaseKey.generate().also { factory.encryptLegacyDatabase(databasePath, it) }
         withDatabase(databasePath, restoredKey) { BackupDatabaseData(it).prepareSecrets(legacyCipher, legacyFields = false) }
+        prepareVectorFreeSnapshot(databasePath, restoredKey, null, factory::createBackupDriver)
         checkBackupDatabase(databasePath, restoredKey)
         return restoredKey
     }

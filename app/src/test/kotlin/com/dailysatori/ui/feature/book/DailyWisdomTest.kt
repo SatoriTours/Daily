@@ -119,7 +119,7 @@ class DailyWisdomTest {
         assertEquals(approved + "001", ids)
         val end = start.selectReading(null, 304)
         assertEquals("365", entries[end.currentPage].id)
-        assertEquals("每日一悟 305 / 305", entries.last().progressLabel(booksReadingProgressText(end.currentPage, end.pageCount)))
+        assertEquals("305 / 305", entries.last().progressLabel(booksReadingProgressText(end.currentPage, end.pageCount)))
         assertEquals(end, end.settlePage(null, 304, 305))
         val hit = end.selectReading(42, 1)
         assertFalse(hit.showingWisdom)

@@ -202,6 +202,8 @@ class DatabaseMigration(
         if (currentVersion < 64) migrateV63ToV64()
         if (currentVersion < 65) migrateV64ToV65()
         if (currentVersion < 66) migrateV65ToV66()
+        if (currentVersion < 67) migrateV66ToV67()
+        if (currentVersion < 68) migrateV67ToV68()
         DatabaseSchemaInventory.validate(driver, tables = tables)
         afterValidate(driver)
 
@@ -1408,6 +1410,25 @@ class DatabaseMigration(
      * share adopts it into 我的文章. Legacy replies receive revision 0 ("unknown"), so they stay
      * readable in the app but are never replayed into a model context.
      */
+    private fun migrateV66ToV67() = installDerivedStructures("assistant_feature_", "V66 -> V67")
+
+    private fun migrateV67ToV68() = installDerivedStructures("assistant_vector_", "V67 -> V68")
+
+    private fun installDerivedStructures(prefix: String, migration: String) {
+        // Keep new and restored databases on the exact same DDL. No content scan during migration.
+        val objects = DatabaseSchemaInventory.objectStatements(driver)
+            .filterKeys { it.substringAfter(':').startsWith(prefix) }
+        val present = DatabaseSchemaInventory.strings(driver, "SELECT type || ':' || name FROM sqlite_master").toSet()
+        for ((name, sql) in objects) {
+            if (name in present) continue
+            try {
+                driver.execute(null, sql, 0)
+            } catch (error: Exception) {
+                log.e(error) { "Migration $migration: $name" }
+            }
+        }
+    }
+
     internal fun migrateV65ToV66() {
         try {
             addColumnIfMissing("article", "origin_cloud_denied", "INTEGER NOT NULL DEFAULT 0")

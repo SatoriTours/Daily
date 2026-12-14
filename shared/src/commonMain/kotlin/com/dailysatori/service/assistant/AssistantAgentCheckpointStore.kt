@@ -22,6 +22,8 @@ internal class AssistantAgentCheckpointStore(
     private val selectedContextHash: String, private val contextStillValid: () -> Boolean,
     summarySources: String = "[]",
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val requirement: AssistantEvidenceRequirement? = null,
+    private val onValidatedRead: (String, String, String) -> Unit = { _, _, _ -> },
 ) : PersistenceStorageProvider<Unit> {
     private val store = AssistantStore(driver)
     private val db = DailySatoriDatabase(driver)
@@ -37,6 +39,7 @@ internal class AssistantAgentCheckpointStore(
     }
     private val inputVersion = turns.input(turn)?.let(::sha256Hex).orEmpty()
     private val reads = linkedMapOf<String, AssistantReadStamp>()
+    private val searchHits = linkedSetOf<JsonObject>()
     private var latest: AgentCheckpointData? = null
     private var lastPartialAt = timeSource.markNow()
     private var lastPartial: String? = null
@@ -72,7 +75,45 @@ internal class AssistantAgentCheckpointStore(
     fun recordRead(name: String, args: String, result: String) {
         guard()
         require(reads.size < 128 || "$name:$args" in reads)
-        reads["$name:$args"] = AssistantReadStamp(name, args, sha256Hex(result))
+        val stamp = AssistantReadStamp(name, args, sha256Hex(result))
+        val previous = reads.put("$name:$args", stamp)
+        if (previous != null && previous.hash != stamp.hash && (stamp.protectedRead() || name == "search_records"))
+            throw AssistantContextChangedException()
+        trackSearch(name, result)
+    }
+
+    private fun trackSearch(name: String, result: String) {
+        if (name != "search_records") return
+        Json.parseToJsonElement(result).jsonObject["rows"]?.jsonArray?.forEach {
+            if (it.jsonObject["source"]?.jsonPrimitive?.content in protectedSources) searchHits += it.jsonObject
+        }
+    }
+
+    private fun AssistantReadStamp.protectedRead(): Boolean =
+        name in setOf("query_data", "read_record") &&
+            Json.parseToJsonElement(args).jsonObject["source"]?.jsonPrimitive?.content in protectedSources
+
+    /** Synchronous both at transport admission and inside the final reply transaction. */
+    fun guardReads() {
+        val valid = try {
+            data.matchesSearchHits(searchHits) { full, part ->
+                if (requirement?.sameFact(full, part) == false) throw AssistantContextChangedException()
+                requirement?.project(part) ?: part
+            } && reads.values.all { stamp ->
+                !stamp.protectedRead() || sha256Hex(replayRecord(stamp).toString()) == stamp.hash
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+        if (!valid) throw AssistantContextChangedException()
+    }
+
+    private fun replayRecord(stamp: AssistantReadStamp): JsonObject {
+        if (stamp.name == "query_data") return data.queryNow(Json.decodeFromString<AssistantQuery>(stamp.args))
+        val args = Json.parseToJsonElement(stamp.args).jsonObject
+        val result = data.readNow(args.getValue("source").jsonPrimitive.content, args.getValue("id").jsonPrimitive.content,
+            args["offset"]?.jsonPrimitive?.intOrNull ?: 0, args["evidence"]?.jsonPrimitive?.content.orEmpty(),
+            args["query"]?.jsonPrimitive?.content.orEmpty())
+        return requirement?.screen(result, data) ?: result
     }
 
     override suspend fun getCheckpoints(sessionId: String, filter: Unit?): List<AgentCheckpointData> =
@@ -147,27 +188,34 @@ internal class AssistantAgentCheckpointStore(
     private suspend fun validateReads(stamps: List<AssistantReadStamp>): Boolean {
         if (stamps.size > 128) return false
         return try {
-            stamps.all { stamp ->
+            val verified = stamps.map { stamp ->
                 val args = Json.parseToJsonElement(stamp.args).jsonObject
                 val current = when (stamp.name) {
                     "list_data_sources" -> data.catalog()
-                    "query_data" -> data.query(Json.decodeFromString<AssistantQuery>(stamp.args))
+                    "query_data", "read_record" -> replayRecord(stamp)
                     "aggregate_data" -> data.aggregate(Json.decodeFromString<AssistantAggregate>(stamp.args))
-                    "read_record" -> data.read(args["source"]!!.jsonPrimitive.content, args["id"]!!.jsonPrimitive.content,
-                        args["offset"]?.jsonPrimitive?.intOrNull ?: 0)
                     "read_news_digest" -> Json.decodeFromString<ReadNewsArgs>(stamp.args).let { news.read(it.date, it.window) }
                     "search_records" -> data.search(args["query"]!!.jsonPrimitive.content,
                         args["sources"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
                         args["limit"]?.jsonPrimitive?.intOrNull ?: 20, args["offset"]?.jsonPrimitive?.longOrNull ?: 0)
+                        .let { requirement?.screen(it, data) ?: it }
                     else -> return false
                 }
-                sha256Hex(current.toString()) == stamp.hash
+                val result = current.toString()
+                if (sha256Hex(result) != stamp.hash) return false
+                stamp to result
             }
+            verified.forEach { (stamp, result) ->
+                trackSearch(stamp.name, result)
+                onValidatedRead(stamp.name, stamp.args, result)
+            }
+            true
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { false }
     }
 
     companion object {
+        private val protectedSources = AssistantFeatureIndex.sources.toSet() + "chat"
         internal const val FORMAT = "koog-1.3.0/daily-steps-v2"
         private val codec = Json { encodeDefaults = true }
         val NODE_IDS = setOf("ask_model", "prepare_tools", "execute_one_tool", "send_results", "deliver_answer", "budget_exhausted")

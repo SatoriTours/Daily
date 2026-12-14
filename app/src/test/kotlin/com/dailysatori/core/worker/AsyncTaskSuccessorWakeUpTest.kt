@@ -332,6 +332,32 @@ class AsyncTaskSuccessorWakeUpTest {
     }
 
     @Test
+    fun assistantRecoveryAndCancellationWakeOnlyEligibleSessions() = runBlocking {
+        withRepository(false) { repo, _ ->
+            val turns = com.dailysatori.service.assistant.AssistantTurnRepository(requireNotNull(currentDriver))
+            fun send(session: String, client: String) = turns.accept(session, client, "合成问题", 1L, "UTC").taskId
+            val first = send("a", "1")
+            val next = send("a", "2")
+            val tail = send("a", "3")
+            val other = send("b", "1")
+            val scheduler = AsyncTaskScheduler(app)
+            assertTrue(repo.claimForSerialRun(first, "assistant_turn", "owner", Long.MAX_VALUE))
+            repo.markRetry(first, "offline", "", System.currentTimeMillis() + 60_000)
+            scheduler.recoverAndEnqueueRunnable()
+            assertTrue(unfinishedStates(asyncTaskWorkName(other)).isNotEmpty())
+            assertTrue(unfinishedStates(asyncTaskWorkName(next)).isEmpty())
+            assertTrue(unfinishedStates(asyncTaskWorkName(tail)).isEmpty())
+            scheduler.cancel(first)
+            assertTrue(unfinishedStates(asyncTaskWakeUpWorkName(next, ownerIdentity(first))).isNotEmpty())
+            assertTrue(unfinishedStates(asyncTaskWakeUpWorkName(tail, ownerIdentity(first))).isEmpty())
+            assertTrue(repo.claimForSerialRun(next, "assistant_turn", "next", Long.MAX_VALUE))
+            repo.finishSuccess(next, "")
+            scheduler.notifyTerminal(next)
+            assertTrue(unfinishedStates(asyncTaskWakeUpWorkName(tail, ownerIdentity(next))).isNotEmpty())
+        }
+    }
+
+    @Test
     fun processRecoveryArmsOnlyTheHeadOfThePersistedSerialQueue() = runBlocking {
         withRepository(false) { repo, _ ->
             val owner = repo.enqueue("remote_news_fetch", "{}", "process-head")

@@ -63,6 +63,8 @@ import org.koin.dsl.binds
 import java.io.File
 
 val appModule: Module = module {
+    single { com.dailysatori.service.backup.DeviceTransferStore(androidContext(), get()) }
+    single { com.dailysatori.core.transfer.TransferController(androidContext(), get(), get(), get()) }
     single { com.dailysatori.core.bookkeeping.BookkeepingCaptureMonitor() }
     single { com.dailysatori.core.bookkeeping.BookkeepingNotificationRecovery(androidContext(), get(), get()) }
     single { com.dailysatori.core.bookkeeping.PhoneNotificationIdentity(get()) }

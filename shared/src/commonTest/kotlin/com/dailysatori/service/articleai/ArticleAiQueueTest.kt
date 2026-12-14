@@ -6,6 +6,7 @@ import com.dailysatori.config.DatabaseConfig
 import com.dailysatori.config.SettingKeys
 import com.dailysatori.data.repository.*
 import com.dailysatori.service.ai.AiHttpFailure
+import com.dailysatori.service.ai.AiRequestPriority
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.AsyncTaskRunner
@@ -595,6 +596,8 @@ class ArticleAiQueueTest {
     }
 
     @Test fun prioritizesManualAndKeepsOnePaidRequestAcrossSources() = withFixture {
+        val priorities = mutableListOf<AiRequestPriority?>()
+        beforeResponse = { priorities += kotlin.coroutines.coroutineContext[AiRequestPriority] }
         val history = save("history", "This history is yet to be processed.")
         val news = save("new", "This recent article is written in English.")
         val duplicate = save("dup", "This recent article is written in English.\n")
@@ -613,6 +616,11 @@ class ArticleAiQueueTest {
         tick()
         assertNotNull(view(history).translation)
         assertEquals(2, requests.size)
+        assertEquals(listOf<AiRequestPriority?>(AiRequestPriority.USER_ACTION, AiRequestPriority.MAINTENANCE), priorities)
+        val fresh = save("fresh", "A separate new body is processed normally.")
+        queue.onNewBody(articles.getById(fresh)!!)
+        tick()
+        assertEquals(AiRequestPriority.NORMAL, priorities.last())
     }
 
     @Test fun explicitRequestProcessesStoredPreviewWithoutWaitingForFullBody() = withFixture {

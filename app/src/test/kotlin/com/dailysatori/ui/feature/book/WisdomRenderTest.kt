@@ -16,7 +16,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ApplicationProvider
+import com.dailysatori.ui.component.appbar.PageAction
 import com.dailysatori.ui.theme.DailySatoriTheme
+import com.dailysatori.ui.theme.Height
 import java.io.File
 import java.time.LocalDate
 import kotlin.test.assertEquals
@@ -46,6 +48,37 @@ class WisdomRenderTest {
     private val date = LocalDate.of(2026, 12, 13)
 
     private fun progress(index: Int) = booksReadingProgressText(index, entries.size)
+    private val actions = listOf(PageAction("添加书籍") {}, PageAction("搜索") {})
+
+    @Test fun coverHeaderKeepsFullTitleAndSeparateActionsOnNarrowScreens() {
+        val title = "《查拉图斯特拉如是说：全本及注释修订版》"
+        val reading = entries.last().copy(book = title)
+        var picked = false
+        compose.setContent {
+            DailySatoriTheme {
+                ReadingCalendarCover(reading, progress(entries.lastIndex), date, false, actions, { picked = true }, {}, {}, {})
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(1, layout.lineCount)
+        assertTrue(layout.isLineEllipsized(0))
+        val picker = compose.onNodeWithText(title).assertHasClickAction()
+            .assertWidthIsAtLeast(Height.touchTarget).assertHeightIsAtLeast(Height.touchTarget)
+        val more = compose.onNodeWithContentDescription("更多").assertHasClickAction()
+            .assertWidthIsAtLeast(Height.touchTarget).assertHeightIsAtLeast(Height.touchTarget)
+        val counter = compose.onNodeWithText("305 / 305", useUnmergedTree = true).assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(picker.getUnclippedBoundsInRoot().right < counter.left)
+        assertTrue(counter.right <= more.getUnclippedBoundsInRoot().left)
+        if (proofs) capture("long-title", "cover")
+        picker.performClick()
+        compose.runOnIdle { assertTrue(picked) }
+        more.performClick()
+        compose.onNodeWithText("搜索").assertIsDisplayed()
+    }
 
     @Test fun actualResourcesAndSwipeUseDensePageNumbersAtBothEnds() {
         assertEquals(305, entries.size)
@@ -56,16 +89,24 @@ class WisdomRenderTest {
             DailySatoriTheme {
                 val pager = rememberReadingPager(keys, current, false) { current = it }
                 HorizontalPager(pager, Modifier.fillMaxSize().testTag("collection"), key = { keys[it] }) {
-                    ReadingCalendarCover(entries[it], progress(it), date, false, emptyList(), {}, {}, {}, {})
+                    ReadingCalendarCover(entries[it], progress(it), date, false, actions, {}, {}, {}, {})
                 }
             }
         }
-        compose.onNodeWithText("每日一悟 1 / 305").assertIsDisplayed()
+        if (proofs) capture("first", "cover")
+        compose.onNodeWithText("《庄子》").assertIsDisplayed()
+        compose.onNodeWithText("庄周及后学", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("每日一悟", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("1 / 305").assertIsDisplayed()
         compose.onNodeWithTag("collection").performTouchInput { swipeLeft() }
-        compose.runOnIdle { assertEquals(1, current); current = entries.lastIndex - 1 }
-        compose.onNodeWithText("每日一悟 304 / 305").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, current); current = 60 }
+        compose.onNodeWithText("61 / 305").assertIsDisplayed()
+        if (proofs) capture("middle", "cover")
+        compose.runOnIdle { current = entries.lastIndex - 1 }
+        compose.onNodeWithText("304 / 305").assertIsDisplayed()
         compose.onNodeWithTag("collection").performTouchInput { swipeLeft() }
-        compose.onNodeWithText("每日一悟 305 / 305").assertIsDisplayed()
+        compose.onNodeWithText("305 / 305").assertIsDisplayed()
+        if (proofs) capture("last", "cover")
         compose.runOnIdle { assertEquals("365", entries[current].id) }
         compose.onNodeWithTag("collection").performTouchInput { swipeRight() }
         compose.runOnIdle { assertEquals(303, current) }

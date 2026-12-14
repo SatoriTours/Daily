@@ -7,6 +7,7 @@ import com.dailysatori.data.repository.ArticleAiRepository
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.service.ai.AiHttpFailure
+import com.dailysatori.service.ai.AiRequestPriority
 import com.dailysatori.service.asynctask.*
 import com.dailysatori.shared.db.Ai_config
 import com.dailysatori.shared.db.Article
@@ -14,6 +15,7 @@ import com.dailysatori.shared.db.Article_ai_job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -190,7 +192,12 @@ class ArticleAiQueue(
                     throw ArticleRunLeaseLostException()
                 }
                 check(current(job) != null) { "Article source changed" }
-                remote.request(config, mode, input).also { usages += it.usage }
+                val priority = when {
+                    job.priority >= ArticleAiRepository.MANUAL -> AiRequestPriority.USER_ACTION
+                    job.priority == ArticleAiRepository.HISTORY_PRIORITY -> AiRequestPriority.MAINTENANCE
+                    else -> AiRequestPriority.NORMAL
+                }
+                withContext(priority) { remote.request(config, mode, input) }.also { usages += it.usage }
             }
             // A cancellation or lease loss after the last request must not be written as success.
             currentCoroutineContext().ensureActive()

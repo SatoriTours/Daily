@@ -17,6 +17,12 @@ article_fts_stat:id,value
 article_tag:article_id,tag_id
 assistant_action:id,turn_id,kind,parameters_json,fingerprint,status,target_id,task_id,error_code
 assistant_index_segment:source_id,source_version,segment_index,content,ai_state
+assistant_feature_work:version,source,record_id,position,ready
+assistant_feature_posting:version,field_no,position,dimension,weight
+assistant_feature_cursor:source,last_key
+assistant_vector_owner:id,generation,model_hash,source_no,last_row
+assistant_vector_record:id,source,record_id,version,signature,position,ready
+assistant_vector_segment:record,field,offset_utf16,checksum,embedding
 assistant_memory_exclusion:source_type,source_id,created_at
 assistant_reference:turn_id,source_type,source_id,title
 assistant_session:id,created_at,summary,summary_sources_json,summary_version
@@ -164,6 +170,8 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
 
     internal fun validateColumns(driver: SqlDriver, version: Long, includeProjection: Boolean = true) {
         val required = columns.filterKeys { (version>=49 || it !in setOf("remote_feed_staged_article","remote_feed_scan_node")) &&
+            (version>=67 || !it.startsWith("assistant_feature_")) &&
+            (version>=68 || !it.startsWith("assistant_vector_")) &&
             (version>=55 || !it.startsWith("opportunity_")) &&
             (version>=51 || it!="remote_feed_history_state") &&
             (version>=53 || !it.startsWith("article_ai_")) &&
@@ -239,6 +247,8 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
     fun missingObjects(driver: SqlDriver, version: Long = com.dailysatori.config.DatabaseConfig.currentSchemaVersion): Map<String, String> {
         val actual = strings(driver, "SELECT type || ':' || name FROM sqlite_master").toSet()
         val missing = requiredSchemaObjects.filterTo(mutableSetOf()) { name -> name !in actual && !(
+            (version<67 && name.substringAfter(':').startsWith("assistant_feature_")) ||
+            (version<68 && name.substringAfter(':').startsWith("assistant_vector_")) ||
             (version<57 && name=="table:content_source_link") ||
             (version<64 && name=="table:x_timeline_credential") ||
             (version<47 && name=="table:remote_feed_sync_state") ||

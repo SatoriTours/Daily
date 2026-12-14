@@ -1,6 +1,7 @@
 package com.dailysatori.service.asynctask
 
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.service.ai.AiRequestPriority
 import com.dailysatori.service.diagnostics.*
 import com.dailysatori.shared.db.Async_task
 import kotlinx.coroutines.CancellationException
@@ -12,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import kotlinx.serialization.json.*
 
@@ -142,7 +144,9 @@ class AsyncTaskRunner(
             val result = try {
                 withTimeout(executionTimeoutMs(task.type).coerceAtLeast(1L)) {
                     executeWithLeaseHeartbeat(taskId, leaseOwner) {
-                        handler.execute(taskId, executionPayload, task.checkpoint_json, reporter)
+                        withContext(task.aiPriority()) {
+                            handler.execute(taskId, executionPayload, task.checkpoint_json, reporter)
+                        }
                     }
                 }
             } catch (_: TimeoutCancellationException) {
@@ -286,6 +290,15 @@ class AsyncTaskRunner(
         const val MIN_HEARTBEAT_MS = 30_000L
 
     }
+}
+
+private fun Async_task.aiPriority(): AiRequestPriority = when (type) {
+    "assistant_turn", "reminder_ai_parse" -> AiRequestPriority.INTERACTIVE
+    "book_viewpoint_generate" -> AiRequestPriority.USER_ACTION
+    "save_article" -> if (priority > 0) AiRequestPriority.USER_ACTION else AiRequestPriority.NORMAL
+    "assistant_index", "assistant_summary", "assistant_history_backfill", "article_memory_extract",
+    "diary_knowledge_extract", "diary_tag_generate", "external_favorite_organize" -> AiRequestPriority.MAINTENANCE
+    else -> AiRequestPriority.NORMAL
 }
 
 private fun AsyncTaskRunOutcome.diagnosticStage(): String = when (this) {

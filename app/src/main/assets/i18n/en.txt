@@ -1,3 +1,85 @@
+transfer.missing	%d images were already missing from this snapshot. Their records remain, but the images cannot be restored.
+transfer.local_missing	%d images are already missing here. The safety copy cannot include them.
+transfer.confirm_missing	I understand which images are missing and agree to replace local data and settings
+transfer.completed	Transfer restored
+transfer.undo_completed	Safety copy restored
+transfer.not_restored	Restore not completed
+transfer.safety_path	Find your local copy from %s in Settings → Data management → Safety copy.
+transfer.close	Done
+transfer.pending	Restore queued. Close and reopen the app to see the result.
+transfer.book_viewpoint	Viewpoints %d
+transfer.chat_conversation	Assistant messages %d
+transfer.remote_news_source	Subscriptions %d
+transfer.preparing	Approved. Waiting for the old phone to create a snapshot…
+transfer.title	Phone transfer
+transfer.subtitle	Transfer over Wi-Fi without internet
+transfer.intro	Connect both phones to the same Wi-Fi. The old phone’s snapshot replaces all data on this phone. Nothing is merged.
+transfer.old	This is the old phone
+transfer.old_help	Show a QR code and keep all data here
+transfer.new	This is the new phone
+transfer.new_help	Scan the old phone’s code
+transfer.help	Keep both phones awake. Turn off VPN and avoid guest Wi-Fi or client isolation. Scan again if interrupted.
+transfer.scan	Scan the transfer code on the old phone
+transfer.camera_help	Camera access is only used for offline scanning. You can also choose an image.
+transfer.camera	Allow camera
+transfer.flash	Turn flashlight on
+transfer.flash_off	Turn flashlight off
+transfer.album	Scan from photos
+transfer.connect	Opening a secure connection…
+transfer.running	Phone transfer in progress
+transfer.qr	Scan with the new phone
+transfer.expires	Refreshes in %d seconds. Keep this code private.
+transfer.approve	Check that both phones show this code
+transfer.wait	Compare the code and allow sending on the old phone
+transfer.sensitive	Includes private journals, audio, accounts, personal records and AI keys. Only allow your other phone. Cancel if the codes differ.
+transfer.allow	Codes match · Allow transfer
+transfer.prepare	Creating an encrypted snapshot…
+transfer.preview	Transfer preview
+transfer.from	%s · %s · %s
+transfer.article	Articles %d
+transfer.diary	Journals %d
+transfer.book	Books %d
+transfer.bookkeeping_entry	Entries %d
+transfer.reminder	Reminders %d
+transfer.idea_topic	Ideas %d
+transfer.life	Records %d
+transfer.media	Files %d
+transfer.wait_receive	Confirm on the new phone.
+transfer.storage	Estimated space needed: %s · Available: %s
+transfer.impact	About %s of local data or settings will be replaced. An encrypted safety copy is made at restart. Only the latest is kept. Your backup folder and password stay unchanged.
+transfer.overwrite	Replace my local data and settings
+transfer.receive	Receive and restore
+transfer.transfer	Transferring securely
+transfer.rate	%s / %s · %s/s · About %d s left
+transfer.ack	Waiting for verification…
+transfer.verify	Decrypting and verifying…
+transfer.commit	Committing changes. Keep the app open until it restarts.
+transfer.sent	The new phone verified the transfer. Check it for the restore result. This phone’s data is unchanged.
+transfer.cancel	Cancel
+transfer.back	Back to transfer
+transfer.wifi	Connect both phones to the same Wi-Fi. Network changes invalidate the session.
+transfer.connection	Connection failed or the other phone left. Scan again.
+transfer.timeout	Connection timed out. Scan again.
+transfer.bad_qr	Invalid, expired or off-network code. Scan a new transfer code.
+transfer.version	Incompatible database versions. Update both phones to the same app version.
+transfer.space	Free up storage space and try again.
+transfer.conflict	A recording is active or data changed. Stop recording and preview again.
+transfer.invalid	Verification failed. Nothing replaced. Check files, app versions and storage.
+transfer.snapshot	Could not create a complete snapshot. Check recordings, attachments and free space.
+transfer.safety	Safety copy
+transfer.saved	%s · Only restorable on this phone
+transfer.restore	Restore safety copy
+transfer.restore_confirm	This replaces current data and restarts the app. Current data will become the new safety copy. Continue?
+transfer.delete	Delete copy
+transfer.delete_confirm	You will no longer be able to recover the previous data. Delete this copy?
+transfer.success	Transfer restored. Review permissions and background tasks in Data management.
+transfer.restored	Safety copy restored. Review permissions and background tasks.
+transfer.failed	Restore failed. Original data retained. Check free space and device keys.
+transfer.details	Reminders were rebuilt. Web sessions, device authorizations and vector indexes were not transferred. Reauthorize services as needed.
+transfer.notification	Check notifications and channels
+transfer.alarm	Review exact alarm access
+transfer.paused	Assistant tasks are paused. Automatic processing is off. Review settings before resuming; AI charges or online requests may follow.
+transfer.resume	Resume background processing and restart
 reminder_ui.today_count	%d today
 reminder_ui.overdue_count	%d overdue
 reminder_ui.paused_count	Paused · %d

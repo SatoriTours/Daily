@@ -33,6 +33,11 @@ import org.koin.androidx.compose.koinViewModel
 
 @Composable
 fun BackupSettingsScreen(onBack: () -> Unit = {}, onRestore: () -> Unit = {}) {
+    var transfer by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (transfer) {
+        DeviceTransferScreen { transfer = false }
+        return
+    }
     val viewModel: BackupSettingsViewModel = koinViewModel()
     val state by viewModel.state.collectAsState()
     val busy = state.isBackingUp || state.isSavingDirectory || state.isVerifying
@@ -60,6 +65,7 @@ fun BackupSettingsScreen(onBack: () -> Unit = {}, onRestore: () -> Unit = {}) {
     BackupPageScaffold(title = i18n.t("settings_design.storage"), onBack = onBack, busy = busy) { modifier ->
         Column(modifier.verticalScroll(rememberScrollState()).padding(Spacing.m),
             verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
+            TransferEntry(i18n, !busy) { transfer = true }
             Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.xs), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(i18n.t("settings_design.backup_configuration"), style = MaterialTheme.typography.labelLarge,

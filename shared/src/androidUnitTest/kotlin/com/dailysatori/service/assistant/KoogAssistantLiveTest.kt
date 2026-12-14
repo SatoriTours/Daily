@@ -17,6 +17,47 @@ import org.junit.Assume.assumeTrue
 import kotlin.test.*
 
 class KoogAssistantLiveTest {
+    @Test fun syntheticComparisonUsesScopedEvidenceAndSeparatesInference() = runBlocking<Unit> {
+        assumeTrue("Set DAILY_AI_LIVE_TEST=1", System.getenv("DAILY_AI_LIVE_TEST") == "1")
+        val file = File("../.local/ai-test.json")
+        require(file.isFile)
+        val values = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrElse { error("AI 测试配置格式无效") }
+        fun required(key: String) = values[key]?.jsonPrimitive?.content?.trim()?.takeIf(String::isNotBlank) ?: error("AI 测试配置缺少 $key")
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val configs = AIConfigRepository(db)
+            configs.insert(required("provider"), required("apiAddress"), required("apiToken"), required("modelName"), 1)
+            val store = AssistantStore(driver)
+            store.exec("""INSERT INTO article(id,title,original_markdown_content,created_at,updated_at) VALUES
+                (1,'风铃项目的方案','公开合成资料：风铃项目的方案要求种植83株树苗。',1749988800000,1)""")
+            store.exec("""INSERT INTO diary(id,content,created_at,updated_at) VALUES
+                (2,'公开合成资料：风铃项目实地记录，方案推进中，已种植37株树苗。',1749988800000,1),
+                (3,'风铃项目的方案记录是去年92株。',1718452800000,1)""")
+            HttpClient(OkHttp) { install(HttpTimeout) { requestTimeoutMillis = 120_000; connectTimeoutMillis = 15_000 } }.use { client ->
+                val actions = AssistantActionService(driver, RepositoryAssistantBusiness(driver) { _, _ -> })
+                val memory = AssistantMemoryService(driver)
+                val runtime = KoogAssistantRuntime(driver, AiService(client), AiConfigService(configs), actions, memory,
+                    com.dailysatori.service.mcp.RemoteMcpClient(client))
+                val tasks = AsyncTaskRepository(db)
+                val runner = com.dailysatori.service.asynctask.AsyncTaskRunner(tasks,
+                    com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry(
+                        listOf(AssistantTurnTaskHandler(AssistantTurnRepository(driver), tasks, runtime))))
+                val chat = PersistentAssistantConversation(driver, actions, memory) {}
+                chat.setCloudConsent(true)
+                val turn = chat.send("synthetic", "one", "请比较2025年文章和日记里关于风铃项目的方案的记录，分别列出资料和推断，使用阿拉伯数字及 source/id 引用。")
+                assertEquals(com.dailysatori.service.asynctask.AsyncTaskRunOutcome.Succeeded, runner.run(turn.taskId))
+                val replyId = requireNotNull(AssistantTurnRepository(driver).get(turn.id)?.responseMessageId)
+                val answer = requireNotNull(ChatConversationRepository(db).getById(replyId)).content
+                assertTrue(answer.contains("83") && answer.contains("37") && !answer.contains("92"))
+                assertTrue(answer.contains("推断") || answer.contains("推测"))
+                assertTrue(answer.contains("article/1") && answer.contains("diary/2"))
+                assertTrue(actions.list(turn.id).isEmpty())
+                assertTrue(SettingRepository(db).get("assistant.ai.requests.${turn.id}")!!.toInt() in 1..6)
+            }
+        }
+    }
+
     @Test
     fun configuredStreamingAndIncrementalSummaryUseExistingProviderAndPurposes() = runBlocking<Unit> {
         assumeTrue("Set DAILY_AI_LIVE_TEST=1 for a small real assistant test", System.getenv("DAILY_AI_LIVE_TEST") == "1")

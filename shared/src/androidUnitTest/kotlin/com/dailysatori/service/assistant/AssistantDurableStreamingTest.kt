@@ -28,6 +28,34 @@ import kotlin.time.TestTimeSource
 import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.milliseconds
 class AssistantDurableStreamingTest {
+    @Test fun scopedForgedAnswerNeverAppearsInProgressOrSavedGraph() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val question = AssistantHoldoutCorpus.questions.single { it.code == "S1" }.question
+            val turn = f.conversation.send("guard", "client", question)
+            var leaked = false
+            var sawCheckpoint = false
+            val listener = object : app.cash.sqldelight.Query.Listener {
+                override fun queryResultsChanged() {
+                    val state = f.tasks.getById(turn.taskId)?.checkpoint_json.orEmpty()
+                    if (state.isNotEmpty()) sawCheckpoint = true
+                    if ("diary/999" in state || "兑盐" in state) leaked = true
+                }
+            }
+            val stream = event("引用 diary/999，需要兑盐。".repeat(60)) +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            f.driver.addListener("async_task", listener = listener)
+            try {
+                HttpClient(MockEngine { respond(stream, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream")) }).use { client ->
+                    val runtime = KoogAssistantRuntime(f.driver, AiService(client), f.configs, f.actions, f.memory, RemoteMcpClient(client))
+                    val runner = AsyncTaskRunner(f.tasks, AsyncTaskHandlerRegistry(listOf(AssistantTurnTaskHandler(f.turns, f.tasks, runtime))))
+                    assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(turn.taskId))
+                    assertTrue(sawCheckpoint)
+                    assertFalse(leaked)
+                    assertTrue("无法确认" in f.conversation.messages("guard").first().last().content)
+                }
+            } finally { f.driver.removeListener("async_task", listener = listener) }
+        }
+    }
     @OptIn(kotlin.time.ExperimentalTime::class)
     @Test fun partialUpdatesReachTheDisplayWithinOneHundredMilliseconds() = runBlocking<Unit> {
         Fixture().use { f ->

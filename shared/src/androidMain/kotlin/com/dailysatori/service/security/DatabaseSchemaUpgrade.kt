@@ -176,8 +176,10 @@ internal class DatabaseSchemaUpgrade(
         // V56-V64 rewrote the news transport slots (including the added capability column); V65 adds
         // one article column plus bounded, idempotent backfills. Keep this opt-in per target: a later
         // schema must not inherit the shortcut for migrations that rewrite or discard other tables.
-        private const val NEWS_ONLY_TARGET = 66L
-        private val NEWS_ONLY_SOURCES = 56L..65L
+        // V67 adds only empty derived structures and mutation triggers, after all earlier writes.
+        // V68 only installs empty, explicitly populated vector tables and delete triggers.
+        private const val NEWS_ONLY_TARGET = 68L
+        private val NEWS_ONLY_SOURCES = 56L..67L
         /**
          * The only tables V56-V62 touch; their constraints, references and rows are still verified.
          * V61 and V62 add one column each without rewriting any row.
