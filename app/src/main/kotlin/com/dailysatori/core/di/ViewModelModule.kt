@@ -179,6 +179,7 @@ val viewModelModule: Module = module {
             bookIntelligenceService = get(),
             asyncTaskRepo = get(),
             asyncTaskScheduler = get(),
+            readingPreferences = androidContext().getSharedPreferences("book_reading", android.content.Context.MODE_PRIVATE),
             wisdomLoader = { com.dailysatori.ui.feature.book.loadDailyWisdom(resources) },
         )
     }

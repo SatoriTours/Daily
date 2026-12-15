@@ -1,5 +1,6 @@
 package com.dailysatori.ui.feature.book
 
+import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import co.touchlab.kermit.Logger
@@ -12,150 +13,122 @@ import com.dailysatori.service.book.BookGenerationException
 import com.dailysatori.service.book.BookIntelligenceService
 import com.dailysatori.service.asynctask.AsyncTaskType
 import kotlinx.coroutines.CancellationException
-import com.dailysatori.shared.db.Book
-import com.dailysatori.shared.db.Book_viewpoint
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-data class BooksState(
-    val books: List<Book> = emptyList(),
-    val wisdom: List<WisdomEntry> = emptyList(),
-    val viewpoints: List<Book_viewpoint> = emptyList(),
-    val currentBookId: Long? = null,
-    val currentPage: Int = 0,
-    val readingDate: LocalDate = LocalDate.now(),
-    val requestedPage: Int? = null,
-    val targetViewpointId: Long? = null,
-    val isLoading: Boolean = false,
-    val booksLoaded: Boolean = false,
-    val viewpointsLoadedFor: Long? = null,
-    val refreshingBookId: Long? = null,
-    val refreshMessage: String? = null,
-    val error: String? = null,
-) {
-    val showingWisdom get() = booksLoaded && currentBookId == null && wisdom.isNotEmpty()
-    val pageCount get() = if (showingWisdom) wisdom.size else viewpoints.size
-}
-
-@OptIn(ExperimentalCoroutinesApi::class)
 class BooksViewModel(
     private val bookRepo: BookRepository,
     private val viewpointRepo: BookViewpointRepository,
     private val bookIntelligenceService: BookIntelligenceService,
     private val asyncTaskRepo: AsyncTaskRepository,
     private val asyncTaskScheduler: AsyncTaskScheduler,
+    private val readingPreferences: SharedPreferences? = null,
+    private val today: () -> LocalDate = LocalDate::now,
     private val wisdomLoader: () -> List<WisdomEntry> = { emptyList() },
 ) : ViewModel() {
-    private val _state = MutableStateFlow(BooksState())
-    val state: StateFlow<BooksState> = _state.asStateFlow()
+    private val _state = MutableStateFlow(BooksState(readingDate = today(), bookmark = readingPreferences?.readLibraryBookmark()))
+    internal val state: StateFlow<BooksState> = _state.asStateFlow()
     private val log = Logger.withTag("BooksRefresh")
     private var loadJob: Job? = null
 
     init {
         loadBooks()
-        observeViewpoints()
     }
 
     fun loadBooks() {
         if (loadJob?.isActive == true) return
-        loadJob = viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isLoading = true) }
+        loadJob = viewModelScope.launch {
             val wisdom = try {
-                wisdomLoader()
+                withContext(Dispatchers.IO) { wisdomLoader() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 emptyList()
             }
-            bookRepo.getAll().collect { books ->
-                _state.update { it.copy(wisdom = wisdom).withBooks(books) }
+            bookRepo.getAll().combine(viewpointRepo.getAll(), ::Pair).collect { (books, viewpoints) ->
+                updateReading { it.withLibrary(books, viewpoints, wisdom) }
             }
         }
     }
 
-    fun selectBook(bookId: Long?, page: Int? = null, viewpointId: Long? = null) {
-        _state.update { it.selectReading(bookId, page, viewpointId) }
+    fun selectBook(bookId: Long?, viewpointId: Long? = null, wisdomPage: Int? = null) {
+        updateReading { it.selectReading(bookId, viewpointId, wisdomPage) }
     }
 
-    fun settlePage(bookId: Long?, from: Int, page: Int) {
-        _state.update { it.settlePage(bookId, from, page) }
+    fun openBook(bookId: Long, viewpointId: Long?) {
+        updateReading { it.onDate(today()).selectReading(bookId, viewpointId) }
     }
 
-    fun resumeCalendar() {
-        val today = LocalDate.now()
-        _state.update { it.onDate(today) }
+    fun settlePage(fromKey: String, toKey: String) {
+        updateReading { it.settlePage(fromKey, toKey) }
     }
 
-    private fun observeViewpoints() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _state.map { it.currentBookId }
-                .distinctUntilChanged()
-                .flatMapLatest { bookId ->
-                    val viewpoints = if (bookId == null) emptyFlow() else viewpointRepo.getByBook(bookId)
-                    viewpoints.map { bookId to it }
-                }.collect { (bookId, viewpoints) ->
-                    _state.update { if (it.currentBookId == bookId) it.loaded(viewpoints) else it }
-                }
+    fun resumeCalendar(rotateWisdom: Boolean = true) {
+        updateReading { if (!it.showingWisdom || rotateWisdom) it.onDate(today()) else it }
+    }
+
+    // UI events and repository snapshots reduce serially on Main, including bookmark writes.
+    private inline fun updateReading(transform: (BooksState) -> BooksState) {
+        val previous = _state.value
+        val next = transform(previous)
+        if (next.bookmark != null && next.bookmark != previous.bookmark) {
+            readingPreferences?.writeLibraryBookmark(next.bookmark)
         }
+        _state.value = next
     }
 
     fun shuffle() {
-        val books = _state.value.books
-        if (books.isNotEmpty()) {
-            val randomBook = books.random()
-            selectBook(randomBook.id)
-        }
-    }
-
-    fun refresh() {
-        loadBooks()
-    }
-
-    fun refreshCurrentBook() {
         val snapshot = _state.value
-        val bookId = snapshot.currentBookId ?: snapshot.viewpoints.getOrNull(snapshot.currentPage)?.book_id ?: return
-        refreshBook(bookId)
+        val current = snapshot.currentViewpoint
+        val next = snapshot.viewpoints.filter { it.book_id != current?.book_id }.randomOrNull()
+            ?: snapshot.viewpoints.filter { it.id != current?.id }.randomOrNull()
+            ?: snapshot.viewpoints.firstOrNull()
+        if (next != null) selectBook(next.book_id, next.id)
     }
 
     fun refreshBook(bookId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val book = bookRepo.getById(bookId) ?: return@launch
-            val taskId = asyncTaskRepo.enqueue(
-                type = AsyncTaskType.book_viewpoint_generate.name,
-                payloadJson = bookViewpointGenerateTaskPayloadJson(bookId),
-                uniqueKey = "book_viewpoint_generate:$bookId",
-            )
-            asyncTaskScheduler.enqueue(taskId)
-            log.i { "Book refresh queued task=$taskId" }
-            _state.update {
-                it.copy(
-                    refreshingBookId = bookId,
-                    refreshMessage = booksRefreshQueuedText(book.title),
-                    error = null,
-                )
+        if (_state.value.refreshingBookId != null) return
+        updateReading { it.copy(refreshingBookId = bookId) }
+        viewModelScope.launch {
+            try {
+                val message = withContext(Dispatchers.IO) { enqueueBookRefresh(bookId) }
+                if (message != null) updateReading { it.copy(refreshMessage = message) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                log.w { "Book refresh could not be scheduled: ${failure.javaClass.simpleName}" }
+                updateReading { it.copy(refreshMessage = booksRefreshQueueFailedText()) }
+            } finally {
+                updateReading { it.copy(refreshingBookId = null) }
             }
-            selectBook(bookId)
-            _state.update { it.copy(refreshingBookId = null) }
         }
     }
 
-    fun clearRefreshMessage() {
-        _state.update { it.copy(refreshMessage = null) }
+    private suspend fun enqueueBookRefresh(bookId: Long): String? {
+        val book = bookRepo.getById(bookId) ?: return null
+        val taskId = asyncTaskRepo.enqueue(
+            type = AsyncTaskType.book_viewpoint_generate.name,
+            payloadJson = bookViewpointGenerateTaskPayloadJson(bookId),
+            uniqueKey = "book_viewpoint_generate:$bookId",
+        )
+        asyncTaskScheduler.enqueue(taskId)
+        log.i { "Book refresh queued task=$taskId" }
+        return booksRefreshQueuedText(book.title)
     }
 
-    fun setPage(page: Int) {
-        _state.update { if (page in 0 until it.pageCount) it.copy(currentPage = page) else it }
+    fun clearRefreshMessage() {
+        updateReading { it.copy(refreshMessage = null) }
+    }
+
+    fun selectPage(key: String) {
+        updateReading { it.selectPage(key) }
     }
 
     fun deleteBook(bookId: Long) {

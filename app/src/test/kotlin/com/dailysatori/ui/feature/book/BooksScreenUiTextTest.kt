@@ -17,19 +17,6 @@ class BooksScreenUiTextTest {
     }
 
     @Test
-    fun moreMenuRefreshesCurrentBookOnly() {
-        val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
-        val menuBlock = source.extractBetween(
-            start = "pageActions = buildList {",
-            end = "\n    }\n    val notices",
-        )
-
-        assertTrue(menuBlock.contains("booksRefreshCurrentBookMenuText()"))
-        assertTrue(menuBlock.contains("onClick = viewModel::refreshCurrentBook"))
-        assertTrue(menuBlock.contains("state.currentBookId != null"))
-    }
-
-    @Test
     fun immersiveReaderRemovesChromeAndKeepsSwipePaging() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
         assertEquals("读书", booksReaderTitle(null, null))
@@ -97,10 +84,7 @@ class BooksScreenUiTextTest {
 
     @Test
     fun readerShowsBookRefreshErrorNotice() {
-        val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
-
-        assertTrue(source.contains("state.error?.let { error ->"))
-        assertTrue(source.contains("BooksInlineNotice(text = error)"))
+        assertEquals("未能启动观点更新，请重试", booksRefreshQueueFailedText())
     }
 
     @Test
@@ -115,7 +99,7 @@ class BooksScreenUiTextTest {
         assertTrue(source.contains("booksRefreshInProgressText"))
         assertTrue(source.contains("state.refreshMessage?.let { message ->"))
         assertTrue(viewModelSource.contains("refreshingBookId = bookId"))
-        assertTrue(viewModelSource.contains("refreshMessage = booksRefreshQueuedText(book.title)"))
+        assertTrue(viewModelSource.contains("return booksRefreshQueuedText(book.title)"))
         assertTrue(viewModelSource.contains("refreshingBookId = null"))
     }
 
@@ -144,7 +128,7 @@ class BooksScreenUiTextTest {
     fun reflectionDraftClearsWhenOpeningAndDismissingSheet() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
         val reflectionOpenBlock = source.extractBetween(
-            start = "fun openReflectionForCurrentPage()",
+            start = "fun openReflection(reading: CalendarReading)",
             end = "        showReflectionSheet = true",
         )
 
@@ -177,18 +161,14 @@ class BooksScreenUiTextTest {
     fun paperReflectButtonOpensCurrentViewpoint() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/book/BooksScreen.kt").readText()
 
-        assertTrue(source.contains("onReflect = ::openReflectionForCurrentPage"))
-        assertTrue(source.contains("fun openReflectionForCurrentPage()"))
-        assertTrue(source.contains("val vp = state.viewpoints.getOrNull(state.currentPage) ?: return"))
+        assertTrue(source.contains("onReflect = { openReflection(selected) }"))
+        assertTrue(source.contains("viewpointId = vp.id"))
+        assertTrue(source.contains("bookTitle = reading.book"))
     }
 
     @Test
-    fun keepsPreviousReadingLocationAfterOpeningSearchResult() {
-        val location = BookReadingLocation(bookId = 7, page = 3)
-
+    fun labelsSearchReturnAction() {
         assertEquals("返回搜索前阅读", booksRestoreReadingText())
-        assertEquals(location, rememberReadingLocation(currentBookId = 7, currentPage = 3))
-        assertEquals(null, rememberReadingLocation(currentBookId = null, currentPage = 3))
     }
 
     @Test

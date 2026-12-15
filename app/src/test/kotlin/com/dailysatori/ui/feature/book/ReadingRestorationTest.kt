@@ -1,11 +1,13 @@
 package com.dailysatori.ui.feature.book
 
 import android.app.Application
+import android.content.Context
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.dailysatori.shared.db.Book
 import com.dailysatori.shared.db.Book_viewpoint
 import org.junit.Rule
@@ -20,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -29,65 +33,95 @@ import kotlin.test.assertTrue
 class ReadingRestorationTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun book(id: Long) = Book(id, "书$id", "", "", "", "", 0, 0, 0)
-    private fun points(book: Long) = (1L..4L).map {
+    private val date = LocalDate.of(2026, 12, 31)
+    private fun book(id: Long) = Book(id, "书$id", "作者$id", "", "", "", 0, 0, 0)
+    private fun points(book: Long, count: Long = 4) = (1L..count).map {
         Book_viewpoint(book * 10 + it, book, "观点$it", "", "", "ready", "", "", "", 0, 0)
     }
 
     @Test
     fun replacedSearchHitDoesNotBlockSwipeOrRollItBackOnRecreation() {
         val restore = StateRestorationTester(compose)
-        val loaded = BooksState().withBooks(listOf(book(5))).selectReading(5, 1).loaded(points(5))
-        var state by mutableStateOf(loaded.selectReading(5, viewpointId = 49))
-        lateinit var pager: PagerState
+        var state by mutableStateOf(BooksState(readingDate = date)
+            .withLibrary(listOf(book(5), book(6)), points(5) + points(6))
+            .selectReading(5, 49))
+        val first = state.currentPage
+        val next = (first + 1) % state.pageCount
         restore.setContent {
             val keys = state.viewpoints.map { "book:${it.id}" }
-            val bookId = state.currentBookId
-            val from = state.currentPage
-            pager = rememberReadingPager(keys, from, false) { state = state.settlePage(bookId, from, it) }
-            HorizontalPager(pager, Modifier.fillMaxSize().testTag("results"), key = { keys[it] }) {
-                Box(Modifier.fillMaxSize())
+            ReadingPager(keys, state.currentPage, false, true, Modifier.fillMaxSize().testTag("results"),
+                onSelect = { from, to -> state = state.settlePage(from, to) },
+            ) { index, settled ->
+                if (settled) Text("position $index")
             }
         }
-        compose.runOnIdle { assertEquals(1, pager.settledPage) }
+        compose.onNodeWithText("position $first").assertIsDisplayed()
         compose.onNodeWithTag("results").performTouchInput { swipeLeft() }
         restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("position $next").assertIsDisplayed()
         compose.runOnIdle {
-            assertEquals(2, pager.settledPage)
-            assertEquals(2, state.currentPage)
-            assertNull(state.targetViewpointId)
+            assertEquals(next, state.currentPage)
+            assertNull(state.pendingSelection)
         }
     }
 
     @Test
-    fun targetBelongsToSelectedBookAndOnlyItsLoadedRowsResolveIt() {
+    fun explicitLocationAndDelayedSelectionWinWithoutUsingAnotherBooksTarget() {
         val books = listOf(book(5), book(6))
-        val previous = BooksState().withBooks(books).loaded(points(5))
-        val pending = previous.selectReading(6, viewpointId = 62).withBooks(books)
-        assertNull(pending.viewpointsLoadedFor)
-        assertTrue(pending.viewpoints.isEmpty())
-        assertEquals(62L, pending.targetViewpointId)
-        assertEquals(pending, pending.settlePage(5, previous.currentPage, 2))
-        val missing = pending.loaded(points(6).drop(2))
-        assertNull(missing.targetViewpointId)
-        val next = 1 - missing.currentPage
-        assertEquals(next, missing.settlePage(6, missing.currentPage, next).currentPage)
-        val hit = pending.selectReading(6, viewpointId = 64).loaded(points(6))
-        assertEquals(3, hit.currentPage)
-        assertNull(hit.targetViewpointId)
-        assertEquals(1, hit.selectReading(6, viewpointId = 62).currentPage)
-        assertNull(pending.selectReading(5).targetViewpointId)
-        assertNull(pending.selectReading(null, 1).targetViewpointId)
+        val previous = BooksState(readingDate = date).withLibrary(books, points(5)).selectReading(5, 52)
+        val location = previous.location()
+        val pending = previous.selectReading(6, viewpointId = 62)
+        assertEquals(52L, pending.currentViewpoint?.id)
+        val loaded = pending.withLibrary(books, points(5) + points(6))
+        assertEquals(62L, loaded.currentViewpoint?.id)
+        assertNull(loaded.pendingSelection)
+        assertEquals(loaded, loaded.settlePage("book:52", "book:53"))
+        val wrongBook = loaded.selectReading(6, viewpointId = 53)
+        assertEquals(62L, wrongBook.currentViewpoint?.id)
+        val returned = loaded.selectReading(location.bookId, location.viewpointId)
+        assertEquals(52L, returned.currentViewpoint?.id)
+        assertEquals(8, returned.pageCount)
     }
 
     @Test
-    fun missingBookOrConfirmedEmptyListCannotLeaveAnUnresolvableTarget() {
-        val previous = BooksState().withBooks(listOf(book(5), book(6))).loaded(points(5))
-        val pending = previous.selectReading(6, viewpointId = 62)
-        assertNull(pending.loaded(emptyList()).targetViewpointId)
-        assertNull(pending.withBooks(listOf(book(5))).targetViewpointId)
-        assertEquals(71L, previous.copy(isLoading = true).selectReading(7, viewpointId = 71).targetViewpointId)
-        assertEquals(previous, previous.selectReading(7, viewpointId = 71))
+    fun bothDirectionsCrossTheSeamAndOneRoundVisitsEveryViewpoint() {
+        val rows = points(5, 7) + points(6, 7)
+        val books = listOf(book(5), book(6))
+        val readings = libraryReadings(
+            BooksState(readingDate = date).withLibrary(books, rows).viewpoints,
+            books.associateBy { it.id },
+        )
+        var state by mutableStateOf(BooksState(readingDate = date).withLibrary(books, rows)
+            .selectPage(readings.first().key))
+        compose.setContent {
+            ReadingPager(readings.map { it.key }, state.currentPage, false, true,
+                Modifier.fillMaxSize().testTag("library"),
+                onSelect = { from, to -> state = state.settlePage(from, to) },
+            ) { index, settled ->
+                val reading = readings[index]
+                if (settled) Text("${reading.book} ${reading.author} · ${index + 1} / ${readings.size}")
+            }
+        }
+        fun assertPage(index: Int) {
+            val reading = readings[index]
+            val bookId = rows.single { it.id == reading.viewpoint.id }.book_id
+            compose.onNodeWithText("书$bookId 作者$bookId · ${index + 1} / 14").assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(reading.viewpoint.id, state.currentViewpoint?.id)
+                assertEquals(bookId, state.currentBookId)
+            }
+        }
+        assertPage(0)
+        compose.onNodeWithTag("library").performTouchInput { swipeRight() }
+        assertPage(13)
+        val visited = mutableSetOf<Long>()
+        repeat(14) { index ->
+            compose.onNodeWithTag("library").performTouchInput { swipeLeft() }
+            assertPage(index)
+            compose.runOnIdle { assertTrue(visited.add(checkNotNull(state.currentViewpoint).id)) }
+        }
+        assertEquals(rows.map { it.id }.toSet(), visited)
+        assertTrue((readings + readings.first()).zipWithNext().all { (a, b) -> a.viewpoint.book_id != b.viewpoint.book_id })
     }
 
     @Test
@@ -119,17 +153,48 @@ class ReadingRestorationTest {
     }
 
     @Test
-    fun updatedBookKeepsTheSelectedKeyUnlessExplicitTargetOrRemovalSupersedesIt() {
-        fun point(id: Long) = Book_viewpoint(id, 5, "观点$id", "", "", "ready", "", "", "", 0, 0)
-        val rows = (1L..4).map(::point)
-        val original = BooksState(currentBookId = 5, requestedPage = 1).loaded(rows)
-        val moved = original.loaded(rows.reversed())
-        assertEquals(2L, moved.viewpoints[moved.currentPage].id)
-        val targeted = moved.selectReading(5, 0)
-        assertEquals(4L, targeted.viewpoints[targeted.currentPage].id)
-        val removed = targeted.loaded(rows.take(1))
-        assertEquals(1L, removed.viewpoints[removed.currentPage].id)
-        assertEquals(0, removed.loaded(emptyList()).currentPage)
+    fun refreshAndDeleteKeepReadingPositionAndNeverUseOrphanedRows() {
+        val books = listOf(book(5), book(6))
+        val rows = points(5) + points(6)
+        val original = BooksState(readingDate = date).withLibrary(books, rows).selectReading(5, 52)
+        val failed = rows.map { if (it.id == 52L) it.copy(status = "failed") else it }
+        val updated = original.withLibrary(books, failed.reversed())
+        assertEquals("failed", updated.currentViewpoint?.status)
+        val refreshed = failed.map { if (it.id == 52L) it.copy(id = 500L, status = "ready") else it }
+        val replacement = updated.withLibrary(books, refreshed)
+        assertEquals(500L, replacement.currentViewpoint?.id)
+        val removed = replacement.withLibrary(listOf(book(6)), refreshed)
+        assertEquals(6L, removed.currentBookId)
+        assertEquals(4, removed.pageCount)
+        val single = removed.withLibrary(listOf(book(6)), points(6, 1))
+        assertEquals(1, single.pageCount)
+        assertEquals(61L, single.currentViewpoint?.id)
+        val empty = single.withLibrary(emptyList(), refreshed)
+        assertEquals(0, empty.currentPage)
+        assertEquals(0, empty.pageCount)
+        assertNull(empty.currentBookId)
+    }
+
+    @Test
+    fun savedBookmarkRestoresSameOrderAndNewDayStartsOnAnotherBook() {
+        val prefs = ApplicationProvider.getApplicationContext<Context>()
+            .getSharedPreferences("library-restoration-test", Context.MODE_PRIVATE)
+        val rows = points(5) + points(6)
+        val books = listOf(book(5), book(6))
+        val original = BooksState(readingDate = date).withLibrary(books, rows).selectReading(5, 54)
+        prefs.writeLibraryBookmark(checkNotNull(original.bookmark))
+        fun rebuild(today: LocalDate) =
+            BooksState(readingDate = today, bookmark = prefs.readLibraryBookmark()).withLibrary(books, rows.reversed())
+        val sameDay = rebuild(date)
+        assertEquals(original.viewpoints, sameDay.viewpoints)
+        assertEquals(54L, sameDay.currentViewpoint?.id)
+        assertEquals(sameDay, sameDay.onDate(date))
+        val tomorrow = rebuild(date.plusDays(1))
+        assertEquals(6L, tomorrow.currentBookId)
+        assertEquals(tomorrow, original.onDate(date.plusDays(1)))
+        assertEquals(51L, tomorrow.selectReading(5, 51).currentViewpoint?.id)
+        val oneBook = original.withLibrary(books.take(1), points(5))
+        assertTrue(oneBook.onDate(date.plusDays(1)).currentViewpoint?.id != 54L)
     }
 
     @Test

@@ -2,27 +2,11 @@ package com.dailysatori.ui.feature.book
 
 import com.dailysatori.service.book.BookArtTheme
 import com.dailysatori.shared.db.Book_viewpoint
-import java.time.LocalDate
 import kotlin.test.*
 
 class ReadingCalendarTest {
     private fun point(id: Long, title: String, body: String = "") =
         Book_viewpoint(id, 5, title, body, "", "ready", "", "", "", 0, 0)
-
-    @Test
-    fun rotationFollowsLocalDatesButNotReloadsOrManualSelection() {
-        val date = LocalDate.of(2026, 12, 31)
-        val points = (1L..5).map { point(it, "观点$it") }
-        val state = BooksState(currentBookId = 5, readingDate = date).loaded(points)
-        val next = date.plusDays(1)
-        val manual = state.copy(currentPage = (state.currentPage + 2) % 5)
-        assertEquals(manual.currentPage, manual.onDate(date).loaded(points).currentPage)
-        assertEquals((state.currentPage + 1) % 5, manual.onDate(next).currentPage)
-        assertEquals(state.currentPage, state.onDate(date.plusDays(5)).currentPage)
-        assertEquals(0, state.loaded(emptyList()).currentPage)
-        assertEquals(0, state.loaded(points.take(1)).currentPage)
-        assertEquals(4, state.copy(viewpointsLoadedFor = null, requestedPage = 4).loaded(points).currentPage)
-    }
 
     @Test
     fun matchesSemanticsAndUsesAStableFallbackAcrossTheDailyWrap() {
@@ -113,5 +97,114 @@ class ReadingCalendarTest {
         assertEquals("农历闰六月初十", lunarLabel(5, 10, true))
         assertEquals("农历冬月二十", lunarLabel(10, 20, false))
         assertEquals("农历腊月三十", lunarLabel(11, 30, false))
+    }
+
+    @Test
+    fun viewpointPreviewStripsMarkdownAndRepeatedTitleThenKeepsTwoSentences() {
+        val content = "## 不落阶级\n\n**不落阶级**：不是用来标榜清高，而是提醒人放下固定标签。\n\n" +
+            "> 禅宗常用[公案](https://example.com)让人看见当下的心。\n\n还有更多内容。"
+        assertEquals(
+            "不是用来标榜清高，而是提醒人放下固定标签。禅宗常用公案让人看见当下的心。",
+            viewpointPreview("不落阶级", content, maxChars = 80),
+        )
+        assertEquals(
+            "不落阶级不是固定标签，而是提醒人回到当下。",
+            viewpointPreview("不落阶级", "不落阶级不是固定标签，而是提醒人回到当下。"),
+        )
+    }
+
+    @Test
+    fun viewpointPreviewCutsLongFirstSentenceAtNaturalClauseWithinLimit() {
+        val preview = viewpointPreview(
+            "标题",
+            "这是一段很长的开场说明，它先交代背景和条件，然后继续补充更多细节，最后才落到真正的重点。第二句。",
+            maxChars = 30,
+        )
+        assertTrue(preview.length <= 30, preview)
+        assertTrue(preview.endsWith("…"), preview)
+        assertTrue(preview.removeSuffix("…").endsWith("条件"), preview)
+        assertTrue("第二句" !in preview, preview)
+        assertEquals("这是一段很长的开场说明，它先交代背景和条件…", preview)
+    }
+
+    @Test
+    fun viewpointPreviewDegradesToEmptyForBlankOrMarkdownOnlyContent() {
+        assertEquals("", viewpointPreview("标题", ""))
+        assertEquals("", viewpointPreview("标题", "  \n\t "))
+        assertEquals("", viewpointPreview("标题", "---\n\n**  **\n> \n![图](https://example.com/a.png)"))
+    }
+
+    @Test
+    fun coverTextUsesVerifiedZenQuoteOnlyForMatchingBookAndTitle() {
+        val content = "不落阶级：不是用来标榜清高，而是提醒人放下固定标签。禅宗常用公案让人看见当下的心。"
+        val explanation = "不是用来标榜清高，而是提醒人放下固定标签。禅宗常用公案让人看见当下的心。"
+        for (book in listOf("禅宗公案", "《六祖坛经》")) {
+            val cover = viewpointCoverText(book, "不落阶级", content)
+            assertEquals("当何所务，即不落阶级？", cover.quote, book)
+            assertEquals(explanation, cover.preview, book)
+        }
+        val other = viewpointCoverText("另一本书", "不落阶级", "不落阶级不是固定标签，而是提醒人回到当下。")
+        assertEquals("不落阶级不是固定标签，而是提醒人回到当下。", other.quote)
+        assertEquals("", other.preview)
+    }
+
+    @Test
+    fun coverTextReusesUniqueSameBookDailyWisdomQuoteWithoutCrossBookMatch() {
+        fun wisdom(id: String, book: String, quote: String) = WisdomEntry(
+            id = id, book = book, author = "作者", ref = "品", edition = "底本", selfTranslated = false,
+            quote = quote, content = "解读", story = "故事", storyTitle = "故事", storyNote = "注", artwork = 1,
+        )
+        val index = DailyWisdomQuoteIndex.from(listOf(wisdom("001", "六祖坛经", "不是风动，不是幡动，仁者心动。")))
+        val found = viewpointCoverText("六祖坛经", "不是风动", "真正的风动不在外面，而在人心。", index)
+        assertEquals("不是风动，不是幡动，仁者心动。", found.quote)
+        assertEquals("真正的风动不在外面，而在人心。", found.preview)
+        val crossBook = viewpointCoverText("另一本书", "不是风动", "真正的风动不在外面，而在人心。", index)
+        assertEquals("真正的风动不在外面，而在人心。", crossBook.quote)
+        assertEquals("", crossBook.preview)
+        assertEquals(null, index.find("六祖坛经", "心动"))
+        val ambiguous = DailyWisdomQuoteIndex.from(listOf(
+            wisdom("001", "六祖坛经", "不是风动，不是幡动，仁者心动。"),
+            wisdom("002", "六祖坛经", "不是风动，而是心在动。"),
+        ))
+        assertEquals(null, ambiguous.find("六祖坛经", "不是风动"))
+    }
+
+    @Test
+    fun coverTextExtractsCompleteSentenceForShortConceptTitleAndDedupesPreview() {
+        val content = "尊重别人的节奏，也给自己留下耐心。真正的陪伴，是让彼此在自己的节奏里慢慢成长。"
+        val cover = viewpointCoverText("小王子", "尊重节奏", content)
+        assertEquals("尊重别人的节奏，也给自己留下耐心。", cover.quote)
+        assertEquals("真正的陪伴，是让彼此在自己的节奏里慢慢成长。", cover.preview)
+        assertFalse(cover.preview.startsWith(cover.quote))
+
+        val skipped = viewpointCoverText("小王子", "尊重节奏",
+            "它只是等待。尊重别人的节奏，也给自己留下耐心。真正的陪伴，是让彼此慢慢成长。")
+        assertEquals("尊重别人的节奏，也给自己留下耐心。", skipped.quote)
+        assertEquals("真正的陪伴，是让彼此慢慢成长。", skipped.preview)
+        val skippedEnd = viewpointCoverText("小王子", "尊重节奏",
+            "它只是等待。尊重别人的节奏，也给自己留下耐心。")
+        assertEquals("尊重别人的节奏，也给自己留下耐心。", skippedEnd.quote)
+        assertEquals("", skippedEnd.preview)
+
+        val heading = viewpointCoverText("小王子", "尊重节奏",
+            "## 尊重节奏\n\n尊重别人的节奏，也给自己留下耐心。真正的陪伴，是让彼此慢慢成长。")
+        assertEquals("尊重别人的节奏，也给自己留下耐心。", heading.quote)
+    }
+
+    @Test
+    fun coverTextKeepsCompleteLongTitleAndSafelyFallsBackWhenNoUsableSentence() {
+        val longTitle = "真正的自由不是随心所欲而是懂得承担自己每一个选择带来的后果与代价"
+        val long = viewpointCoverText("一般书", longTitle,
+            longTitle + "。自由不是逃避责任，而是在看清代价后仍愿意选择。")
+        assertEquals(longTitle, long.quote)
+        assertEquals("自由不是逃避责任，而是在看清代价后仍愿意选择。", long.preview)
+
+        val empty = viewpointCoverText("某书", "耐心", "")
+        assertEquals("耐心", empty.quote)
+        assertEquals("", empty.preview)
+        val noSentence = viewpointCoverText("某书", "耐心", "这只是半截。它也缺少主语。")
+        assertEquals("耐心", noSentence.quote)
+        assertEquals("这只是半截。它也缺少主语。", noSentence.preview)
+        assertEquals("", viewpointCoverText("某书", "", "").quote)
     }
 }

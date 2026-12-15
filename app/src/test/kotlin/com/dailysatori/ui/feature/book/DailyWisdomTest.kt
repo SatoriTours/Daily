@@ -88,7 +88,7 @@ class DailyWisdomTest {
         assertTrue(parseWisdom(raw) { 0 }.isEmpty())
         val one = Json.parseToJsonElement(raw).jsonArray.first()
         assertEquals(1, parseWisdom("[{},$one,$one]") { 1 }.size)
-        val state = BooksState().withBooks(emptyList())
+        val state = BooksState().withLibrary(emptyList(), emptyList())
         assertFalse(state.showingWisdom)
         assertEquals(0, state.currentPage)
     }
@@ -97,15 +97,15 @@ class DailyWisdomTest {
     fun localRotationWrapsAcrossTheYearAndPreservesAnExplicitPageUntilTomorrow() {
         val date = LocalDate.of(2026, 12, 31)
         val entries = readings().take(3)
-        val state = BooksState(wisdom = entries, readingDate = date).withBooks(emptyList())
+        val state = BooksState(wisdom = entries, readingDate = date).withLibrary(emptyList(), emptyList())
         assertTrue(state.showingWisdom)
         assertNull(state.currentBookId)
         assertTrue(state.viewpoints.isEmpty())
         assertEquals((state.currentPage + 1) % entries.size, state.onDate(date.plusDays(1)).currentPage)
         assertEquals(state.currentPage, state.onDate(date.plusDays(3)).currentPage)
-        val explicit = state.selectReading(null, 2)
+        val explicit = state.selectReading(null, wisdomPage = 2)
         assertEquals(2, explicit.onDate(date).currentPage)
-        assertEquals(2, explicit.withBooks(emptyList()).currentPage)
+        assertEquals(2, explicit.withLibrary(emptyList(), emptyList()).currentPage)
         assertEquals(state.onDate(date.plusDays(1)).currentPage, explicit.onDate(date.plusDays(1)).currentPage)
     }
 
@@ -113,33 +113,35 @@ class DailyWisdomTest {
     fun rotationAndSearchReturnUsePageOrderRatherThanSparseManuscriptNumbers() {
         val entries = readings()
         val firstDay = LocalDate.ofEpochDay(0)
-        val start = BooksState(wisdom = entries, readingDate = firstDay).withBooks(emptyList())
+        val start = BooksState(wisdom = entries, readingDate = firstDay).withLibrary(emptyList(), emptyList())
         assertEquals(305, start.pageCount)
         val ids = (0L..305L).map { entries[start.onDate(firstDay.plusDays(it)).currentPage].id }
         assertEquals(approved + "001", ids)
-        val end = start.selectReading(null, 304)
+        val end = start.selectReading(null, wisdomPage = 304)
         assertEquals("365", entries[end.currentPage].id)
         assertEquals("305 / 305", entries.last().progressLabel(booksReadingProgressText(end.currentPage, end.pageCount)))
-        assertEquals(end, end.settlePage(null, 304, 305))
-        val hit = end.selectReading(42, 1)
+        assertEquals(end, end.settlePage("wisdom:365", "missing"))
+        val hit = end.selectReading(42).withLibrary(
+            listOf(com.dailysatori.shared.db.Book(42, "示例", "", "", "", "", 0, 0, 0)), emptyList(),
+        )
         assertFalse(hit.showingWisdom)
         assertEquals(0, hit.pageCount)
-        assertEquals(304, hit.selectReading(null, end.currentPage).currentPage)
+        assertEquals(304, hit.selectReading(null, wisdomPage = end.currentPage).currentPage)
     }
 
     @Test
     fun realLibraryAndSearchSelectionTakePriorityAndReturnRestoresWisdom() {
         val book = com.dailysatori.shared.db.Book(42, "示例", "", "", "", "", 0, 0, 0)
         val initial = BooksState(wisdom = readings())
-        assertEquals(book.id, initial.withBooks(listOf(book)).currentBookId)
-        val searched = initial.selectReading(book.id, 1).withBooks(listOf(book))
+        assertEquals(book.id, initial.withLibrary(listOf(book), emptyList()).currentBookId)
+        val searched = initial.selectReading(book.id, 1).withLibrary(listOf(book), emptyList())
         assertFalse(searched.showingWisdom)
-        assertEquals(1, searched.requestedPage)
-        val restored = searched.selectReading(null, 3).withBooks(listOf(book))
+        assertEquals(1L, searched.pendingSelection?.viewpointId)
+        val restored = searched.selectReading(null, wisdomPage = 3).withLibrary(listOf(book), emptyList())
         assertTrue(restored.showingWisdom)
         assertEquals(3, restored.currentPage)
         assertNull(restored.currentBookId)
-        assertTrue(searched.withBooks(emptyList()).showingWisdom)
+        assertTrue(searched.withLibrary(emptyList(), emptyList()).showingWisdom)
     }
 
     @Test

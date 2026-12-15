@@ -28,11 +28,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -60,25 +58,24 @@ class BooksObservationTest {
             val initial = withTimeout(5000) { model.state.first { it.booksLoaded } }
             assertTrue(initial.showingWisdom)
             assertEquals(305, initial.pageCount)
-            model.setPage(304)
-            model.refreshCurrentBook()
+            model.selectPage("wisdom:365")
             assertTrue(books.getAllSync().isEmpty())
             assertEquals(0L, viewpoints.count())
 
             val id = books.insertAndReturnId("本地书", "", "", "", "")
             viewpoints.insert(id, "个人观点", "解读", "故事")
-            val updated = withTimeout(5000) { model.state.first { it.books.isNotEmpty() } }
+            val updated = withTimeout(5000) { model.state.first { it.viewpoints.isNotEmpty() } }
             assertTrue(updated.showingWisdom)
             assertEquals(304, updated.currentPage)
             model.selectBook(id)
-            val local = withTimeout(5000) { model.state.first { it.viewpointsLoadedFor == id } }
+            val local = model.state.value
             assertTrue(!local.showingWisdom)
             assertEquals("个人观点", local.viewpoints.single().title)
-            model.selectBook(null, 304)
+            model.selectBook(null, wisdomPage = 304)
             assertTrue(model.state.value.showingWisdom)
             assertEquals(304, model.state.value.currentPage)
             assertEquals(0, requests.get())
-            assertTrue(model.state.value.viewpoints.isEmpty())
+            assertEquals(null, model.state.value.currentViewpoint)
             assertEquals(listOf(id), books.getAllSync().map { it.id })
             assertEquals(1L, viewpoints.count())
         } finally {
@@ -139,7 +136,7 @@ class BooksObservationTest {
     }
 
     @Test
-    fun switchingBooksKeepsOneObserverAndOldBookUpdatesCannotOverwriteSelection() = runBlocking {
+    fun selectingAcrossTheEntireLibraryKeepsOneObserverAndTheSelectedViewpoint() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         val databaseFile = Files.createTempFile("books-observation", ".db")
         val driver = ObservationTrackingDriver(JdbcSqliteDriver("jdbc:sqlite:$databaseFile"))
@@ -152,35 +149,34 @@ class BooksObservationTest {
             val viewpoints = BookViewpointRepository(db)
             val firstId = books.insertAndReturnId("first", "", "", "", "")
             val secondId = books.insertAndReturnId("second", "", "", "", "")
-            viewpoints.insert(firstId, "first viewpoint", "content", "")
-            viewpoints.insert(secondId, "second viewpoint", "content", "")
+            repeat(7) {
+                viewpoints.insert(firstId, "first viewpoint $it", "content", "")
+                viewpoints.insert(secondId, "second viewpoint $it", "content", "")
+            }
+            val hit = viewpoints.getByBookSync(secondId).last()
             val ai = BookIntelligenceService(AiConfigService(AIConfigRepository(db)), AiService(client))
             val model = BooksViewModel(books, viewpoints, ai, AsyncTaskRepository(db), AsyncTaskScheduler(unusedContext()))
             viewModel = model
-            withTimeout(5_000) { model.state.first { it.viewpoints.isNotEmpty() } }
+            val initial = withTimeout(5_000) { model.state.first { it.viewpoints.isNotEmpty() } }
+            assertEquals(14, initial.pageCount)
             repeat(10) { index ->
                 val bookId = if (index % 2 == 0) firstId else secondId
                 model.selectBook(bookId)
-                withTimeout(5_000) { model.state.first { it.viewpoints.singleOrNull()?.book_id == bookId } }
+                assertEquals(bookId, model.state.value.currentBookId)
+                assertEquals(14, model.state.value.pageCount)
                 assertEquals(1, driver.activeSubscriptions("book_viewpoint"))
             }
+            model.selectBook(secondId, viewpointId = hit.id)
             viewpoints.insert(firstId, "old book update", "content", "")
             viewpoints.insert(secondId, "current book update", "content", "")
-            val state = withTimeout(5_000) { model.state.first { it.viewpoints.size == 2 } }
+            val state = withTimeout(5_000) { model.state.first { it.viewpoints.size == 16 } }
             assertEquals(secondId, state.currentBookId)
-            assertEquals(setOf(secondId), state.viewpoints.map { it.book_id }.toSet())
+            assertEquals(hit.id, state.viewpoints[state.currentPage].id)
+            assertEquals(setOf(firstId, secondId), state.viewpoints.map { it.book_id }.toSet())
             val subscriptions = driver.totalSubscriptions("book")
             repeat(10) { model.loadBooks() }
             assertEquals(subscriptions, driver.totalSubscriptions("book"))
-            model.selectBook(null)
-            withTimeout(5_000) {
-                model.state.first { it.currentBookId == null && it.viewpoints.isEmpty() }
-                // The state clears synchronously; flatMapLatest detaches its listener on IO.
-                while (driver.activeSubscriptions("book_viewpoint") != 0) yield()
-            }
-            assertNull(model.state.value.currentBookId)
-            assertTrue(model.state.value.viewpoints.isEmpty())
-            assertEquals(0, driver.activeSubscriptions("book_viewpoint"))
+            assertEquals(1, driver.activeSubscriptions("book_viewpoint"))
         } finally {
             viewModel?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
             client.close()
