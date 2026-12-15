@@ -38,12 +38,15 @@ class SettingsScreenLayoutTest {
     fun settingsDirectlyOwnSourceAndPrivacyConfigurationButNotTasks() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/settings/SettingsScreen.kt").readText()
         // 子页可以附带自己的其他回调，但必须以 childBack 返回设置页，而不是绕到别处。
-        listOf("RemoteNewsSettingsScreen", "ExternalFavoritesSettingsScreen", "DataPrivacyScreen").forEach {
+        listOf("ContentSourcesSettingsScreen", "DataPrivacyScreen").forEach {
             assertTrue(
                 Regex("""\b$it\s*\(\s*onBack\s*=\s*childBack\s*(?:,|\))""").containsMatchIn(source),
                 "$it must return directly to settings",
             )
         }
+        assertFalse(source.contains("RemoteNewsSettingsScreen"), "source management is unified")
+        assertFalse(source.contains("ExternalFavoritesSettingsScreen"), "source management is unified")
+        assertFalse(source.contains("HotNewsSettingsScreen"), "platform list is unified")
         assertFalse(source.contains("TaskCenterScreen"))
         val navigation = File("src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt").readText()
         assertTrue(navigation.contains("onProfileClick = { navController.navigate(SettingsRoute) }"))

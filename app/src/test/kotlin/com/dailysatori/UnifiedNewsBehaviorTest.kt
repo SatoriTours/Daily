@@ -1698,12 +1698,13 @@ class UnifiedNewsBehaviorTest {
         assertFalse(viewModelModule.contains("CrayfishNewsSettingsViewModel"))
         assertFalse(settings.contains("CRAYFISH_NEWS_SETTINGS"))
         assertFalse(settings.contains("小龙虾新闻设置"))
-        assertTrue(settings.contains("SettingsPage.REMOTE_NEWS -> RemoteNewsSettingsScreen"))
+        assertFalse(settings.contains("SettingsPage.HOT_NEWS"))
+        assertFalse(settings.contains("SettingsPage.REMOTE_NEWS"))
+        assertFalse(settings.contains("SettingsPage.EXTERNAL_FAVORITES"))
         val sourcesEntry = settingsHomeEntries.single { it.title == "settings_design.sources" }
         assertEquals(SettingsPage.CONTENT_SOURCES, sourcesEntry.destination.page)
-        assertTrue(SettingsPage.REMOTE_NEWS in SettingsPage.HOT_NEWS.groupPages())
         assertTrue(searchSettings("remote news") { it }.any {
-            it.destination.page == SettingsPage.REMOTE_NEWS
+            it.destination.page == SettingsPage.CONTENT_SOURCES
         })
         assertFalse(screen.substringAfter("private fun SkeletonLine").substringBefore("private fun UnifiedNewsMenu").contains("14.dp"))
         assertFalse(unifiedNewsBriefingCardSource().substringAfter("internal fun TodayUnifiedNewsCard").contains("1.dp"))

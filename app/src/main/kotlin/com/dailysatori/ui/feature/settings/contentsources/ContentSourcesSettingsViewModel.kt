@@ -20,6 +20,7 @@ import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.service.contentsource.transportLabel
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.hotnews.HotNewsBoard
+import com.dailysatori.service.hotnews.HotNewsClient
 import com.dailysatori.service.hotnews.HotNewsPlatform
 import com.dailysatori.service.hotnews.HotNewsSourcePreferences
 import com.dailysatori.service.hotnews.HotNewsService
@@ -38,6 +39,8 @@ data class ContentSourcesSettingsState(
     /** Only the hot-list platforms the user added; an unadded platform is never a row. */
     val platforms: List<PlatformSourceUi> = emptyList(),
     val notice: ContentSourceNotice? = null,
+    val testingPlatformKey: String? = null,
+    val togglingPlatformKey: String? = null,
     /** Cheap row hints: whether an unlinked counterpart of this kind exists at all. */
     val canLinkAccountRow: Boolean = false,
     val canLinkNewsRow: Boolean = false,
@@ -61,7 +64,7 @@ data class PlatformSourceUi(
 )
 
 /** A user-facing message as a translation key, so the list stays language-agnostic. */
-data class ContentSourceNotice(val key: String, val arg: String? = null)
+data class ContentSourceNotice(val key: String, val arg: String? = null, val intArg: Int? = null)
 
 /** One candidate the "关联到已有来源" dialog can offer for the selected logical source. */
 data class LinkCandidateUi(
@@ -81,6 +84,7 @@ class ContentSourcesSettingsViewModel(
     private val removalService: ContentSourceRemovalService,
     private val historyRepo: RemoteFeedHistoryRepository,
     private val hotNewsService: HotNewsService? = null,
+    private val hotNewsClient: HotNewsClient? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val registry = ContentSourceRegistry(
@@ -97,13 +101,21 @@ class ContentSourcesSettingsViewModel(
     fun load() {
         viewModelScope.launch {
             val loaded = withContext(ioDispatcher) { buildState() }
-            _state.update { current -> loaded.copy(notice = current.notice) }
+            _state.update { current ->
+                loaded.copy(
+                    notice = current.notice,
+                    testingPlatformKey = current.testingPlatformKey,
+                    togglingPlatformKey = current.togglingPlatformKey,
+                )
+            }
         }
     }
 
-    fun showNotice(key: String, arg: String? = null) {
+    fun showNotice(key: String, arg: String? = null, intArg: Int? = null) {
         if (key.isBlank()) return
-        _state.update { it.copy(notice = ContentSourceNotice(key, arg?.takeIf(String::isNotBlank))) }
+        _state.update {
+            it.copy(notice = ContentSourceNotice(key, arg?.takeIf(String::isNotBlank), intArg))
+        }
     }
 
     fun consumeNotice() {
@@ -147,10 +159,6 @@ class ContentSourcesSettingsViewModel(
         }
     }.getOrDefault(emptyList())
 
-    /**
-     * Links the two persisted subscriptions of one logical source. The side that already has content
-     * stays the current transport, so linking never starts a second pull of the same articles.
-     */
     /** Item counts of both sides, so the user can see which one currently has content. */
     fun linkSideCounts(candidate: LinkCandidateUi): Pair<Long, Long> = runCatching {
         remoteArticleRepo.countBySource(candidate.remoteSourceId) to favoriteItemRepo.countBySource(candidate.externalSourceId)
@@ -203,6 +211,92 @@ class ContentSourcesSettingsViewModel(
             preferences = preferences,
             boards = hotNewsService?.boards?.value.orEmpty(),
         )
+    }
+
+    /** Enables or disables one added platform through the same hot-news service the editor uses. */
+    fun setPlatformEnabled(platformKey: String, enabled: Boolean) {
+        val service = hotNewsService ?: return
+        val platform = HotNewsPlatform.entries.firstOrNull { it.key == platformKey } ?: return
+        if (_state.value.togglingPlatformKey != null || _state.value.testingPlatformKey != null) return
+        val snapshot = service.preferences.value
+        if (!snapshot.isAdded(platform)) return
+        val current = snapshot.source(platform)
+        val official = current.usesOfficialRanking(platform)
+        val title = current.name.ifBlank { platform.displayName }
+        if (enabled && !official && current.feedUrl.isBlank()) {
+            showNotice("news_sources.feed_required")
+            return
+        }
+        _state.update { it.copy(togglingPlatformKey = platformKey, notice = null) }
+        viewModelScope.launch {
+            try {
+                if (enabled) {
+                    val readable = hotNewsClient?.let { client ->
+                        runCatching {
+                            withContext(ioDispatcher) {
+                                if (official) client.fetchOfficial(platform).isNotEmpty()
+                                else client.fetch(platform, current.feedUrl).isNotEmpty()
+                            }
+                        }.getOrDefault(false)
+                    } ?: true
+                    if (!readable) {
+                        showNotice("news_sources.test_failed")
+                        return@launch
+                    }
+                }
+                val saved = withContext(ioDispatcher) {
+                    runCatching {
+                        service.configureIfUnchanged(
+                            platform = platform,
+                            expected = current,
+                            enabled = enabled,
+                            feedUrl = current.feedUrl,
+                            name = current.name,
+                            mode = current.mode,
+                        )
+                    }.getOrDefault(false)
+                }
+                load()
+                showNotice(
+                    if (saved) {
+                        if (enabled) "content_sources.notice.platform_enabled"
+                        else "content_sources.notice.platform_disabled"
+                    } else "content_sources.notice.platform_failed",
+                    title.takeIf { saved },
+                )
+            } finally {
+                _state.update { it.copy(togglingPlatformKey = null) }
+            }
+        }
+    }
+
+    /** Tests an added platform's current feed or official ranking without storing anything. */
+    fun testPlatform(platformKey: String) {
+        val service = hotNewsService ?: return
+        val client = hotNewsClient ?: return
+        val platform = HotNewsPlatform.entries.firstOrNull { it.key == platformKey } ?: return
+        if (_state.value.testingPlatformKey != null || _state.value.togglingPlatformKey != null) return
+        val config = service.preferences.value.source(platform)
+        val official = config.usesOfficialRanking(platform)
+        if (!official && config.feedUrl.isBlank()) {
+            showNotice("news_sources.feed_required")
+            return
+        }
+        _state.update { it.copy(testingPlatformKey = platformKey, notice = null) }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(ioDispatcher) {
+                    if (official) client.fetchOfficial(platform).size
+                    else client.fetch(platform, config.feedUrl).size
+                }
+            }
+            _state.update { it.copy(testingPlatformKey = null) }
+            result.onSuccess { count ->
+                showNotice("news_sources.test_success", platform.displayName, count)
+            }.onFailure {
+                showNotice("news_sources.test_failed")
+            }
+        }
     }
 
     /** Removes one added platform: its configuration goes, the sync stops, cached content stays. */

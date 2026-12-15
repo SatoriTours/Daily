@@ -22,7 +22,6 @@ import com.dailysatori.service.hotnews.HotNewsSourceConfig
 import com.dailysatori.service.hotnews.HotNewsSourcePreferences
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.ui.feature.settings.contentsources.platformSourceRows
-import com.dailysatori.ui.feature.settings.hotNewsSectionTarget
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
@@ -42,16 +41,16 @@ class ContentSourceAuditFixTest {
     }
 
     @Test
-    fun aPlatformRowOpensItsOwnEditorInsteadOfTheFullList() {
-        assertEquals("github", hotNewsSectionTarget("github").platformKey)
-        assertFalse(hotNewsSectionTarget("github").adding)
-        assertNull(hotNewsSectionTarget(null).platformKey)
+    fun aPlatformRowOpensItsOwnEditorInsideContentManagement() {
+        val screen = listOf(
+            java.io.File("src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourcesSettingsScreen.kt"),
+            java.io.File("app/src/main/kotlin/com/dailysatori/ui/feature/settings/contentsources/ContentSourcesSettingsScreen.kt"),
+        ).first { it.exists() }.readText()
 
-        val adding = hotNewsSectionTarget("add:github")
-        assertTrue(adding.adding)
-        assertFalse(adding.official)
-        assertTrue(hotNewsSectionTarget("add:github:official").official)
-        assertEquals("github", hotNewsSectionTarget("add:github:official").platformKey)
+        assertTrue(screen.contains("HotNewsSettingsScreen("))
+        assertTrue(screen.contains("ContentSourceDestination.PLATFORM_EDITOR"))
+        assertFalse(screen.contains("onOpenHotNews ="))
+        assertFalse(screen.contains("onAddPlatformSource ="))
     }
 
     @Test

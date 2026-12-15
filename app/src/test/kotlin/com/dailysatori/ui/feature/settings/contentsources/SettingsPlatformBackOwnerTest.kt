@@ -5,29 +5,24 @@ import com.dailysatori.ui.feature.settings.SettingsPageState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
- * A platform opened from content sources belongs to that host page: saving, cancelling or the system
- * back gesture returns to the unified list, while the hot-news shortcut keeps its own caller.
+ * Platform editing lives inside content management, so the old platform/remote/favorites settings
+ * pages no longer exist and leaving content management returns to settings normally.
  */
 class SettingsPlatformBackOwnerTest {
     @Test
-    fun aPlatformOpenedFromContentSourcesReturnsToContentSources() {
-        val platform = SettingsPageState(SettingsPage.CONTENT_SOURCES).open(SettingsPage.HOT_NEWS, "x")
-
-        assertEquals(SettingsPage.HOT_NEWS, platform.page)
-        assertEquals("x", platform.section)
-
-        val back = platform.back()
-
-        assertEquals(SettingsPage.CONTENT_SOURCES, back.page, "the platform belongs to the list that opened it")
-        assertNull(back.section)
+    fun oldPlatformManagementPagesAreRemovedFromSettings() {
+        val oldPages = setOf("HOT_NEWS", "REMOTE_NEWS", "EXTERNAL_FAVORITES")
+        assertTrue(SettingsPage.entries.none { it.name in oldPages })
     }
 
     @Test
-    fun theHotNewsShortcutKeepsItsOwnCaller() {
-        val shortcut = SettingsPageState(SettingsPage.MAIN).open(SettingsPage.HOT_NEWS)
+    fun contentSourcesBackReturnsToSettingsMain() {
+        val back = SettingsPageState(SettingsPage.CONTENT_SOURCES).back()
 
-        assertEquals(SettingsPage.MAIN, shortcut.back().page, "a shortcut entry never borrows another page's stack")
+        assertEquals(SettingsPage.MAIN, back.page)
+        assertNull(back.section)
     }
 }

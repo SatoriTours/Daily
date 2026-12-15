@@ -1896,6 +1896,12 @@ content_sources.type_official_github_detail	GitHub 官方公开的 Trending 页�
 content_sources.official_trending_hint	将按 github.com/trending 页面顺序读取热门项目（今日趋势），不是 Star 总数榜，也不读取你的收藏。
 content_sources.add_platform_official_detail	该平台同时提供官方公开排名与 RSS 订阅，下一步选择其一
 content_sources.menu_settings	编辑与设置
+content_sources.menu_configure	配置
+content_sources.menu_enable	启用
+content_sources.menu_disable	停用
+content_sources.menu_test	测试获取
+content_sources.menu_testing	测试中…
+content_sources.menu_updating	处理中…
 content_sources.official_unavailable	官方公开排名暂不可用
 
 content_sources.type_github_public	公开账号的 Stars

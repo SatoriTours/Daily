@@ -30,7 +30,7 @@ import com.dailysatori.ui.feature.article.ArticleListScreen
 import com.dailysatori.ui.feature.settings.taskcenter.TaskCenterScreen
 import com.dailysatori.ui.feature.settings.contentsources.XFavoritesRssSettingsScreen
 import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsScreen
-import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
+import com.dailysatori.ui.feature.settings.contentsources.ContentSourcesSettingsScreen
 import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsScreen
 import com.dailysatori.ui.feature.settings.SettingsScreen
 import com.dailysatori.ui.feature.settings.SettingsViewModel
@@ -250,10 +250,23 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
         }
         measuredDestination<HotNewsSettingsRoute>(performance) { entry ->
             val route = entry.toRoute<HotNewsSettingsRoute>()
-            HotNewsSettingsScreen(
+            ContentSourcesSettingsScreen(
                 onBack = { navController.popBackStack() },
-                initialPlatform = route.platform,
-                adding = route.adding,
+                onOpenArticleAiTasks = {
+                    navController.navigate(TaskCenterRoute(initialType = com.dailysatori.service.asynctask.AsyncTaskType.article_ai.name))
+                },
+                onOpenXFavoritesRss = { sourceId ->
+                    navController.navigate(XFavoritesRssSettingsRoute(sourceId))
+                },
+                onOpenExternalSource = { sourceId, addPlatform ->
+                    navController.navigate(ProfileExternalFavoritesRoute(sourceId, addPlatform))
+                },
+                onOpenNewsSource = { sourceId, addTransport ->
+                    navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
+                },
+                onOpenHotNewsRanking = { platformKey -> navController.navigate(HomeRoute(hotNewsPlatform = platformKey)) },
+                initialPlatformKey = route.platform,
+                initialPlatformAdding = route.adding,
             )
         }
         measuredDestination<XFavoritesRssSettingsRoute>(
@@ -297,7 +310,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 recentFailures = entry.toRoute<TaskCenterRoute>().recentFailures,
                 initialType = entry.toRoute<TaskCenterRoute>().initialType,
                 onOpenArticle = { navController.navigate(ArticleDetailRoute(it)) },
-                onOpenRemoteNewsSettings = { navController.navigate(RemoteNewsSettingsRoute()) },
+                onOpenRemoteNewsSettings = { navController.navigate(HotNewsSettingsRoute()) },
                 onOpenOpportunities = { navController.navigate(MyOpportunitiesRoute) },
             )
         }

@@ -34,9 +34,6 @@ import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
 import com.dailysatori.ui.feature.aiconfig.AiConfigScreen
 import com.dailysatori.ui.feature.profile.DataPrivacyScreen
 import com.dailysatori.ui.feature.settings.contentsources.ContentSourcesSettingsScreen
-import com.dailysatori.ui.feature.settings.externalfavorites.ExternalFavoritesSettingsScreen
-import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsScreen
-import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
 import com.dailysatori.ui.feature.settings.backup.BackupRestoreScreen
 import com.dailysatori.ui.feature.settings.backup.BackupSettingsScreen
 import com.dailysatori.ui.feature.settings.diagnostics.DiagnosticExportAccess
@@ -48,32 +45,6 @@ import com.dailysatori.ui.feature.settings.reminder.ReminderSettingsScreen
 import com.dailysatori.ui.feature.settings.skills.SkillSettingsScreen
 import com.dailysatori.ui.theme.*
 import org.koin.compose.koinInject
-
-/** Section marker of a platform opened from the add entry, so saving also enables it. */
-private const val ADD_PLATFORM_PREFIX = "add:"
-/** The add entry picked the platform's official public ranking instead of an RSS feed. */
-private const val ADD_PLATFORM_OFFICIAL_SUFFIX = ":official"
-
-/** Where the hot-list page opens: one platform's editor, or the add entry for one platform. */
-internal data class HotNewsSectionTarget(
-    val platformKey: String? = null,
-    val adding: Boolean = false,
-    val official: Boolean = false,
-)
-
-/**
- * A bare platform key edits that platform directly; only the add entry carries the prefix. Neither form
- * may fall back to the full platform list, which would make one row open a second management page.
- */
-internal fun hotNewsSectionTarget(section: String?): HotNewsSectionTarget {
-    val addSection = section?.takeIf { it.startsWith(ADD_PLATFORM_PREFIX) }?.removePrefix(ADD_PLATFORM_PREFIX)
-    val editSection = section?.takeIf { !it.startsWith(ADD_PLATFORM_PREFIX) && it.isNotBlank() }
-    return HotNewsSectionTarget(
-        platformKey = (addSection ?: editSection)?.substringBefore(':')?.takeIf { it.isNotBlank() },
-        adding = addSection != null,
-        official = addSection?.endsWith(ADD_PLATFORM_OFFICIAL_SUFFIX) == true,
-    )
-}
 
 @Composable
 fun SettingsScreen(
@@ -152,41 +123,7 @@ fun SettingsScreen(
                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                 onOpenExternalSource = onOpenExternalSource,
                 onOpenNewsSource = onOpenNewsSource,
-                onOpenHotNews = { platformKey ->
-                    if (platformKey == null) {
-                        navigate(SettingsDestination(SettingsPage.HOT_NEWS))
-                    } else {
-                        navigate(SettingsDestination(SettingsPage.HOT_NEWS, platformKey))
-                    }
-                },
                 onOpenHotNewsRanking = onOpenHotNewsRanking,
-                onAddPlatformSource = { platformKey, official ->
-                    navigate(
-                        SettingsDestination(
-                            SettingsPage.HOT_NEWS,
-                            ADD_PLATFORM_PREFIX + platformKey + if (official) ADD_PLATFORM_OFFICIAL_SUFFIX else "",
-                        ),
-                    )
-                },
-            )
-            SettingsPage.HOT_NEWS -> {
-                val target = hotNewsSectionTarget(section)
-                HotNewsSettingsScreen(
-                    onBack = childBack,
-                    initialPlatform = target.platformKey,
-                    adding = target.adding,
-                    addingOfficial = target.official,
-                )
-            }
-            SettingsPage.REMOTE_NEWS -> RemoteNewsSettingsScreen(
-                onBack = childBack,
-                onOpenArticleAiTasks = onOpenArticleAiTasks,
-            )
-            SettingsPage.EXTERNAL_FAVORITES -> ExternalFavoritesSettingsScreen(
-                onBack = childBack,
-                onOpenXFavoritesRss = onOpenXFavoritesRss,
-                xRssSwitchedNotice = xRssSwitchedNotice,
-                onConsumeXRssSwitchedNotice = onConsumeXRssSwitchedNotice,
             )
             SettingsPage.PRIVACY -> DataPrivacyScreen(onBack = childBack)
             SettingsPage.WEB_SERVICE -> WebServicePage(state, viewModel, childBack)
@@ -323,7 +260,7 @@ private fun settingsEntryIcon(page: SettingsPage) = when (page) {
     SettingsPage.AI_CONFIG, SettingsPage.SPEECH -> Icons.Default.AutoAwesome
     SettingsPage.SKILLS, SettingsPage.PLUGIN_CENTER -> Icons.Default.Extension
     SettingsPage.MCP_SERVER, SettingsPage.WEB_SERVICE -> Icons.Default.Hub
-    SettingsPage.CONTENT_SOURCES, SettingsPage.HOT_NEWS, SettingsPage.REMOTE_NEWS, SettingsPage.EXTERNAL_FAVORITES -> Icons.Default.Article
+    SettingsPage.CONTENT_SOURCES -> Icons.Default.Article
     SettingsPage.BACKUP_SETTINGS, SettingsPage.BACKUP_RESTORE -> Icons.Default.CloudSync
     SettingsPage.PRIVACY -> Icons.Outlined.PrivacyTip
     SettingsPage.UPDATES -> Icons.Default.SystemUpdate

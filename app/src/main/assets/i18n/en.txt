@@ -1896,6 +1896,12 @@ content_sources.type_official_github_detail	GitHub's own public Trending page: u
 content_sources.official_trending_hint	Reads trending projects in github.com/trending page order (today's trends). This is not a total-star ranking and never touches your own stars.
 content_sources.add_platform_official_detail	This platform publishes both an official public ranking and RSS feeds; choose one next
 content_sources.menu_settings	Edit and settings
+content_sources.menu_configure	Configure
+content_sources.menu_enable	Enable
+content_sources.menu_disable	Disable
+content_sources.menu_test	Test fetch
+content_sources.menu_testing	Testing…
+content_sources.menu_updating	Updating…
 content_sources.official_unavailable	The official public ranking is unavailable right now
 
 content_sources.type_github_public	Public account stars

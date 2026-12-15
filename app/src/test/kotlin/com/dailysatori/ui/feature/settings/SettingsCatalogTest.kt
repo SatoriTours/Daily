@@ -38,9 +38,8 @@ class SettingsCatalogTest {
     }
 
     @Test fun relatedPagesArePeersAndReturnDirectlyToSettings() {
-        assertEquals(listOf(SettingsPage.HOT_NEWS, SettingsPage.REMOTE_NEWS, SettingsPage.EXTERNAL_FAVORITES),
-            SettingsPage.REMOTE_NEWS.groupPages())
-        assertEquals("settings_design.sources", SettingsPage.HOT_NEWS.groupTitleKey())
+        val oldPages = setOf("HOT_NEWS", "REMOTE_NEWS", "EXTERNAL_FAVORITES")
+        assertTrue(SettingsPage.entries.none { it.name in oldPages })
         assertEquals(listOf(SettingsPage.BACKUP_SETTINGS, SettingsPage.BACKUP_RESTORE),
             SettingsPage.BACKUP_RESTORE.groupPages())
         assertEquals(listOf(SettingsPage.AI_CONFIG, SettingsPage.SPEECH), SettingsPage.SPEECH.groupPages())
@@ -52,8 +51,9 @@ class SettingsCatalogTest {
         val sms = searchSettings(" 短信权限 ") { it }.single()
         assertEquals(SettingsDestination(SettingsPage.AUTHORIZATION, "sms"), sms.destination)
         assertTrue(searchSettings("API KEY") { it }.any { it.destination.page == SettingsPage.AI_CONFIG })
-        listOf("GitHub", "Hacker News", "小红书", "今日头条", "知乎", "V2EX", "Linux DO", "RSSHub").forEach { query ->
-            assertTrue(searchSettings(query) { it }.any { it.destination.page == SettingsPage.HOT_NEWS })
+        listOf("GitHub", "Hacker News", "小红书", "今日头条", "知乎", "V2EX", "Linux DO", "RSSHub",
+            "热榜", "远程新闻", "remote news", "hot news").forEach { query ->
+            assertTrue(searchSettings(query) { it }.any { it.destination.page == SettingsPage.CONTENT_SOURCES })
         }
         assertTrue(searchSettings("restore") { it }.any { it.destination.page == SettingsPage.BACKUP_RESTORE })
         listOf("import", "导入", "Flutter").forEach { query ->

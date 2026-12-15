@@ -51,6 +51,28 @@ class HotNewsService(
     }
 
     /**
+     * Applies an enable/disable change only when the platform still exists with exactly the captured
+     * configuration. Callers perform any network validation outside this lock; the check and write
+     * are atomic under the same config lock as editor saves and removals, so a late answer can never
+     * revive a removed platform or overwrite a newer configuration.
+     */
+    suspend fun configureIfUnchanged(
+        platform: HotNewsPlatform,
+        expected: HotNewsSourceConfig,
+        enabled: Boolean,
+        feedUrl: String,
+        name: String = "",
+        mode: String = HOT_NEWS_MODE_RSS,
+    ): Boolean = configMutex.withLock {
+        val current = preferences.value
+        if (!current.isAdded(platform) || current.source(platform) != expected) return@withLock false
+        store.configure(platform, enabled, feedUrl, name, mode)
+        update(platform) { it.copy(refreshing = false, error = null, fetchedAt = 0) }
+        store.save(board(platform))
+        true
+    }
+
+    /**
      * Removes the platform from the content list and stops its sync. The cached board and everything
      * already derived from it stay stored; removal is never reversed by an upgrade or a refresh.
      */

@@ -367,6 +367,7 @@ val viewModelModule: Module = module {
             removalService = get(),
             historyRepo = get(),
             hotNewsService = get(),
+            hotNewsClient = get(),
         )
     }
     viewModel { params ->
