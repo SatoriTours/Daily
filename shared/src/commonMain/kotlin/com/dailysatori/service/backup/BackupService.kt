@@ -300,10 +300,10 @@ class BackupService internal constructor(
 
     internal suspend fun exportTransfer(directory: String): Map<String, Long> = operationMutex.withLock {
         val counts = mutableMapOf<String, Long>()
-        val before = lifeArchive.exportSnapshot()
+        val before = transferStep(TransferExportStage.ATTACHMENTS) { lifeArchive.exportSnapshot() }
         prepareBackupContent(directory, counts)
-        check(before == files.readFile("$directory/$LifeArchiveBackupName").decodeToString()) {
-            "生活档案已变化，请重试"
+        transferStep(TransferExportStage.ATTACHMENTS) {
+            check(before == files.readFile("$directory/$LifeArchiveBackupName").decodeToString())
         }
         counts
     }
@@ -322,41 +322,45 @@ class BackupService internal constructor(
         _lastMessage.value = "Preparing backup..."
         val database = "$directory/${DatabaseConfig.name}"
         val appDataDir = files.getAppDataDir()
-        val before = if (transfer == null) emptySet() else files.listFilesRecursively(appDataDir)
-            .map { it.removePrefix("$appDataDir/") }.filter(::isTransferMedia).toSet()
-        val key = if (transfer == null) secrets.exportSnapshot(database) else secrets.exportTransferSnapshot(database)
-        val counts = secrets.backupDatabaseSummary(database, key)
-        transfer?.putAll(counts.filterKeys { it in transferTables })
+        val before = if (transfer == null) emptySet() else transferStep(TransferExportStage.ATTACHMENTS) {
+            transferMediaPaths(appDataDir)
+        }
+        val key = transferStep(TransferExportStage.DATABASE, transfer != null) {
+            val snapshotKey = if (transfer == null) secrets.exportSnapshot(database)
+            else secrets.exportTransferSnapshot(database) { cover ->
+                transferStep(TransferExportStage.ATTACHMENTS) {
+                    legacyCoverPath(cover)?.also { check(!files.exists("$appDataDir/$cover")) } ?: cover
+                }
+            }
+            val counts = secrets.backupDatabaseSummary(database, snapshotKey)
+            transfer?.putAll(counts.filterKeys { it in transferTables })
+            snapshotKey
+        }
         val keyPath = "$directory/$DatabaseKeyBackupName"
-        files.writeFile(keyPath, key.portableJson().encodeToByteArray())
+        transferStep(TransferExportStage.DATABASE, transfer != null) {
+            files.writeFile(keyPath, key.portableJson().encodeToByteArray())
+        }
         _progress.value = 0.1
         _lastMessage.value = "Collecting user files..."
-        val content = mutableListOf(database, keyPath)
-        val userFiles = files.listFilesRecursively(appDataDir).filter {
-            val relative = it.removePrefix("$appDataDir/")
-            if (transfer == null) isBackupUserFile(relative) else isTransferMedia(relative)
-        }
-        userFiles.forEachIndexed { index, path ->
-            currentCoroutineContext().ensureActive()
-            val relative = path.removePrefix("$appDataDir/")
-            if (isBackupUserFile(relative)) {
-                val destination = "$directory/$relative"
-                files.copyFile(path, destination)
-                content.add(destination)
-            }
-            _progress.value = 0.1 + 0.25 * (index + 1) / userFiles.size.coerceAtLeast(1)
+        val userFiles = transferStep(TransferExportStage.ATTACHMENTS, transfer != null) {
+            collectBackupFiles(directory, appDataDir, transfer != null)
         }
         val archive = "$directory/$LifeArchiveBackupName"
-        val snapshot = lifeArchive.exportSnapshot()
-        files.writeFile(archive, snapshot.encodeToByteArray())
-        transfer?.put("life", lifeCount(snapshot))
-        transfer?.put("media", userFiles.size.toLong())
-        content.add(archive)
+        transferStep(TransferExportStage.ATTACHMENTS, transfer != null) {
+            val snapshot = lifeArchive.exportSnapshot()
+            files.writeFile(archive, snapshot.encodeToByteArray())
+            transfer?.put("life", lifeCount(snapshot))
+            transfer?.put("media", userFiles.size.toLong())
+        }
+        val content = listOf(database, keyPath) + userFiles + archive
         _lastMessage.value = "Validating backup..."
-        val entries = content.mapIndexed { index, path ->
-            currentCoroutineContext().ensureActive()
-            BackupManifestFile(path.removePrefix("$directory/"), files.fileSize(path), files.sha256(path)).also {
-                _progress.value = 0.35 + 0.15 * (index + 1) / content.size
+        val entries = transferStep(TransferExportStage.PREPARATION, transfer != null) {
+            content.mapIndexed { index, path ->
+                currentCoroutineContext().ensureActive()
+                val stage = if (path == database || path == keyPath) TransferExportStage.DATABASE else TransferExportStage.ATTACHMENTS
+                transferStep(stage, transfer != null) {
+                    BackupManifestFile(path.removePrefix("$directory/"), files.fileSize(path), files.sha256(path))
+                }.also { _progress.value = 0.35 + 0.15 * (index + 1) / content.size }
             }
         }
         val available = entries.map { it.path }.toSet()
@@ -364,17 +368,55 @@ class BackupService internal constructor(
             checkRequiredAttachments(database, appDataDir, key, available)
             null
         } else {
-            val missing = transferGaps(secrets.attachmentReferences(database, appDataDir, key), available)
-            check(missing.none { it in before || files.exists("$appDataDir/$it") })
-            transfer["missing"] = missing.size.toLong()
-            missing
+            val references = transferStep(TransferExportStage.DATABASE) {
+                secrets.attachmentReferences(database, appDataDir, key, forTransfer = true)
+            }
+            transferStep(TransferExportStage.ATTACHMENTS) {
+                val missing = validateTransferMedia(appDataDir, before, references, entries)
+                transfer["missing"] = missing.size.toLong()
+                missing
+            }
         }
         val manifest = BackupManifest(formatVersion = 2, schemaVersion = DatabaseConfig.currentSchemaVersion,
             sourceAppDataDir = appDataDir, files = entries, missingImages = gaps)
         val manifestPath = "$directory/$BackupManifestName"
-        files.writeFile(manifestPath, Json.encodeToString(manifest).encodeToByteArray())
+        transferStep(TransferExportStage.PREPARATION, transfer != null) {
+            files.writeFile(manifestPath, Json.encodeToString(manifest).encodeToByteArray())
+        }
         _progress.value = 0.5
         return content + manifestPath
+    }
+
+    private suspend fun collectBackupFiles(directory: String, appDataDir: String, transfer: Boolean): List<String> {
+        val userFiles = files.listFilesRecursively(appDataDir).filter {
+            val relative = it.removePrefix("$appDataDir/")
+            if (transfer) isTransferMedia(relative) else isBackupUserFile(relative)
+        }
+        return userFiles.mapIndexed { index, path ->
+            currentCoroutineContext().ensureActive()
+            val destination = "$directory/${path.removePrefix("$appDataDir/")}"
+            files.copyFile(path, destination)
+            _progress.value = 0.1 + 0.25 * (index + 1) / userFiles.size.coerceAtLeast(1)
+            destination
+        }
+    }
+
+    private fun transferMediaPaths(appDataDir: String) = files.listFilesRecursively(appDataDir)
+        .map { it.removePrefix("$appDataDir/") }.filter(::isTransferMedia).toSet()
+
+    private suspend fun validateTransferMedia(appDataDir: String, before: Set<String>,
+        references: List<BackupAttachmentReference>, entries: List<BackupManifestFile>): List<String> {
+        val media = entries.filter { isTransferMedia(it.path) }
+        val available = media.map { it.path }.toSet()
+        check(before == available)
+        val missing = transferGaps(references, available)
+        for (entry in media) {
+            currentCoroutineContext().ensureActive()
+            val source = "$appDataDir/${entry.path}"
+            check(files.fileSize(source) == entry.size && files.sha256(source) == entry.sha256)
+        }
+        check(transferMediaPaths(appDataDir) == available && missing.none { files.exists("$appDataDir/$it") })
+        return missing
     }
 
     private fun checkRequiredAttachments(database: String, appDataDir: String, key: DatabaseKey, available: Set<String>) {
@@ -533,7 +575,7 @@ class BackupService internal constructor(
             else secrets.importTransferSnapshot(database, checkNotNull(portableKey))
         if (password == null) {
             val transfer = checkNotNull(manifest)
-            val references = secrets.attachmentReferences(database, transfer.sourceAppDataDir, key)
+            val references = secrets.attachmentReferences(database, transfer.sourceAppDataDir, key, forTransfer = true)
             check(transferGaps(references, restoredFiles) == transfer.missingImages)
         }
         secrets.relocateRestoredData(database, files.getAppDataDir(), backupDir, key)
@@ -747,11 +789,12 @@ internal interface BackupPasswords {
 
 internal interface BackupDatabaseAccess {
     fun exportSnapshot(databasePath: String): DatabaseKey
-    fun exportTransferSnapshot(databasePath: String): DatabaseKey = error("Unsupported")
+    fun exportTransferSnapshot(databasePath: String, normalizeCover: (String) -> String): DatabaseKey = error("Unsupported")
     fun importTransferSnapshot(databasePath: String, key: DatabaseKey): DatabaseKey = error("Unsupported")
     fun prepareRestoredDatabase(databasePath: String, key: DatabaseKey?): DatabaseKey
     fun wrapRestoredKey(key: DatabaseKey): ByteArray
-    fun attachmentReferences(databasePath: String, appDataDir: String, key: DatabaseKey): List<BackupAttachmentReference>
+    fun attachmentReferences(databasePath: String, appDataDir: String, key: DatabaseKey,
+        forTransfer: Boolean = false): List<BackupAttachmentReference>
     fun checkBackupDatabase(databasePath: String, key: DatabaseKey?)
     fun backupDatabaseSummary(databasePath: String, key: DatabaseKey): Map<String, Long>
     fun relocateRestoredData(databasePath: String, appDataDir: String, backupDirectory: String, key: DatabaseKey)
@@ -812,19 +855,19 @@ private class DatabaseBackupAccess(
     private val factory: DatabaseDriverFactory,
     private val legacyCipher: SecretValueCipher,
 ) : BackupDatabaseAccess {
-    override fun exportTransferSnapshot(databasePath: String): DatabaseKey {
+    override fun exportTransferSnapshot(databasePath: String, normalizeCover: (String) -> String): DatabaseKey {
         val key = DatabaseKey.generate()
         withDatabase(DatabaseConfig.name, factory.readDatabaseKey()) {
             prepareVectorFreeSnapshot(databasePath, key, it, factory::createBackupDriver)
         }
-        return cleanTransferCopy(databasePath, key, false)
+        return cleanTransferCopy(databasePath, key, false, normalizeCover)
     }
 
     override fun importTransferSnapshot(databasePath: String, key: DatabaseKey) = cleanTransferCopy(databasePath, key, true)
 
-    private fun cleanTransferCopy(path: String, key: DatabaseKey, receiving: Boolean): DatabaseKey {
+    private fun cleanTransferCopy(path: String, key: DatabaseKey, receiving: Boolean, normalizeCover: (String) -> String = { it }): DatabaseKey {
         checkBackupDatabase(path, key)
-        withDatabase(path, key) { BackupDatabaseData(it).transferCopy(legacyCipher, receiving) }
+        withDatabase(path, key) { BackupDatabaseData(it).transferCopy(legacyCipher, receiving, normalizeCover) }
         // Export live rows only. Neither free pages containing revoked credentials
         // nor the sender's key are retained by the destination.
         if (!receiving) {
@@ -855,8 +898,9 @@ private class DatabaseBackupAccess(
     }
 
     override fun wrapRestoredKey(key: DatabaseKey): ByteArray = factory.wrapDatabaseKey(key)
-    override fun attachmentReferences(databasePath: String, appDataDir: String, key: DatabaseKey): List<BackupAttachmentReference> =
-        withDatabase(databasePath, key) { BackupDatabaseData(it).attachmentReferences(appDataDir) }
+    override fun attachmentReferences(databasePath: String, appDataDir: String, key: DatabaseKey,
+        forTransfer: Boolean): List<BackupAttachmentReference> =
+        withDatabase(databasePath, key) { BackupDatabaseData(it).attachmentReferences(appDataDir, forTransfer) }
 
     override fun checkBackupDatabase(databasePath: String, key: DatabaseKey?) {
         withDatabase(databasePath, key) { driver ->

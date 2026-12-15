@@ -51,8 +51,10 @@ internal const val DatabaseKeyBackupName = "database_key.json"
 internal val transferMetadata = setOf(com.dailysatori.config.DatabaseConfig.name, DatabaseKeyBackupName,
     BackupManifestName, LifeArchiveBackupName)
 
+private val transferMediaRoots = setOf("images", "diary_images", "diary", "book_covers", "audio", "attachments")
+
 internal fun isTransferMedia(path: String): Boolean = isBackupUserFile(path) && '/' in path &&
-    path.substringBefore('/') in setOf("images", "diary_images", "diary", "book_covers", "audio", "attachments")
+    path.substringBefore('/') in transferMediaRoots
 
 internal fun isBackupUserFile(path: String): Boolean =
     path.isNotBlank() && !path.startsWith('/') && '\\' !in path &&

@@ -65,7 +65,12 @@ transfer.version	Incompatible database versions. Update both phones to the same 
 transfer.space	Free up storage space and try again.
 transfer.conflict	A recording is active or data changed. Stop recording and preview again.
 transfer.invalid	Verification failed. Nothing replaced. Check files, app versions and storage.
-transfer.snapshot	Could not create a complete snapshot. Check recordings, attachments and free space.
+transfer.snapshot	Could not prepare the transfer snapshot. Reopen the app and try again. If it still fails, export a report from Diagnostics & Logs.
+transfer.snapshot_database	Could not read or verify the database. Wait for background sync to finish, then retry. If it still fails, export diagnostics.
+transfer.snapshot_attachments	An attachment is missing, has an unsupported path, or changed during preparation. Stop any recording, check that attachments open, and retry.
+transfer.snapshot_compression	Could not compress the transfer snapshot. Check free storage. If it still fails, export diagnostics.
+transfer.snapshot_encryption	Could not encrypt the transfer snapshot. Reopen the app and retry. If it still fails, export diagnostics.
+transfer.prepare_network	The phones lost their connection while preparing the snapshot. Scan again.
 transfer.safety	Safety copy
 transfer.saved	%s · Only restorable on this phone
 transfer.restore	Restore safety copy

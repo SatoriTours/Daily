@@ -89,7 +89,67 @@ class BackupRoundTripTest {
             assertTrue(ready.resolve("app_data/diary/audio/23/voice.m4a").isFile)
             assertFalse(ready.resolve("app_data/diary_images/photo.jpg").exists())
             File(files.getAppDataDir(), "diary/audio/23/voice.m4a").delete()
-            assertFails { service.exportTransfer(dir("lost-audio").path) }
+            val missing = assertFailsWith<TransferExportException> { service.exportTransfer(dir("lost-audio").path) }
+            assertEquals(TransferExportStage.ATTACHMENTS, missing.stage)
+            withDatabase(files.getDatabasePath()) { d ->
+                d.execute(null, "UPDATE diary_attachment SET error_message='recording_active' WHERE kind='audio'", 0)
+            }
+            assertFailsWith<TransferConflictException> { service.exportTransfer(dir("active-recording").path) }
+        }
+    }
+
+    @Test fun transferRejectsMediaRewrittenAtTheSameSizeDuringCopy() = runBlocking {
+        withVerificationFixture { files, service, old ->
+            val content = old.parentFile.parentFile.resolve("changing").apply { mkdir() }
+            files.afterCopy = { path ->
+                if (path.endsWith("photo.jpg")) File(path).writeText("other bytes")
+            }
+            val failure = assertFailsWith<TransferExportException> { service.exportTransfer(content.path) }
+            assertEquals(TransferExportStage.ATTACHMENTS, failure.stage)
+            assertFalse(content.resolve(BackupManifestName).exists())
+        }
+    }
+
+    @Test fun transferClassifiesAnUnreadableSourceAsDatabaseNotAttachments() = runBlocking {
+        withVerificationFixture { files, service, old ->
+            File(files.getDatabasePath()).writeText("synthetic invalid database header")
+            val content = old.parentFile.parentFile.resolve("unreadable").apply { mkdir() }
+            val failure = assertFailsWith<TransferExportException> { service.exportTransfer(content.path) }
+            assertEquals(TransferExportStage.DATABASE, failure.stage)
+            assertFalse(content.resolve(BackupManifestName).exists())
+        }
+    }
+
+    @Test fun transferExportsHistoricalCoverNamesAndManyMissingImages() = runBlocking {
+        withVerificationFixture { files, service, old ->
+            withDatabase(files.getDatabasePath()) { d ->
+                DailySatoriDatabase(d).transaction {
+                    for (id in 1000L..2364L) {
+                        val path = when (id % 3) {
+                            0L -> "/data/user/0/com.dailysatori/app_flutter/images/missing-$id"
+                            1L -> "/data/data/com.dailysatori/files/DailySatori/images/missing-$id"
+                            else -> "images/missing-$id"
+                        }
+                        d.execute(null, "INSERT INTO article(id,cover_image,created_at,updated_at) VALUES(?,?,1,1)", 2) {
+                            bindLong(0, id); bindString(1, path)
+                        }
+                    }
+                    d.execute(null, "INSERT INTO article(id,cover_image,created_at,updated_at) VALUES(71,'legacy-cover.jpg',1,1)", 0)
+                }
+            }
+            val live = File(files.getDatabasePath()).readBytes()
+            files.writeFile("${files.getAppDataDir()}/images/legacy-cover.jpg", "cover bytes".toByteArray())
+            val content = old.parentFile.parentFile.resolve("legacy-transfer").apply { mkdir() }
+            val counts = service.exportTransfer(content.path)
+            assertEquals(1365L, counts["missing"])
+            val manifest = Json.decodeFromString<BackupManifest>(content.resolve(BackupManifestName).readText())
+            assertEquals((1000L..2364L).map { "images/missing-$it" }.sorted(), manifest.missingImages)
+            val ready = File(service.prepareTransfer(content.path, counts))
+            assertEquals("cover bytes", ready.resolve("app_data/images/legacy-cover.jpg").readText())
+            withDatabase(ready.resolve("database.db").path) { d ->
+                assertEquals("images/legacy-cover.jpg", DailySatoriDatabase(d).dailySatoriQueries.selectArticleById(71).executeAsOne().cover_image)
+            }
+            assertContentEquals(live, File(files.getDatabasePath()).readBytes())
         }
     }
 
@@ -1201,8 +1261,8 @@ class BackupRoundTripTest {
         }
         // JDBC exercises archive/storage semantics only; native encryption has separate host probes.
         val secrets = object : BackupDatabaseAccess {
-            override fun exportTransferSnapshot(databasePath: String) = exportSnapshot(databasePath).also {
-                withDatabase(databasePath) { BackupDatabaseData(it).transferCopy(cipher, false) }
+            override fun exportTransferSnapshot(databasePath: String, normalizeCover: (String) -> String) = exportSnapshot(databasePath).also {
+                withDatabase(databasePath) { BackupDatabaseData(it).transferCopy(cipher, false, normalizeCover) }
             }
             override fun importTransferSnapshot(databasePath: String, key: DatabaseKey) = key.also {
                 withDatabase(databasePath) { BackupDatabaseData(it).transferCopy(cipher, true) }
@@ -1235,8 +1295,8 @@ class BackupRoundTripTest {
                     withDatabase(databasePath) { BackupDatabaseData(it).verifiedSummary(BackupDatabaseData(reference).schemaColumns()) }
                 } finally { reference.close() }
             }
-            override fun attachmentReferences(databasePath: String, appDataDir: String, key: DatabaseKey) = withDatabase(databasePath) {
-                BackupDatabaseData(it).attachmentReferences(appDataDir)
+            override fun attachmentReferences(databasePath: String, appDataDir: String, key: DatabaseKey, forTransfer: Boolean) = withDatabase(databasePath) {
+                BackupDatabaseData(it).attachmentReferences(appDataDir, forTransfer)
             }
             override fun relocateRestoredData(databasePath: String, appDataDir: String, backupDirectory: String, key: DatabaseKey) =
                 withDatabase(databasePath) { BackupDatabaseData(it).prepareRestore(appDataDir, backupDirectory) }
@@ -1257,6 +1317,7 @@ class BackupRoundTripTest {
 
     private class DiskFiles(private val root: File) : BackupFiles {
         private val manager = FileManager()
+        var afterCopy: (String) -> Unit = {}
         val life = root.resolve("life_archive")
         val password = root.resolve("backup_password.sec")
         var restoreResult: String? = null
@@ -1282,7 +1343,10 @@ class BackupRoundTripTest {
         override fun deleteFile(path: String) = manager.deleteFile(path)
         override fun exists(path: String) = manager.exists(path)
         override fun listFiles(path: String) = manager.listFiles(path)
-        override fun copyFile(src: String, dest: String) = manager.copyFile(src, dest)
+        override fun copyFile(src: String, dest: String) {
+            manager.copyFile(src, dest)
+            afterCopy(src)
+        }
         override fun moveFile(src: String, dest: String) = manager.moveFile(src, dest)
         override fun readFileFromUri(uri: String, destPath: String): Boolean {
             manager.copyFile(uri, destPath)

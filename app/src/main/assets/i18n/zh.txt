@@ -65,7 +65,12 @@ transfer.version	数据库版本不兼容，请将两台手机更新到相同版
 transfer.space	空间不足，请释放存储空间再试。
 transfer.conflict	正在录音或本机数据发生变化，请结束录音并重新预览。
 transfer.invalid	校验失败，未替换本机数据。请检查附件、版本和存储空间后重试。
-transfer.snapshot	无法创建完整快照，请检查录音、附件及剩余空间。
+transfer.snapshot	无法准备换机快照。请重开应用后重试；若仍失败，可在「诊断与日志」中导出诊断。
+transfer.snapshot_database	无法读取或校验数据库。请等待后台同步完成后重试；若仍失败，请导出诊断。
+transfer.snapshot_attachments	附件缺失、路径不受支持或文件已变化。请结束录音并确认相关附件能打开后重试。
+transfer.snapshot_compression	无法压缩换机快照。请检查存储空间；若仍失败，请导出诊断。
+transfer.snapshot_encryption	无法加密换机快照。请重开应用后重试；若仍失败，请导出诊断。
+transfer.prepare_network	准备快照时两台手机失去连接，请重新扫码。
 transfer.safety	换机安全备份
 transfer.saved	%s · 仅限本机恢复
 transfer.restore	恢复安全备份

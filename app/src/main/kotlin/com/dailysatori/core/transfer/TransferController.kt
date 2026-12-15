@@ -93,17 +93,11 @@ internal class TransferController(
             try {
                 next.run(qr, undo)
                 TransferState(if (qr == null && !undo) Stage.SENT else Stage.PENDING)
-            } catch (_: CancellationException) {
-                TransferState()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: Exception) {
-                if (!isActive) TransferState() else TransferState(Stage.ERROR, error = when (failure) {
-                    is NoRouteToHostException -> "wifi"
-                    is TransferConflictException -> "conflict"
-                    is TransferSpaceException -> "space"
-                    is IncompatibleTransfer -> "version"
-                    is SocketTimeoutException -> "timeout"
-                    else -> next.reason
-                })
+                ensureActive()
+                TransferState(Stage.ERROR, error = transferErrorKey(failure, next.reason))
             }
         }
         session = next
@@ -129,7 +123,7 @@ internal class TransferController(
         lateinit var job: Job
         val gate = CommitGate()
         val decision = Channel<Unit>(capacity = 1)
-        @Volatile var reason = "connection"
+        @Volatile var reason = "snapshot"
         @Volatile private var listener: ServerSocket? = null
         @Volatile private var socket: Socket? = null
         @Volatile private var deadline = Long.MAX_VALUE
@@ -160,6 +154,7 @@ internal class TransferController(
                 commit(ready, local, null)
                 return@coroutineScope
             }
+            reason = "connection"
             val wifi = context.wifi()
             val guard = launch(Dispatchers.IO) {
                 while (isActive) {
@@ -215,14 +210,15 @@ internal class TransferController(
         }
 
         private suspend fun sendApproved(peer: TransferPeer) {
-            checkRecording()
-            reason = "snapshot"
             current.value = TransferState(Stage.PREPARE)
-            val key = secret()
-            val time = System.currentTimeMillis()
-            val snapshot = peer.busy { store.export(key, ::progress) }
-            val preview = Preview(Build.MODEL.take(100), time, store.payload.length(), snapshot.counts,
-                manifestHash = snapshot.manifestHash)
+            val (key, preview) = prepareTransferExport {
+                checkRecording()
+                val key = transferStep(TransferExportStage.ENCRYPTION) { secret() }
+                val time = System.currentTimeMillis()
+                val snapshot = peer.busy(exporting = true) { store.export(key, ::progress) }
+                key to Preview(Build.MODEL.take(100), time, store.payload.length(), snapshot.counts,
+                    manifestHash = snapshot.manifestHash)
+            }
             current.value = TransferState(Stage.PREVIEW, preview = preview)
             reason = "connection"
             deadline = elapsedRealtime() + 300_000

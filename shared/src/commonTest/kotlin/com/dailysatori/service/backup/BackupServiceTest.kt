@@ -1054,7 +1054,8 @@ private class FakeBackupSecrets(private val files: FakeBackupFiles) : BackupData
     override fun wrapRestoredKey(key: com.dailysatori.service.security.DatabaseKey) = "device-wrapped-key".encodeToByteArray()
     override fun checkBackupDatabase(databasePath: String, key: com.dailysatori.service.security.DatabaseKey?) = Unit
     override fun backupDatabaseSummary(databasePath: String, key: com.dailysatori.service.security.DatabaseKey) = emptyMap<String, Long>()
-    override fun attachmentReferences(databasePath: String, appDataDir: String, key: com.dailysatori.service.security.DatabaseKey) = references
+    override fun attachmentReferences(databasePath: String, appDataDir: String, key: com.dailysatori.service.security.DatabaseKey,
+        forTransfer: Boolean) = references
     override fun relocateRestoredData(databasePath: String, appDataDir: String, backupDirectory: String, key: com.dailysatori.service.security.DatabaseKey) = Unit
 }
 

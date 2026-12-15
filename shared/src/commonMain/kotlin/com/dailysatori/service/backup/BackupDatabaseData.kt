@@ -65,7 +65,7 @@ internal class BackupDatabaseData(private val driver: SqlDriver) {
         return tables.any { strings("SELECT 1 FROM $it LIMIT 1").isNotEmpty() }
     }
 
-    fun transferCopy(cipher: SecretValueCipher, receiving: Boolean) {
+    fun transferCopy(cipher: SecretValueCipher, receiving: Boolean, normalizeCover: (String) -> String = { it }) {
         DatabaseSchemaInventory.validate(driver)
         val settings = SettingRepository(DailySatoriDatabase(driver))
         check(settings.get(SettingKeys.schemaVersion) == DatabaseConfig.currentSchemaVersion.toString())
@@ -83,11 +83,25 @@ internal class BackupDatabaseData(private val driver: SqlDriver) {
             driver.execute(null, "DELETE FROM session", 0)
             driver.execute(null, "DELETE FROM setting WHERE key IN ($hidden)", 0)
             driver.execute(null, "DELETE FROM x_timeline_credential", 0)
+            normalizeTransferCovers(normalizeCover)
         }
         // Current values live inside SQLCipher. A leftover legacy envelope must be
         // readable here, never silently cleared on the receiving device.
         SecretFieldProcessor(driver, cipher).decryptLegacyFields()
         transferFavorites(receiving)
+    }
+
+    private fun normalizeTransferCovers(normalize: (String) -> String) {
+        val edits = pathRows(listOf(BackupAttachmentSource.ARTICLE_COVER)).mapNotNull { row ->
+            val updated = normalize(row.value)
+            if (updated != row.value) row.id to updated else null
+        }
+        if (edits.isEmpty()) return
+        DailySatoriDatabase(driver).transaction {
+            for ((id, path) in edits) driver.execute(null, "UPDATE article SET cover_image=? WHERE id=?", 2) {
+                bindString(0, path); bindLong(1, id)
+            }
+        }
     }
 
     private fun transferFavorites(receiving: Boolean) {
@@ -166,29 +180,32 @@ internal class BackupDatabaseData(private val driver: SqlDriver) {
 
     fun userFiles(appDataDir: String): List<String> = attachmentReferences(appDataDir).map { it.relativePath }.distinct()
 
-    fun attachmentReferences(appDataDir: String): List<BackupAttachmentReference> {
+    fun attachmentReferences(appDataDir: String, forTransfer: Boolean = false): List<BackupAttachmentReference> {
         check(strings("PRAGMA quick_check") == listOf("ok")) { "数据库完整性检查失败" }
         check(strings("PRAGMA foreign_key_check").isEmpty()) { "数据库关联完整性检查失败" }
         if ("error_message" in strings("SELECT name FROM pragma_table_info('diary_attachment')")) {
-            check(strings("SELECT error_message FROM diary_attachment WHERE error_message = 'recording_active'").isEmpty()) {
+            val recording = strings("SELECT 1 FROM diary_attachment WHERE error_message = 'recording_active' LIMIT 1").isNotEmpty()
+            if (recording && forTransfer) throw TransferConflictException()
+            check(!recording) {
                 "正在录音，请结束录音后再备份或恢复"
             }
         }
         return pathRows().flatMap { row ->
-            row.paths().mapNotNull { path ->
-                portablePath(path, appDataDir)?.let {
+            row.paths(forTransfer).mapNotNull { path ->
+                val relative = if (forTransfer) transferPath(path, appDataDir, row.source, row.isImage) else portablePath(path, appDataDir)
+                relative?.let {
                     BackupAttachmentReference(row.source, row.id, row.recordId, path, it, row.isImage)
                 }
             }
         }
     }
 
-    fun prepareRestore(appDataDir: String, backupDirectory: String) {
+    fun prepareRestore(appDataDir: String, backupDirectory: String, forTransfer: Boolean = false) {
         val rows = pathRows()
         // Relocate references without requiring every historical attachment to exist in the archive.
         rows.forEach { row ->
             val paths = row.paths().map { path ->
-                val relative = portablePath(path, appDataDir)
+                val relative = if (forTransfer) transferPath(path, appDataDir, row.source, row.isImage) else portablePath(path, appDataDir)
                 if (relative == null) path else {
                     if (row.table == "diary_attachment") "$appDataDir/$relative" else relative
                 }
@@ -231,7 +248,7 @@ internal class BackupDatabaseData(private val driver: SqlDriver) {
             WHERE type IN ('assistant_index','assistant_summary','assistant_history_backfill') AND status IN ('queued','running','retrying')""".trimIndent(),0)
     }
 
-    private fun pathRows(): List<PathRow> = BackupAttachmentSource.entries.flatMap { source ->
+    private fun pathRows(sources: List<BackupAttachmentSource> = BackupAttachmentSource.entries): List<PathRow> = sources.flatMap { source ->
         val table = source.table
         val column = source.column
         // The retained legacy field is not an active file association after schema 40.
@@ -259,13 +276,37 @@ internal class BackupDatabaseData(private val driver: SqlDriver) {
         val recordId: Long?, val isImage: Boolean) {
         val table: String get() = source.table
         val column: String get() = source.column
-        fun paths(): List<String> {
+        fun paths(forTransfer: Boolean = false): List<String> {
             val paths = if (table == "diary") value.split(',').map(String::trim).filter(String::isNotEmpty) else listOf(value)
             // Old JSON imports turned absent images into these literal values. They are not files.
-            return paths.filterNot { table != "diary_attachment" && isLegacyNullImagePath(it) }
+            return if (forTransfer) paths else paths.filterNot { table != "diary_attachment" && isLegacyNullImagePath(it) }
         }
     }
 }
+
+// The legacy article web view looked up bare cover names under images/. Never use a basename
+// extracted from an arbitrary absolute path, and never add a media directory to the archive.
+private val legacyCoverName = Regex("""(?:[A-Za-z0-9_-]+\.(?i:jpe?g|png|webp|gif)|[0-9]{8}_[0-9]{6}-[0-9]+)""")
+internal fun legacyCoverPath(path: String): String? = path.takeIf(legacyCoverName::matches)?.let { "images/$it" }
+
+private val legacyMediaRoot = Regex("""/data/(?:user/[0-9]+|data)/[A-Za-z0-9_.]+/(?:files/DailySatori|app_flutter)/""")
+
+internal fun transferPath(path: String, appDataDir: String, source: BackupAttachmentSource, isImage: Boolean): String? =
+    transferStep(TransferExportStage.ATTACHMENTS) {
+        if (isImage && (path.isBlank() || path.startsWith("http://") || path.startsWith("https://"))) return@transferStep null
+        require(path.none { it == '\\' || it == ':' || it.isISOControl() })
+        require(path.removePrefix("/").split('/').none { it.isBlank() || it == "." || it == ".." })
+        val relative = when {
+            path.startsWith("$appDataDir/") -> path.removePrefix("$appDataDir/")
+            path.startsWith('/') -> legacyMediaRoot.find(path)?.takeIf { it.range.first == 0 }
+                ?.let { path.substring(it.range.last + 1) } ?: error("Unknown media root")
+            source == BackupAttachmentSource.ARTICLE_COVER -> legacyCoverPath(path) ?: path
+            else -> path
+        }
+        if (isImage && source != BackupAttachmentSource.DIARY_ATTACHMENT && isLegacyNullImagePath(relative)) return@transferStep null
+        require(isTransferMedia(relative))
+        relative
+    }
 
 internal fun portablePath(path: String, appDataDir: String): String? {
     if (path.isBlank() || path.startsWith("http://") || path.startsWith("https://")) return null

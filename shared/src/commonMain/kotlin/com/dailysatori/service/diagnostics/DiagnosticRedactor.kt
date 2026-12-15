@@ -43,6 +43,10 @@ object DiagnosticRedactor {
     private val routes = listOf("/chat/completions", "/messages", "/models", "/responses", "/graphql")
     private val hosts = setOf("api.github.com", "api.x.com", "api.twitter.com", "api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.deepseek.com")
 
+    private val transferStages = setOf("preparation", "database", "attachments", "compression", "encryption", "keepalive")
+    private val transferFailures = setOf("snapshot", "snapshot_database", "snapshot_attachments", "snapshot_compression",
+        "snapshot_encryption", "space", "conflict", "prepare_network")
+
     fun fields(input: Map<String, String>): Map<String, String> = buildMap {
         input.forEach { (key, value) ->
             when {
@@ -59,7 +63,9 @@ object DiagnosticRedactor {
                 key == "hotNewsPlatform" && value in hotNewsPlatforms -> put(key, value)
                 key == "hotNewsStage" && value in hotNewsStages -> put(key, value)
                 key == "syncStage" && value in syncStages -> put(key, value)
-                key == "operation" && value in setOf("hot_news_refresh", "hot_news_retry") -> put(key, value)
+                key == "operation" && value in setOf("hot_news_refresh", "hot_news_retry", "device_transfer_export") -> put(key, value)
+                key == "transferStage" && value in transferStages -> put(key, value)
+                key == "transferFailure" && value in transferFailures -> put(key, value)
                 key == "retryState" && value in setOf("accepted", "ignored_running") -> put(key, value)
                 key == "unifiedNewsStage" && value in setOf("enqueue", "run", "tick") -> put(key, value)
                 key == "unifiedNewsTarget" && value in setOf("window", "due") -> put(key, value)

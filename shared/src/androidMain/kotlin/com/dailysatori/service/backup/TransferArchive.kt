@@ -9,14 +9,22 @@ import kotlinx.serialization.json.Json
 /** Transport and rollback use the authenticated streaming backup format, never legacy GCM. */
 internal class TransferArchive(private val files: FileManager, private val keys: DatabaseKeyStore) {
     fun pack(content: File, output: File, key: String, progress: (Double) -> Unit) {
-        val entries = files.listFilesRecursively(content.path)
-        require(entries.size in 1..100_000 && entries.sumOf { File(it).length() } <= MAX_BYTES)
         val zip = File(output.parentFile, "payload.zip")
         try {
-            files.createZip(content.path, zip.path, entries) { progress(it / 2) }
-            files.encryptFile(zip.path, output.path, key) { progress(0.5 + it / 2) }
-            require(output.length() in 73..MAX_BYTES)
-        } finally { zip.delete() }
+            transferStep(TransferExportStage.COMPRESSION) {
+                val entries = files.listFilesRecursively(content.path)
+                require(entries.size in 1..100_000 && entries.sumOf { File(it).length() } <= MAX_BYTES)
+                files.createZip(content.path, zip.path, entries) { progress(it / 2) }
+            }
+            transferStep(TransferExportStage.ENCRYPTION) {
+                files.encryptFile(zip.path, output.path, key) { progress(0.5 + it / 2) }
+                require(output.length() in 73..MAX_BYTES)
+            }
+        } catch (failure: Throwable) {
+            runCatching { zip.delete() }
+            throw failure
+        }
+        check(zip.delete())
     }
 
     fun unpack(input: File, target: File, key: String, progress: (Double) -> Unit) {

@@ -1,6 +1,8 @@
 package com.dailysatori.core.transfer
 
 import com.dailysatori.config.DatabaseConfig
+import com.dailysatori.service.backup.TransferExportStage
+import com.dailysatori.service.backup.transferStep
 import java.io.*
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,12 +44,14 @@ internal class TransferPeer(
 
     // Only this coroutine touches the socket. SQLCipher, hashing and staging run in the
     // child, which never owns a stream. No heartbeat can interleave with payload bytes.
-    suspend fun <T> busy(work: suspend () -> T): T = coroutineScope {
+    suspend fun <T> busy(exporting: Boolean = false, work: suspend () -> T): T = coroutineScope {
         val task = async(Dispatchers.IO) { work() }
         var pulses = 0
         while (withTimeoutOrNull(pulseMs) { task.join() } == null) {
-            check(++pulses <= MAX_PULSES)
-            checkpoint()
+            transferStep(TransferExportStage.KEEPALIVE, exporting) {
+                check(++pulses <= MAX_PULSES)
+                checkpoint()
+            }
         }
         task.await()
     }

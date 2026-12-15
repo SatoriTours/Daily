@@ -241,7 +241,7 @@ private fun TransferStatus(t: I18nService, state: TransferState, controller: Tra
                 LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
             else LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        Stage.ERROR -> Text(t.t("transfer.help"))
+        Stage.ERROR -> if (hasTransferNetworkHelp(state.error)) Text(t.t("transfer.help"))
         else -> Unit
     }
 }
