@@ -54,7 +54,7 @@ class ReadingCalendarCoverTest {
     )
 
     @Test
-    fun readyLibraryCoverShowsSourcedQuoteAndExplanation() {
+    fun readyLibraryCoverShowsSourcedQuoteWithoutPreview() {
         val reading = reading()
         val cover = viewpointCoverText(reading.book, reading.quote, reading.content)
         assertEquals("当何所务，即不落阶级？", cover.quote)
@@ -66,18 +66,14 @@ class ReadingCalendarCoverTest {
         }
         compose.onNodeWithText("不落阶级").assertDoesNotExist()
         val title = compose.onNode(hasQuote(cover.quote), useUnmergedTree = true).assertIsDisplayed()
-        val body = compose.onNodeWithText(cover.preview, useUnmergedTree = true).assertIsDisplayed()
         val swipeHint = compose.onNodeWithText("上滑阅读", useUnmergedTree = true).assertIsDisplayed()
-        assertTrue(title.getUnclippedBoundsInRoot().bottom <= body.getUnclippedBoundsInRoot().top)
-        assertTrue(body.getUnclippedBoundsInRoot().bottom <= swipeHint.getUnclippedBoundsInRoot().top)
-        val layouts = mutableListOf<TextLayoutResult>()
-        body.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertTrue(layouts.single().lineCount in 1..4)
-        capture("cover-preview")
+        compose.onNodeWithText(cover.preview, useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(title.getUnclippedBoundsInRoot().bottom <= swipeHint.getUnclippedBoundsInRoot().top)
+        capture("cover-quote")
     }
 
     @Test
-    fun generalBookShortConceptShowsExtractedSentenceAndDistinctPreview() {
+    fun generalBookShortConceptShowsExtractedSentenceWithoutPreview() {
         val reading = reading(
             title = "尊重节奏", book = "小王子", author = "圣埃克苏佩里",
             body = "尊重别人的节奏，也给自己留下耐心。真正的陪伴，是让彼此在自己的节奏里慢慢成长。",
@@ -91,8 +87,7 @@ class ReadingCalendarCoverTest {
             }
         }
         val quote = compose.onNode(hasQuote(cover.quote), useUnmergedTree = true).assertIsDisplayed()
-        val body = compose.onNodeWithText(cover.preview, useUnmergedTree = true).assertIsDisplayed()
-        assertTrue(quote.getUnclippedBoundsInRoot().bottom <= body.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText(cover.preview, useUnmergedTree = true).assertDoesNotExist()
         assertTrue(compose.onAllNodesWithText("尊重节奏").fetchSemanticsNodes().isEmpty())
         capture("cover-general-book")
     }
@@ -134,12 +129,7 @@ class ReadingCalendarCoverTest {
         )
         val swipeHint = compose.onNodeWithText("上滑阅读", useUnmergedTree = true).assertIsDisplayed()
         assertTrue(full.bottom <= swipeHint.getUnclippedBoundsInRoot().top)
-        val previewNodes = compose.onAllNodesWithText(preview, useUnmergedTree = true).fetchSemanticsNodes()
-        if (previewNodes.isNotEmpty()) {
-            val body = compose.onNodeWithText(preview, useUnmergedTree = true).assertIsDisplayed()
-            assertTrue(body.getUnclippedBoundsInRoot().top >= full.bottom)
-            assertTrue(body.getUnclippedBoundsInRoot().bottom <= swipeHint.getUnclippedBoundsInRoot().top)
-        }
+        compose.onNodeWithText(preview, useUnmergedTree = true).assertDoesNotExist()
         capture("cover-long-large-font")
     }
 
@@ -180,7 +170,7 @@ class ReadingCalendarCoverTest {
         }
         val cover = viewpointCoverText(reading.book, reading.quote, reading.content)
         compose.onNode(hasQuote(cover.quote)).assertIsDisplayed()
-        compose.onNodeWithText(cover.preview).assertIsDisplayed()
+        compose.onNodeWithText(cover.preview).assertDoesNotExist()
         compose.onRoot().performTouchInput { click() }
         compose.runOnIdle { assertEquals(0, opens) }
         compose.runOnIdle { expanded = false }
