@@ -111,6 +111,29 @@ fun backfillUnifiedNewsWindows(
     return windows.distinctBy { window -> window.summaryDate to window.key }
 }
 
+/** FINAL runs at the next local midnight; its content still ends on the preceding day. */
+fun UnifiedNewsWindow.tickDueAtMs(timeZone: TimeZone = TimeZone.currentSystemDefault()): Long =
+    if (key == UnifiedNewsWindowKey.FINAL) {
+        key.dueInstantOn(LocalDate.parse(summaryDate).plus(1, DateTimeUnit.DAY), timeZone).toEpochMilliseconds()
+    } else {
+        endMs
+    }
+
+data class UnifiedNewsTickIdentity(val dueAtMs: Long, val legacyFinalEndMs: Long? = null)
+
+/** Old catch-up work serialized FINAL's inclusive content end, not its scheduled due time. */
+fun unifiedNewsTickIdentity(
+    rawMs: Long,
+    timeZone: TimeZone = TimeZone.currentSystemDefault(),
+): UnifiedNewsTickIdentity {
+    if (rawMs == Long.MAX_VALUE) return UnifiedNewsTickIdentity(rawMs)
+    val date = Instant.fromEpochMilliseconds(rawMs + 1).toLocalDateTime(timeZone).date
+    val due = UnifiedNewsWindowKey.FINAL.dueInstantOn(date, timeZone).toEpochMilliseconds()
+    val legacyEnd = date.atStartOfDayIn(timeZone).toEpochMilliseconds() - 1
+    return if (rawMs == due || rawMs == legacyEnd) UnifiedNewsTickIdentity(due, legacyEnd)
+    else UnifiedNewsTickIdentity(rawMs)
+}
+
 private fun UnifiedNewsWindowKey.dueInstantOn(date: LocalDate, timeZone: TimeZone): Instant =
     LocalDateTime(date, localTime()).toInstant(timeZone)
 

@@ -184,6 +184,7 @@ private class RemoteFeedRun(
     private var entryMode: RemoteFeedPagingMode? = null
     private var entryOlderUrl: String? = null
     private var entryImported = 0
+    private var clearOnCheckpoint: Long? = null
 
     /**
      * One run: the newest document and the incremental catch-up first, then the independent first-import
@@ -268,7 +269,9 @@ private class RemoteFeedRun(
         if (!store(entryArticles, enqueueAi = state.baselineReady)) return outcome(entryRead = true, message = "入口文档有文章未能保存")
         entryImported = inserted - insertedBeforeEntry
         if (state.baselineReady && entryBoundary != null) {
-            val mapped = articleSync.refreshMapped(remoteSourceId, sourceDate, page.articles.drop(entryBoundary), now, owner)
+            val mapped = articleSync.refreshMapped(
+                remoteSourceId, sourceDate, page.articles.drop(entryBoundary), now, owner, onArticleProgress,
+            )
             updated += mapped.updated
             failures += mapped.failures
             if (mapped.failures.isNotEmpty()) return outcome(entryRead = true, message = "入口文档已存文章未能更新")
@@ -368,16 +371,14 @@ private class RemoteFeedRun(
         val stored = stateRepo.find(remoteSourceId) ?: return
         if (stored.entryUrl != entryUrl) {
             // A reconfigured address starts over; the old candidates must not reach the new source.
-            stateRepo.deleteGenerationStaging(remoteSourceId, stored.generation)
-            stateRepo.deleteScanNodes(remoteSourceId, stored.generation)
+            clearCandidates(stored.generation)
             return
         }
         state = stored
     }
 
     private fun openGeneration(mode: RemoteFeedPagingMode, startUrl: String, targetEntryIds: List<Long>) {
-        stateRepo.deleteGenerationStaging(remoteSourceId, state.generation)
-        stateRepo.deleteScanNodes(remoteSourceId, state.generation)
+        clearCandidates(state.generation)
         state = state.copy(
             mode = mode,
             // The target is fixed for the whole generation; a later entry document never widens it.
@@ -413,9 +414,8 @@ private class RemoteFeedRun(
         }
         if (reestablish) {
             // Page URLs are not stable document identities: keep the candidates but re-walk from the top.
-            stateRepo.markStagedStale(remoteSourceId, state.generation)
-            stateRepo.deleteScanNodes(remoteSourceId, state.generation)
             state = state.copy(
+                mode = mode,
                 scanStartUrl = entryOlder,
                 cursorUrl = entryOlder,
                 lastPageUrl = null,
@@ -424,6 +424,7 @@ private class RemoteFeedRun(
                 blocked = false,
                 blockedReason = "",
             )
+            resetScan()
         }
         state = state.copy(mode = mode)
         return null
@@ -455,41 +456,33 @@ private class RemoteFeedRun(
                 if (read.permanent) block(read.message)
                 return
             }
-            val page = (read as FeedRead.Page).page
-            val fingerprint = fingerprint(page)
-            stateRepo.recordScanNode(remoteSourceId, state.generation, cursor, fingerprint, now)
             visited += cursor
+            cursor = commitScanPage(cursor, (read as FeedRead.Page).page, mode) ?: return
+        }
+    }
+
+    private fun commitScanPage(cursor: String, page: RemoteFeedPage, mode: RemoteFeedPagingMode): String? {
+        val fingerprint = fingerprint(page)
+        // A fully matched confirmed boundary is evidence; pinned or single matching entries are not.
+        val overlap = remoteFeedOverlap(state.checkpointIds, page.articles.map { it.id })
+        val next = remoteFeedFollowableUrl(remoteFeedOlderDocumentUrl(page, mode), entryUrl)
+        val archive = mode == RemoteFeedPagingMode.ARCHIVE
+        val closed = overlap != null || (archive && next != null && next == state.confirmedAnchorUrl)
+        val importable = if (!archive && overlap != null) page.articles.take(overlap.runStart) else page.articles
+        // A stop between pages must not leave a recorded node ahead of the stored cursor.
+        return ownership.write(owner, "remote.gap.scan") {
+            stateRepo.recordScanNode(remoteSourceId, state.generation, cursor, fingerprint, now)
             state = state.copy(scanPages = state.scanPages + 1, lastPageUrl = cursor, lastPageFingerprint = fingerprint)
-            // One ordered judgement for every caller: the page must carry a contiguous run that ends at the
-            // confirmed region's bottom. A pinned old entry above the hole, or a single matching id, proves
-            // nothing, and the entries below the matched run are never promoted.
-            val pageIds = page.articles.map { it.id }
-            val overlap = remoteFeedOverlap(state.checkpointIds, pageIds)
-            val next = remoteFeedFollowableUrl(remoteFeedOlderDocumentUrl(page, mode), entryUrl)
-            val archiveBoundary = mode == RemoteFeedPagingMode.ARCHIVE &&
-                (overlap != null || (next != null && next == state.confirmedAnchorUrl))
-            val importable = if (mode == RemoteFeedPagingMode.ARCHIVE) {
-                page.articles
-            } else {
-                if (overlap == null) page.articles else page.articles.take(overlap.runStart)
-            }
-            stage(cursor, importable)
-            if (stateRepo.stagedBytes(remoteSourceId, state.generation) > budget.maxStagedBytes) {
-                block("暂存候选达到累计上限")
-                return
-            }
+            stageCandidates(cursor, importable)
             state = state.copy(stagedBytes = stateRepo.stagedBytes(remoteSourceId, state.generation))
-            val closed = if (mode == RemoteFeedPagingMode.ARCHIVE) archiveBoundary else overlap != null
-            if (closed) {
-                state = state.copy(closureReached = true, stagedBytes = stateRepo.stagedBytes(remoteSourceId, state.generation))
-                return
+            when {
+                state.stagedBytes > budget.maxStagedBytes -> block("暂存候选达到累计上限")
+                closed -> state = state.copy(closureReached = true)
+                next == null -> block("链结束仍未到达已确认边界")
+                else -> state = state.copy(cursorUrl = next)
             }
-            if (next == null) {
-                block("链结束仍未到达已确认边界")
-                return
-            }
-            state = state.copy(cursorUrl = next)
-            cursor = next
+            stateRepo.save(remoteSourceId, state, now)
+            next.takeUnless { state.closureReached || state.blocked }
         }
     }
 
@@ -511,8 +504,6 @@ private class RemoteFeedRun(
         }
         if (!evidence) return false
         // New linkage exists: the cumulative counters may start over, the candidates stay (stale) for dedupe.
-        stateRepo.markStagedStale(remoteSourceId, state.generation)
-        stateRepo.deleteScanNodes(remoteSourceId, state.generation)
         state = state.copy(
             blocked = false,
             blockedReason = "",
@@ -523,24 +514,18 @@ private class RemoteFeedRun(
             lastPageUrl = null,
             lastPageFingerprint = null,
         )
+        resetScan()
         return true
     }
 
-    private fun stage(pageUrl: String, articles: List<RemoteArticle>) {
+    private fun stageCandidates(pageUrl: String, articles: List<RemoteArticle>) {
         if (articles.isEmpty()) return
         // Entries that already reached the article store need no candidate row: promoting them again would
         // only rewrite the confirmed article and could move it into the current news window.
         val known = stateRepo.confirmedArticleIds(remoteSourceId, articles.map { it.id })
         val fresh = articles.filterNot { it.id in known }
         if (fresh.isEmpty()) return
-        stateRepo.stageArticles(
-            remoteSourceId = remoteSourceId,
-            generation = state.generation,
-            pageUrl = pageUrl,
-            sequenceBase = state.scanPages * 1_000_000,
-            articles = fresh,
-            now = now,
-        )
+        stateRepo.stageArticles(remoteSourceId, state.generation, pageUrl, state.scanPages * 1_000_000, fresh, now)
     }
 
     /** Promotes staged candidates in scan order; a partial failure keeps the rest for an idempotent retry. */
@@ -564,7 +549,7 @@ private class RemoteFeedRun(
                 state = state.copy(closureReached = true, stagedBytes = stateRepo.stagedBytes(remoteSourceId, state.generation))
                 return false
             }
-            stateRepo.deleteStagedArticle(row.id)
+            ownership.write(owner, "remote.gap.promoted") { stateRepo.deleteStagedArticle(row.id) }
         }
         return true
     }
@@ -595,14 +580,12 @@ private class RemoteFeedRun(
             scanPages = 0,
             stagedBytes = 0,
         )
-        stateRepo.deleteGenerationStaging(remoteSourceId, state.generation)
-        stateRepo.deleteScanNodes(remoteSourceId, state.generation)
+        clearOnCheckpoint = state.generation
     }
 
     private fun discardGeneration() {
         if (!state.gapOpen && !state.blocked && state.scanPages == 0 && state.cursorUrl == null) return
-        stateRepo.deleteGenerationStaging(remoteSourceId, state.generation)
-        stateRepo.deleteScanNodes(remoteSourceId, state.generation)
+        clearOnCheckpoint = state.generation
         state = state.copy(
             gapOpen = false,
             closureReached = false,
@@ -617,6 +600,21 @@ private class RemoteFeedRun(
             stagedBytes = 0,
             targetEntryIds = emptyList(),
         )
+    }
+
+    private fun clearCandidates(generation: Long) = ownership.write(owner, "remote.gap.clear") {
+        deleteCandidates(generation)
+    }
+
+    private fun deleteCandidates(generation: Long) {
+        stateRepo.deleteGenerationStaging(remoteSourceId, generation)
+        stateRepo.deleteScanNodes(remoteSourceId, generation)
+    }
+
+    private fun resetScan() = ownership.write(owner, "remote.gap.reset") {
+        stateRepo.markStagedStale(remoteSourceId, state.generation)
+        stateRepo.deleteScanNodes(remoteSourceId, state.generation)
+        stateRepo.save(remoteSourceId, state, now)
     }
 
     private fun block(reason: String) {
@@ -670,8 +668,10 @@ private class RemoteFeedRun(
         return sha256Hex(page.url + "|" + ids + "|" + older)
     }
 
-    private suspend fun persist() {
-        ownership.write(owner, "remote.checkpoint") { stateRepo.save(remoteSourceId, state, now) }
+    private fun persist() = ownership.write(owner, "remote.checkpoint") {
+        clearOnCheckpoint?.let(::deleteCandidates)
+        stateRepo.save(remoteSourceId, state, now)
+        clearOnCheckpoint = null
     }
 
     private fun requireCurrent() {

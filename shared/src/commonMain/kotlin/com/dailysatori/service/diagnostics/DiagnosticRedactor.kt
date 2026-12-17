@@ -5,7 +5,8 @@ import io.ktor.http.Url
 /** Allow-list projection, not a best-effort replacement of secrets in arbitrary text. */
 object DiagnosticRedactor {
     private val numeric = setOf("status", "durationMs", "bytes", "count", "attempt", "reason", "exitTimestampMs", "sdk", "versionCode", "firstChunkMs", "inputTokens", "outputTokens", "translatedCount", "pendingCount", "taskId", "predecessorTaskId", "blockingTaskId",
-        "notificationId", "foregroundServiceType", "runAttemptCount")
+        "notificationId", "foregroundServiceType", "runAttemptCount", "syncSourceId",
+        "processedCount", "totalCount", "insertedCount", "updatedCount", "skippedCount", "apiPage")
     private val foregroundStages = setOf("request", "request_ok", "request_failed", "worker_started", "worker_cancelled")
     private val foregroundWorkers = setOf("async_task", "external_favorite_queue", "diary_thought")
     private val foregroundStartFailures = setOf("start_not_allowed", "illegal_state", "other")
@@ -23,7 +24,8 @@ object DiagnosticRedactor {
         "connectivity", "short_service", "special_use", "unknown")
     private val taskTypes = setOf("remote_news_fetch", "remote_article_sync", "hot_news_refresh")
     private val taskStages = setOf("started", "waiting_predecessor", "claim_rejected", "not_runnable",
-        "succeeded", "failed", "retry_scheduled", "skipped", "cancelled")
+        "succeeded", "failed", "retry_scheduled", "skipped", "cancelled", "blocked_predecessor",
+        "blocked_serial_owner", "news_enqueued", "news_reused", "news_sync_fallback", "news_sync_ready", "news_sync_missing")
     private val newsSummaryStages = setOf("persisted", "skipped_superseded", "empty", "failed", "already_present")
     private val methods = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
     private val reminderFields = setOf("content", "start_date", "end_date", "first_reminder_time",
@@ -32,7 +34,9 @@ object DiagnosticRedactor {
     private val aiPurposes = setOf("interactive", "external_content", "reflection")
     private val hotNewsPlatforms = setOf("github", "hackernews", "x", "xiaohongshu", "toutiao", "zhihu", "v2ex", "linuxdo", "chinanews", "ithome")
     private val hotNewsStages = setOf("retry_queued", "retry_running", "cache", "translation_batch", "translation_request", "translation_result", "translation_failure")
-    private val syncStages = setOf("fetch_start", "sync_start", "sync_done")
+    private val syncStages = setOf("fetch_start", "sync_start", "sync_done", "source_wait", "source_reused",
+        "source_failed", "source_partial", "api_fetch_start", "api_sync_done", "api_page_failed",
+        "timeline_fetch_start", "timeline_sync_done", "article_progress")
     private val publicModels = setOf("gpt-4o", "gpt-4o-mini", "gpt-5", "gpt-5-mini", "gpt-5.1", "gpt-5.2",
         "claude-sonnet-4-5", "claude-opus-4-5", "gemini-2.5-pro", "gemini-2.5-flash",
         "deepseek-chat", "deepseek-reasoner", "deepseek-v4-flash", "deepseek-v4-pro", "deepseek-v4.1-flash", "deepseek-v4-flash-vision-exp")

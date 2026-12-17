@@ -7,6 +7,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.dailysatori.service.unifiednews.NextUnifiedNewsWindow
 import com.dailysatori.service.unifiednews.UnifiedNewsWindowKey
 import com.dailysatori.service.unifiednews.nextUnifiedNewsWindow
+import com.dailysatori.service.unifiednews.tickDueAtMs
 import com.dailysatori.shared.db.Unified_news_summary
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
@@ -53,6 +54,34 @@ class UnifiedNewsSchedulerTest {
     }
 
     @Test
+    fun midnightScheduleAndStartupUseTheSameTickWithoutMovingTheContentEnd() = runBlocking {
+        val savedZone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+            val midnight = 1797436800000L
+            val cachedWork = buildUnifiedNewsNextWorkRequest(Instant.fromEpochMilliseconds(midnight - 60_000))
+            val startupAt = Instant.fromEpochMilliseconds(midnight + 53 * 60_000)
+            val due = latestDueUnifiedNewsWindow(startupAt)
+            val dueName = unifiedNewsCatchUpWorkName(due)
+            val sentTicks = mutableMapOf<String, Long>()
+            val scheduler = UnifiedNewsScheduler(app, enqueueOperation = { name, request ->
+                sentTicks[name] = request.workSpec.input.getLong(UnifiedNewsWorker.KEY_TICK_DUE_AT, -1)
+                workManager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request)
+            })
+            assertTrue(scheduler.ensureScheduled(startupAt))
+
+            assertEquals(UnifiedNewsWindowKey.FINAL, due.key)
+            assertEquals(1797436799999L, due.endMs)
+            assertEquals(midnight, cachedWork.workSpec.input.getLong(UnifiedNewsWorker.KEY_TICK_DUE_AT, -1))
+            assertEquals(midnight, sentTicks[dueName])
+            assertTrue(unifiedNewsNeedsCatchUp(startupAt, summary(generatedAt = due.endMs)))
+            assertFalse(unifiedNewsNeedsCatchUp(startupAt, summary(generatedAt = midnight)))
+        } finally {
+            java.util.TimeZone.setDefault(savedZone)
+        }
+    }
+
+    @Test
     fun startupArmsNextWindowAndCatchesUpTheDueWindowOnce() {
         val dueName = unifiedNewsCatchUpWorkName(latestDueUnifiedNewsWindow(now))
 
@@ -69,7 +98,7 @@ class UnifiedNewsSchedulerTest {
     fun freshSuccessfulSummaryDoesNotArmACatchUpRun() {
         val due = latestDueUnifiedNewsWindow(now)
 
-        runBlocking { UnifiedNewsScheduler(app).ensureScheduled(now, latestSuccessful = { summary(generatedAt = due.endMs) }) }
+        runBlocking { UnifiedNewsScheduler(app).ensureScheduled(now, latestSuccessful = { summary(generatedAt = due.tickDueAtMs()) }) }
 
         assertTrue(unfinishedStates(unifiedNewsCatchUpWorkName(due)).isEmpty())
     }
@@ -88,11 +117,12 @@ class UnifiedNewsSchedulerTest {
     @Test
     fun catchUpOnlyLooksAtTheMostRecentDueWindow() {
         val due = latestDueUnifiedNewsWindow(now)
+        val tick = due.tickDueAtMs()
 
         assertTrue(unifiedNewsNeedsCatchUp(now, null))
-        assertFalse(unifiedNewsNeedsCatchUp(now, summary(generatedAt = due.endMs)))
-        assertFalse(unifiedNewsNeedsCatchUp(now, summary(generatedAt = due.endMs + 60_000L)))
-        assertTrue(unifiedNewsNeedsCatchUp(now, summary(generatedAt = due.endMs - 1L)))
+        assertFalse(unifiedNewsNeedsCatchUp(now, summary(generatedAt = tick)))
+        assertFalse(unifiedNewsNeedsCatchUp(now, summary(generatedAt = tick + 60_000L)))
+        assertTrue(unifiedNewsNeedsCatchUp(now, summary(generatedAt = tick - 1L)))
         assertTrue(unifiedNewsNeedsCatchUp(now, summary(generatedAt = due.startMs - 24 * 60 * 60 * 1000L)))
     }
 

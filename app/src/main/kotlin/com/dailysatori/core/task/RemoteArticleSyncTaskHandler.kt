@@ -3,14 +3,15 @@ package com.dailysatori.core.task
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
-import com.dailysatori.service.contentsource.pullSignature
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
+import com.dailysatori.service.asynctask.AsyncTaskExecutionLease
 import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.diagnostics.DiagnosticCode
 import com.dailysatori.service.diagnostics.DiagnosticLog
 import com.dailysatori.service.diagnostics.DiagnosticSource
 import com.dailysatori.service.contentsource.ContentSourceLinkService
+import com.dailysatori.service.contentsource.SyncOwnership
 import com.dailysatori.service.remotenews.RemoteArticleSyncProgress
 import com.dailysatori.service.remotenews.RemoteNewsApiSyncService
 import com.dailysatori.service.remotenews.activeNewsConfig
@@ -20,6 +21,14 @@ import com.dailysatori.service.remotenews.RemoteFeedSourceSyncService
 import com.dailysatori.service.remotenews.RemoteNewsResult
 import com.dailysatori.service.remotenews.RemoteNewsService
 import com.dailysatori.service.unifiednews.dailyUnifiedNewsWindowFor
+import com.dailysatori.shared.db.Remote_news_source
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -73,7 +82,7 @@ class RemoteArticleSyncTaskHandler(
         } else {
             sources
         }
-        if (runSources.isEmpty()) return AsyncTaskExecutionResult.Success()
+        if (runSources.isEmpty()) return AsyncTaskExecutionResult.Success("""{"sourceIds":[]}""")
 
         val sourceDate = dailyUnifiedNewsWindowFor().summaryDate
         val now = clock.now().toEpochMilliseconds()
@@ -94,58 +103,103 @@ class RemoteArticleSyncTaskHandler(
         // Sources whose stored work cannot advance without a user or publisher change.
         var permanentSources = 0
 
-        reporter.report(0, runSources.size.toLong(), "准备同步远程文章", checkpointJson = """{"mode":"${payload.mode}"}""")
-        runSources.forEachIndexed { index, source ->
+        val total = runSources.size.toLong()
+        val progressLock = Mutex()
+        val scheduledBatch = payload.sourceId == null &&
+            payload.mode in setOf(UnifiedNewsGenerateTaskHandler.MODE_DUE, UnifiedNewsGenerateTaskHandler.MODE_BACKFILL)
+        var completed = 0L
+        reporter.report(0, total, "准备同步远程文章", checkpointJson = """{"mode":"${payload.mode}"}""")
+        suspend fun syncOne(source: Remote_news_source) {
             // One owner per source: a concurrent task for the same source is merged into this run, not
             // fetched twice, while other sources keep running in parallel.
-            when (val shared = coordinator.share(
+            syncStage("source_wait", source.id)
+            val shared = coordinator.share(
                 sourceId = source.id,
                 // Only a source that was fetched and synced without failures may be reused or counted.
                 isSuccess = { fetched -> fetched.successful > 0 && fetched.failures.isEmpty() },
                 // A user command (source sync / history round) owns its own fetch: reusing the previous
                 // successful run would silently drop a pause/resume intent or hide walk progress.
                 reuseSuccessfulFetch = payload.mode != MODE_HISTORY && payload.mode != MODE_MANUAL_SOURCE,
-            ) { fetchSource(source, sourceDate, now, reporter, index, sources.size) }) {
-                is NewsSourceFetchShare.Owned -> {
-                    successfulSources += shared.value.successful
-                    inserted += shared.value.inserted
-                    updated += shared.value.updated
-                    skipped += shared.value.skipped
-                    failures += shared.value.failures
-                    if (shared.value.transient) transientFailures += 1
-                    if (shared.value.pendingCatchUp) pendingCatchUpSources += 1
-                    if (shared.value.timelinePartial) timelineContinuations += source.id
-                    if (shared.value.timelineRetry) timelineRetrySources += 1
-                    if (shared.value.gap) gapSources += 1
-                    if (shared.value.historyPending) {
-                        historyPendingSources += 1
-                        historyContinuations += source.id
-                    }
-                    if (shared.value.historyTransient) historyTransientSources += 1
-                    if (shared.value.gapBlocked || shared.value.historyOversize) permanentSources += 1
+            ) {
+                var priorBatches = RemoteArticleSyncProgress(0, 0, 0, 0, 0)
+                var cumulative = priorBatches
+                suspend fun reportProgress() = progressLock.withLock {
+                    reportArticleProgress(reporter, source.id, completed, total, cumulative)
                 }
-                // Another task already synced this source: the source is in the repository, not refetched.
-                // An open history walk still needs its next bounded round, so it is chained explicitly
-                // instead of relying on the other owner to finish the whole walk.
-                NewsSourceFetchShare.Merged -> {
-                    successfulSources += 1
-                    if (historyRepo?.find(source.id)?.status?.open == true) historyContinuations += source.id
+                val fetched = fetchSource(source, sourceDate, now, reporter.executionLease) { progress ->
+                    // Gap promotion passes one article at a time. Count across the entire source, not each call.
+                    if (progress.processed == 1) priorBatches = cumulative
+                    cumulative = RemoteArticleSyncProgress(
+                        processed = priorBatches.processed + progress.processed,
+                        total = priorBatches.processed + progress.total,
+                        inserted = priorBatches.inserted + progress.inserted,
+                        updated = priorBatches.updated + progress.updated,
+                        skipped = priorBatches.skipped + progress.skipped,
+                    )
+                    if (cumulative.processed == 1 || cumulative.processed % ARTICLE_PROGRESS_STEP == 0) reportProgress()
                 }
-                is NewsSourceFetchShare.Failed -> {
-                    // A failed shared fetch has no classified cause here: keep it retryable.
-                    transientFailures += 1
-                    failures += source.name + ": 同步失败，稍后重试"
-                }
+                if (cumulative.processed > 1 && cumulative.processed % ARTICLE_PROGRESS_STEP != 0) reportProgress()
+                fetched
             }
-            reporter.report(
-                current = (index + 1).toLong(),
-                total = sources.size.toLong(),
-                message = "已同步 $inserted 篇新文章，更新 $updated 篇",
-                checkpointJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped}""",
-            )
+            val value = (shared as? NewsSourceFetchShare.Owned)?.value
+            val continueTimeline = value?.timelinePartial == true
+            val continueHistory = value?.historyPending == true ||
+                (shared == NewsSourceFetchShare.Merged && historyRepo?.find(source.id)?.status?.open == true)
+            progressLock.withLock {
+                when (shared) {
+                    is NewsSourceFetchShare.Owned -> {
+                        val fetched = shared.value
+                        successfulSources += fetched.successful
+                        inserted += fetched.inserted
+                        updated += fetched.updated
+                        skipped += fetched.skipped
+                        failures += fetched.failures
+                        if (fetched.failures.isNotEmpty()) syncStage("source_partial", source.id)
+                        if (fetched.transient) transientFailures += 1
+                        if (fetched.pendingCatchUp) pendingCatchUpSources += 1
+                        if (fetched.timelineRetry) timelineRetrySources += 1
+                        if (fetched.gap) gapSources += 1
+                        if (fetched.historyTransient) historyTransientSources += 1
+                        if (fetched.gapBlocked || fetched.historyOversize) permanentSources += 1
+                    }
+                    NewsSourceFetchShare.Merged -> {
+                        syncStage("source_reused", source.id)
+                        successfulSources += 1
+                    }
+                    is NewsSourceFetchShare.Failed -> {
+                        syncStage("source_failed", source.id)
+                        transientFailures += 1
+                        failures += source.name + ": 同步失败，稍后重试"
+                    }
+                }
+                if (continueHistory) historyPendingSources += 1
+                if (!scheduledBatch) {
+                    if (continueTimeline) timelineContinuations += source.id
+                    if (continueHistory) historyContinuations += source.id
+                }
+                completed += 1
+                reporter.report(
+                    current = completed,
+                    total = total,
+                    message = "已同步 $inserted 篇新文章，更新 $updated 篇",
+                    checkpointJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped}""",
+                )
+            }
+            if (scheduledBatch) {
+                // A completed source's durable continuation must not wait for the whole batch to finish.
+                if (continueTimeline) enqueueTimelineContinuation(source.id, reporter.executionLease)
+                if (continueHistory) enqueueHistoryContinuation(source.id, reporter.executionLease)
+            }
+        }
+        if (scheduledBatch) coroutineScope {
+            val slots = Semaphore(SCHEDULED_SOURCE_SLOTS)
+            runSources.map { source -> async { slots.withPermit { syncOne(source) } } }.awaitAll()
+        } else {
+            runSources.forEach { syncOne(it) }
         }
 
-        val resultJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped,"failureCount":${failures.size},"pendingCatchUp":${pendingCatchUpSources > 0},"gap":${gapSources > 0},"historyPending":${historyPendingSources > 0}}"""
+        val sourceIds = runSources.joinToString(",") { it.id.toString() }
+        val resultJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped,"failureCount":${failures.size},"pendingCatchUp":${pendingCatchUpSources > 0},"gap":${gapSources > 0},"historyPending":${historyPendingSources > 0},"sourceIds":[$sourceIds]}"""
         val outcome = remoteArticleSyncOutcome(
             successfulSources = successfulSources,
             failures = failures,
@@ -165,7 +219,7 @@ class RemoteArticleSyncTaskHandler(
             // never enqueues a copy, while a batch run schedules each source that still has a continuation.
             val sourceScoped = payload.sourceId != null && payload.mode == MODE_MANUAL_SOURCE
             if (sourceScoped) return AsyncTaskExecutionResult.Yield(HISTORY_CONTINUATION_DELAY_MS)
-            timelineContinuations.forEach(::enqueueTimelineContinuation)
+            timelineContinuations.forEach { enqueueTimelineContinuation(it, reporter.executionLease) }
         }
         return when (
             val followUp = remoteArticleSyncFollowUp(
@@ -179,7 +233,7 @@ class RemoteArticleSyncTaskHandler(
             is RemoteArticleSyncFollowUp.Enqueue -> {
                 // Per-source rounds are scheduled before the aggregate result is returned: one blocked or
                 // permanently failed source never stops another source's next bounded round.
-                followUp.sourceIds.forEach(::enqueueHistoryContinuation)
+                followUp.sourceIds.forEach { enqueueHistoryContinuation(it, reporter.executionLease) }
                 outcome
             }
             is RemoteArticleSyncFollowUp.Yield -> AsyncTaskExecutionResult.Yield(followUp.delayMillis)
@@ -192,33 +246,40 @@ class RemoteArticleSyncTaskHandler(
      * trailing separator, so source 5 can never absorb source 50 and a repeated trigger reuses the task
      * that is already carrying the same walk instead of duplicating it.
      */
-    private fun enqueueTimelineContinuation(sourceId: Long) {
-        val repo = taskRepo ?: return
-        val schedule = scheduleTask ?: return
+    private fun enqueueTimelineContinuation(sourceId: Long, lease: AsyncTaskExecutionLease?) {
         // A timeline continuation is the same source-scoped fetch task: it reuses the stored cursor and
         // cannot create a second parallel pull for the same source.
-        val taskId = repo.enqueueUniqueFamily(
-            type = TYPE,
-            payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_MANUAL_SOURCE, sourceId = sourceId),
-            uniqueKey = "remote_article_sync:source:" + sourceId,
-            uniqueKeyPrefix = "remote_article_sync:source:" + sourceId + ":",
-        )
-        schedule(taskId)
+        enqueueContinuation(lease) {
+            enqueueUniqueFamily(
+                type = TYPE,
+                payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_MANUAL_SOURCE, sourceId = sourceId),
+                uniqueKey = "remote_article_sync:source:" + sourceId,
+                uniqueKeyPrefix = "remote_article_sync:source:" + sourceId + ":",
+            )
+        }
     }
 
-    private fun enqueueHistoryContinuation(sourceId: Long) {
-        val repo = taskRepo ?: return
-        val schedule = scheduleTask ?: return
+    private fun enqueueHistoryContinuation(sourceId: Long, lease: AsyncTaskExecutionLease?) {
         val walk = historyRepo?.find(sourceId) ?: return
         if (!walk.status.open) return
         // The ownership epoch is part of the task identity: the same walk reuses one task, while a newer
         // user control action always gets its own, so a finishing task can never swallow the next round.
-        val taskId = repo.enqueueUniqueFamily(
-            type = TYPE,
-            payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_HISTORY, sourceId = sourceId),
-            uniqueKey = remoteArticleSyncHistoryTaskKey(sourceId, walk.controlEpoch),
-            uniqueKeyPrefix = remoteArticleSyncHistoryTaskPrefix(sourceId, walk.controlEpoch),
-        )
+        enqueueContinuation(lease) {
+            enqueueUniqueFamily(
+                type = TYPE,
+                payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_HISTORY, sourceId = sourceId),
+                uniqueKey = remoteArticleSyncHistoryTaskKey(sourceId, walk.controlEpoch),
+                uniqueKeyPrefix = remoteArticleSyncHistoryTaskPrefix(sourceId, walk.controlEpoch),
+            )
+        }
+    }
+
+    private fun enqueueContinuation(lease: AsyncTaskExecutionLease?, enqueue: AsyncTaskRepository.() -> Long) {
+        val repo = taskRepo ?: return
+        val schedule = scheduleTask ?: return
+        val taskId = if (lease == null) enqueue(repo)
+        else repo.withRunningLease(lease.taskId, lease.owner) { enqueue(repo) } ?: return
+        // Once durably created, the child owns a separate lease; a later batch cancellation cannot stop it.
         schedule(taskId)
     }
 
@@ -254,51 +315,75 @@ class RemoteArticleSyncTaskHandler(
      * Stage evidence for one source. The export redactor keeps only allow-listed stage values, and these carry
      * no URL, token or content.
      */
-    private fun syncStage(stage: String) {
+    private fun syncStage(stage: String, sourceId: Long) {
         DiagnosticLog.diagnostics.emit(
             DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.TASK,
-            fields = mapOf("syncStage" to stage),
+            fields = mapOf("syncStage" to stage, "syncSourceId" to sourceId.toString()),
+        )
+    }
+
+    private suspend fun reportArticleProgress(
+        reporter: AsyncTaskProgressReporter,
+        sourceId: Long,
+        completedSources: Long,
+        totalSources: Long,
+        progress: RemoteArticleSyncProgress,
+    ) {
+        val start = System.nanoTime()
+        reporter.report(
+            current = completedSources,
+            total = totalSources,
+            message = "已处理 ${progress.processed}/${progress.total} 篇，新增 ${progress.inserted} 篇，跳过 ${progress.skipped} 篇",
+            checkpointJson = """{"inserted":${progress.inserted},"updated":${progress.updated},"skipped":${progress.skipped}}""",
+        )
+        DiagnosticLog.diagnostics.emit(
+            DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.TASK,
+            fields = mapOf(
+                "syncStage" to "article_progress", "syncSourceId" to sourceId.toString(),
+                "processedCount" to progress.processed.toString(), "totalCount" to progress.total.toString(),
+                "insertedCount" to progress.inserted.toString(), "updatedCount" to progress.updated.toString(),
+                "skippedCount" to progress.skipped.toString(), "durationMs" to ((System.nanoTime() - start) / 1_000_000).toString(),
+            ),
         )
     }
 
     private suspend fun fetchSource(
-        source: com.dailysatori.shared.db.Remote_news_source,
+        source: Remote_news_source,
         sourceDate: String,
         now: Long,
-        reporter: AsyncTaskProgressReporter,
-        sourceIndex: Int,
-        sourceCount: Int,
+        lease: AsyncTaskExecutionLease?,
+        onArticleProgress: suspend (RemoteArticleSyncProgress) -> Unit,
     ): SourceFetch {
+        // Every transport keeps the configuration and task lease from this run, never a newer claimant.
+        val ownership = sourceRepo.ownership()
+        val owner = ownership.remoteOwnerOf(source)?.copy(executionLease = lease)
+            ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已删除或停用"))
+        if (!ownership.isCurrent(owner)) {
+            return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已更新，本轮未开始"))
+        }
         // The timeline branch must come before the generic news API check: an authorized timeline row
         // stores transport=api, but its endpoint and token are its own.
         if (source.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
             RemoteNewsApiSyncService.isApiTransport(source.transport)
         ) {
-            return fetchXTimelineSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
+            return fetchXTimelineSource(source, sourceDate, now, owner)
         }
-        if (RemoteNewsApiSyncService.isApiTransport(source.transport)) return fetchApiSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
-        return fetchFeedSource(source, sourceDate, now, reporter, sourceIndex, sourceCount)
+        if (RemoteNewsApiSyncService.isApiTransport(source.transport)) return fetchApiSource(source, sourceDate, now, owner, onArticleProgress)
+        return fetchFeedSource(source, sourceDate, now, owner, onArticleProgress)
     }
 
-    /** One bounded JSON API run; it stores through the same article pipeline as the feed transport. */
     /** The authorized user's own following timeline; no generic news API and no bookmark credential. */
     private suspend fun fetchXTimelineSource(
-        source: com.dailysatori.shared.db.Remote_news_source,
+        source: Remote_news_source,
         sourceDate: String,
         now: Long,
-        reporter: AsyncTaskProgressReporter,
-        sourceIndex: Int,
-        sourceCount: Int,
+        owner: SyncOwnership,
     ): SourceFetch {
         val timeline = xTimelineSyncService
             ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 时间轴同步不可用"), transient = false)
-        val ownership = sourceRepo.ownership()
-        val owner = ownership.remoteOwnerOf(source)
-            ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已删除或停用"), transient = false)
-        if (!ownership.isCurrent(owner)) {
-            return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已更新，本轮未开始"), transient = false)
-        }
+        syncStage("timeline_fetch_start", source.id)
         val result = timeline.sync(sourceId = source.id, sourceDate = sourceDate, now = now, owner = owner)
+        syncStage("timeline_sync_done", source.id)
         // The task decides by what the run achieved: a completed window is a success, a bounded
         // continuation is pending catch-up, a failed page is a retry, a lost authorization is final.
         return SourceFetch(
@@ -325,25 +410,15 @@ class RemoteArticleSyncTaskHandler(
     }
 
     private suspend fun fetchApiSource(
-        source: com.dailysatori.shared.db.Remote_news_source,
+        source: Remote_news_source,
         sourceDate: String,
         now: Long,
-        reporter: AsyncTaskProgressReporter,
-        sourceIndex: Int,
-        sourceCount: Int,
+        owner: SyncOwnership,
+        onArticleProgress: suspend (RemoteArticleSyncProgress) -> Unit,
     ): SourceFetch {
         val api = apiSyncService
             ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": API 传输不可用"), transient = false)
-        syncStage("api_fetch_start")
-        // One owner for the whole run: acquired from the row the task read, never re-acquired per page.
-        // One snapshot (this row) decides the address, the credential and the owner. If the row changed
-        // since it was read, no request is sent at all.
-        val ownership = sourceRepo.ownership()
-        val owner = ownership.remoteOwnerOf(source)
-            ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已删除或停用"), transient = false)
-        if (!ownership.isCurrent(owner)) {
-            return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已更新，本轮未开始"), transient = false)
-        }
+        syncStage("api_fetch_start", source.id)
         val result = api.sync(
             sourceId = source.id,
             baseUrl = source.activeNewsConfig().baseUrl,
@@ -351,16 +426,9 @@ class RemoteArticleSyncTaskHandler(
             sourceDate = sourceDate,
             now = now,
             owner = owner,
-            onArticleProgress = { progress: RemoteArticleSyncProgress ->
-                reporter.report(
-                    current = sourceIndex.toLong(),
-                    total = sourceCount.toLong(),
-                    message = "已处理 ${progress.processed}/${progress.total} 篇，新增 ${progress.inserted} 篇，跳过 ${progress.skipped} 篇",
-                    checkpointJson = """{"inserted":${progress.inserted},"updated":${progress.updated},"skipped":${progress.skipped}}""",
-                )
-            },
+            onArticleProgress = onArticleProgress,
         )
-        syncStage("api_sync_done")
+        syncStage("api_sync_done", source.id)
         return SourceFetch(
             successful = if (result.entryRead) 1 else 0,
             inserted = result.inserted,
@@ -373,28 +441,17 @@ class RemoteArticleSyncTaskHandler(
     }
 
     private suspend fun fetchFeedSource(
-        source: com.dailysatori.shared.db.Remote_news_source,
+        source: Remote_news_source,
         sourceDate: String,
         now: Long,
-        reporter: AsyncTaskProgressReporter,
-        sourceIndex: Int,
-        sourceCount: Int,
+        owner: SyncOwnership,
+        onArticleProgress: suspend (RemoteArticleSyncProgress) -> Unit,
     ): SourceFetch = when (val config = remoteNewsService.configOrFailure(
         source.activeNewsConfig().baseUrl,
         source.activeNewsConfig().token,
     )) {
         is RemoteNewsResult.Success -> {
-            syncStage("fetch_start")
-            // The entry page is read first on every run; the bounded RFC 5005 catch-up follows afterwards,
-            // and it resumes from the stored position instead of restarting the subscription history.
-            // One owner for the whole run: acquired from the row the task read, never re-acquired per page.
-            // One snapshot decides address, credential and owner; a changed row sends no request.
-            val ownership = sourceRepo.ownership()
-            val owner = ownership.remoteOwnerOf(source)
-                ?: return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已删除或停用"), transient = false)
-            if (!ownership.isCurrent(owner)) {
-                return SourceFetch(0, 0, 0, 0, listOf(source.name + ": 来源已更新，本轮未开始"), transient = false)
-            }
+            syncStage("fetch_start", source.id)
             val sync = remoteFeedSyncService.sync(
                 remoteSourceId = source.id,
                 entryUrl = source.activeNewsConfig().baseUrl,
@@ -405,18 +462,9 @@ class RemoteArticleSyncTaskHandler(
                 // A source that was just added imports its chosen range; an existing source keeps its
                 // articles until the user explicitly starts a history backfill.
                 historyPolicy = RemoteFeedHistoryPolicy.strategyOf(source.history_policy),
-                onArticleProgress = { progress: RemoteArticleSyncProgress ->
-                    // The source is still incomplete, so current/total stay source-level; the message shows the
-                    // real article stage and a failed article is never counted as a processed success.
-                    reporter.report(
-                        current = sourceIndex.toLong(),
-                        total = sourceCount.toLong(),
-                        message = "已处理 ${progress.processed}/${progress.total} 篇，新增 ${progress.inserted} 篇，跳过 ${progress.skipped} 篇",
-                        checkpointJson = """{"inserted":${progress.inserted},"updated":${progress.updated},"skipped":${progress.skipped}}""",
-                    )
-                },
+                onArticleProgress = onArticleProgress,
             )
-            syncStage("sync_done")
+            syncStage("sync_done", source.id)
             SourceFetch(
                 // Only a stored entry document proves the subscription is reachable; a chain failure
                 // alone never turns a reachable source into a failing one.
@@ -447,6 +495,8 @@ class RemoteArticleSyncTaskHandler(
 
 
     companion object {
+        private const val ARTICLE_PROGRESS_STEP = 16
+        private const val SCHEDULED_SOURCE_SLOTS = 3
         const val TYPE = "remote_article_sync"
 
         /** One source-scoped bounded history round; it continues itself until the walk finishes. */

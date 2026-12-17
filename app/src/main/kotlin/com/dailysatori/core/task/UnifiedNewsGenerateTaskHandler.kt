@@ -1,24 +1,41 @@
 package com.dailysatori.core.task
 
 import com.dailysatori.core.worker.shouldRetryUnifiedNews
+import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.data.repository.RemoteFeedHistoryRepository
+import com.dailysatori.data.repository.RemoteFeedSyncStateRepository
+import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
 import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
+import com.dailysatori.service.contentsource.ContentSourceLinkService
+import com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE
 import com.dailysatori.service.diagnostics.DiagnosticCode
 import com.dailysatori.service.diagnostics.DiagnosticLog
 import com.dailysatori.service.diagnostics.DiagnosticSource
+import com.dailysatori.service.remotenews.RemoteNewsApiSyncService
+import com.dailysatori.service.remotenews.XTimelineSyncService
+import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.service.unifiednews.UnifiedNewsSummaryStatus
 import com.dailysatori.service.unifiednews.UnifiedNewsGenerationResult
 import com.dailysatori.service.unifiednews.UnifiedNewsSummaryService
 import com.dailysatori.service.unifiednews.UnifiedNewsTickDecision
 import com.dailysatori.service.unifiednews.dueUnifiedNewsWindows
+import com.dailysatori.service.unifiednews.tickDueAtMs
 import com.dailysatori.service.unifiednews.unifiedNewsTickDecision
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
+import kotlinx.datetime.TimeZone
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 @Serializable
 data class UnifiedNewsGenerateTaskPayload(
@@ -30,24 +47,20 @@ data class UnifiedNewsGenerateTaskPayload(
 )
 
 class UnifiedNewsGenerateTaskHandler(
-    summaryService: UnifiedNewsSummaryService? = null,
+    private val summaryService: UnifiedNewsSummaryService? = null,
     articleQueue: UnifiedNewsArticleQueue? = null,
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val latestSuccessfulAt: () -> Long? = { summaryService?.latestSuccessfulGeneratedAt() },
     /** Execution-identity check: only the run that still owns the task lease may write its result. */
     private val leaseIsHeld: (Long, String) -> Boolean = { _, _ -> true },
-    private val generateDaily: suspend (
+    private val taskRepo: AsyncTaskRepository? = null,
+    private val syncContinuations: UnifiedNewsSyncContinuations? = null,
+    private val generateDaily: (suspend (
         force: Boolean,
         ignoreSourceTimeFilter: Boolean,
         persistGuard: (() -> Boolean)?,
         onStage: (suspend (String) -> Unit)?,
-    ) -> UnifiedNewsGenerationResult = { force, ignoreSourceTimeFilter, persistGuard, onStage ->
-        requireNotNull(summaryService) { "summary service is required for generation" }
-            .generateDaily(
-                force = force, ignoreSourceTimeFilter = ignoreSourceTimeFilter,
-                persistGuard = persistGuard, onStage = onStage,
-            )
-    },
+    ) -> UnifiedNewsGenerationResult)? = null,
 ) : AsyncTaskHandler {
     private val articleQueue = articleQueue
     override val type: String = TYPE
@@ -70,6 +83,7 @@ class UnifiedNewsGenerateTaskHandler(
             // must not spend another AI call.
             reporter.report(2, 2, "本次窗口已覆盖，跳过重复生成",
                 checkpointJson = """{"stage":"skipped","tickDecision":"${duplicate.name}"}""")
+            summaryStage(if (duplicate == UnifiedNewsTickDecision.SKIP_STALE) "skipped_superseded" else "already_present")
             return AsyncTaskExecutionResult.Success()
         }
         reporter.report(0, 2, "正在收集远程新闻", checkpointJson = """{"stage":"collecting"}""")
@@ -78,17 +92,28 @@ class UnifiedNewsGenerateTaskHandler(
         // Every stage below is a real boundary the service reports; collection completing is the first one,
         // and the AI stages are only claimed once the service actually reached them.
         val beganNanos = System.nanoTime()
+        var persisted = false
         val result = try {
-            generateDaily(payload.force, payload.ignoreSourceTimeFilter, persistGuard) { stage ->
+            val onStage: suspend (String) -> Unit = { stage ->
+                if (stage == "persisted") persisted = true
                 // Reported as it happens, with a monotonic elapsed so the export shows start/end and duration.
                 val elapsedMs = (System.nanoTime() - beganNanos) / 1_000_000
                 reporter.report(1, 2, unifiedNewsStageMessage(stage),
                     checkpointJson = "{\"stage\":\"" + stage + "\",\"runElapsedMs\":" + elapsedMs + "}")
             }
+            val retryIfSyncUnavailable = syncFallback(taskId)
+            val (force, ignoreSourceTimeFilter) = payload
+            generateDaily?.invoke(force, ignoreSourceTimeFilter, persistGuard, onStage)
+                ?: requireNotNull(summaryService).generateDaily(
+                    force = force, ignoreSourceTimeFilter = ignoreSourceTimeFilter,
+                    persistGuard = persistGuard, onStage = onStage, retryIfSyncUnavailable = retryIfSyncUnavailable,
+                    now = Instant.fromEpochMilliseconds(nowMs()),
+                )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             // A raw exception message must never reach the task log/export: classify it into safe constants.
+            summaryStage("failed")
             return safeGenerationFailure(error)
         }
         if (result.deferred) {
@@ -97,7 +122,12 @@ class UnifiedNewsGenerateTaskHandler(
                 checkpointJson = """{"stage":"deferred"}""")
             return AsyncTaskExecutionResult.Yield(delayMs = QUEUE_DEFERRED_RESUME_MS)
         }
-        summaryStage(result, forced = payload.force)
+        summaryStage(when {
+            result.success && result.status == UnifiedNewsSummaryStatus.SUCCESS -> if (persisted) "persisted" else "already_present"
+            result.success && result.status == UnifiedNewsSummaryStatus.EMPTY -> "empty"
+            result.message?.contains("已被更新的新闻窗口取代") == true -> "skipped_superseded"
+            else -> "failed"
+        })
         reporter.report(1, 2, result.message ?: "正在生成新闻汇总", checkpointJson = """{"stage":"generated"}""")
 
         if (result.success) {
@@ -114,15 +144,52 @@ class UnifiedNewsGenerateTaskHandler(
         }
     }
 
-    /** Distinguishes a written summary, an empty window, a failure and a superseded discard. */
-    private fun summaryStage(result: UnifiedNewsGenerationResult, forced: Boolean) {
-        val stage = when {
-            result.success && result.status == UnifiedNewsSummaryStatus.SUCCESS && !forced -> "already_present"
-            result.success && result.status == UnifiedNewsSummaryStatus.SUCCESS -> "persisted"
-            result.success && result.status == UnifiedNewsSummaryStatus.EMPTY -> "empty"
-            result.message?.contains("已被更新的新闻窗口取代") == true -> "skipped_superseded"
-            else -> "failed"
+    private fun syncFallback(taskId: Long): Boolean? {
+        val repo = taskRepo ?: return null
+        val predecessorId = repo.predecessorIdOf(taskId) ?: return null
+        val predecessor = repo.getById(predecessorId)
+        // Retention can delete a terminal prerequisite while its successor is still queued.
+        // Missing is not evidence of a clean, authoritative sync.
+        if (predecessor == null) {
+            syncStage(taskId, predecessorId, "news_sync_missing")
+            return false
         }
+        if (predecessor.type != RemoteArticleSyncTaskHandler.TYPE) return null
+        val active = predecessor.status in repo.activeStatusNames()
+        val result = runCatching { Json.parseToJsonElement(predecessor.result_json).jsonObject }.getOrNull()
+        val incomplete = ((result?.get("failureCount") as? JsonPrimitive)?.intOrNull ?: 0) > 0
+        // The batch records scope, not the current state of a separately advancing continuation.
+        // An older successful batch has no scope field: limit it to its source (if scoped) or sources
+        // that already existed at its start. A blank old result means there were no eligible sources.
+        val continuing = !active && result != null && syncContinuations?.hasPending(
+            sourceIds = syncSourceIds(result, predecessor.payload_json),
+            startedAt = predecessor.started_at ?: predecessor.created_at,
+        ) == true
+        val fallback = active || predecessor.status != "succeeded" || incomplete || continuing
+        syncStage(taskId, predecessorId, if (fallback) "news_sync_fallback" else "news_sync_ready")
+        return (active || continuing).takeIf { fallback }
+    }
+
+    private fun syncSourceIds(result: JsonObject, payload: String): Set<Long>? {
+        val ids = result["sourceIds"] as? JsonArray
+        if (ids != null) return ids.mapNotNull { (it as? JsonPrimitive)?.longOrNull }.toSet()
+        val scoped = runCatching {
+            Json { ignoreUnknownKeys = true }.decodeFromString<RemoteArticleSyncTaskPayload>(payload).sourceId
+        }.getOrNull()
+        return scoped?.let(::setOf)
+    }
+
+    private fun syncStage(taskId: Long, predecessorId: Long, stage: String) {
+        DiagnosticLog.diagnostics.emit(
+            DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.TASK,
+            fields = mapOf(
+                "taskId" to taskId.toString(), "taskType" to TYPE,
+                "predecessorTaskId" to predecessorId.toString(), "taskStage" to stage,
+            ),
+        )
+    }
+
+    private fun summaryStage(stage: String) {
         DiagnosticLog.diagnostics.emit(
             DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.APP,
             fields = mapOf("newsSummaryStage" to stage),
@@ -131,13 +198,15 @@ class UnifiedNewsGenerateTaskHandler(
 
     private fun duplicateTickDecision(payload: UnifiedNewsGenerateTaskPayload): UnifiedNewsTickDecision? {
         val tick = payload.tickDueAtMs ?: return null
-        val latestDue = dueUnifiedNewsWindows(Instant.fromEpochMilliseconds(nowMs()))
-            .maxByOrNull { it.endMs }?.endMs ?: tick
+        val timeZone = TimeZone.currentSystemDefault()
+        val latestDue = dueUnifiedNewsWindows(Instant.fromEpochMilliseconds(nowMs()), timeZone)
+            .maxOfOrNull { it.tickDueAtMs(timeZone) } ?: tick
         val decision = unifiedNewsTickDecision(
             tickDueAtMs = tick,
             latestDueAtMs = latestDue,
             latestSuccessfulAtMs = latestSuccessfulAt(),
             manual = payload.mode == MODE_MANUAL,
+            timeZone = timeZone,
         )
         return decision.takeIf { it != UnifiedNewsTickDecision.GENERATE }
     }
@@ -162,6 +231,29 @@ class UnifiedNewsGenerateTaskHandler(
         const val MODE_DUE = "due"
         const val MODE_BACKFILL = "backfill"
         const val MODE_MANUAL = "manual"
+    }
+}
+
+/** The durable continuation of an eligible source, not a cached flag on the finished batch. */
+class UnifiedNewsSyncContinuations(
+    private val sources: RemoteNewsSourceRepository,
+    private val history: RemoteFeedHistoryRepository,
+    private val gaps: RemoteFeedSyncStateRepository,
+    private val linkService: ContentSourceLinkService? = null,
+    private val timeline: XTimelineSyncService? = null,
+) {
+    fun hasPending(sourceIds: Set<Long>?, startedAt: Long): Boolean = sources.getEnabled().any { source ->
+        val inScope = sourceIds?.contains(source.id) ?: (source.created_at <= startedAt)
+        if (!inScope || linkService?.suppressesRemoteSync(source.id) == true) return@any false
+        if (RemoteNewsApiSyncService.isApiTransport(source.transport)) {
+            return@any source.purpose == REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+                timeline?.hasPendingContinuation(source.id) == true
+        }
+        val entryUrl = source.activeNewsConfig().baseUrl.trim()
+        history.find(source.id)?.let { walk ->
+            if (walk.status.open && (walk.entryUrl.isBlank() || walk.entryUrl == entryUrl)) return@any true
+        }
+        gaps.find(source.id)?.let { it.gapOpen && !it.blocked && it.entryUrl == entryUrl } == true
     }
 }
 

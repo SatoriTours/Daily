@@ -9,17 +9,19 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import com.dailysatori.core.recording.DiaryPlaybackLoudness
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Audiotrack
@@ -29,8 +31,10 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -45,6 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
@@ -166,6 +172,7 @@ private fun DiaryAttachmentRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DiaryAudioPlaybackButton(
     path: String,
@@ -275,16 +282,28 @@ private fun DiaryAudioPlaybackButton(
             delay(250)
         }
     }
+    val sliderEnabled = isPrepared && durationMs > 0
+    val sliderValue = positionMs.coerceIn(0, durationMs.coerceAtLeast(0)).toFloat()
+    val sliderValueRange = 0f..durationMs.coerceAtLeast(1).toFloat()
+    val onSliderValueChange: (Float) -> Unit = {
+        isDragging = true
+        positionMs = it.toInt()
+    }
+    val onSliderValueChangeFinished: () -> Unit = {
+        if (isPrepared) player.seekTo(positionMs)
+        isDragging = false
+    }
+    val playbackIconButtonColors = if (compact) IconButtonDefaults.iconButtonColors(
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) else IconButtonDefaults.iconButtonColors()
     Column {
         Row(
-            modifier = if (compact) Modifier.widthIn(max = Spacing.xxl * 6).fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(Radius.m))
-                .border(BorderWidth.xs, MaterialTheme.colorScheme.outline, RoundedCornerShape(Radius.m))
-                .padding(end = Spacing.s) else Modifier,
+            modifier = if (compact) Modifier.fillMaxWidth() else Modifier,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
                 enabled = !isPreparing,
+                colors = playbackIconButtonColors,
                 onClick = {
                     when {
                         isPlaying -> {
@@ -316,28 +335,62 @@ private fun DiaryAudioPlaybackButton(
                 )
             }
             if (!compact) Text(formatPlaybackTime(positionMs), style = MaterialTheme.typography.labelSmall)
-            Slider(
-                value = positionMs.coerceIn(0, durationMs.coerceAtLeast(0)).toFloat(),
-                onValueChange = {
-                    isDragging = true
-                    positionMs = it.toInt()
-                },
-                onValueChangeFinished = {
-                    if (isPrepared) player.seekTo(positionMs)
-                    isDragging = false
-                },
-                valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
-                enabled = isPrepared && durationMs > 0,
-                modifier = Modifier.weight(1f),
-                colors = SliderDefaults.colors(
+            if (compact) {
+                val compactSliderColors = SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.primary,
                     activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.outline,
-                ),
+                    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+                    disabledThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    disabledActiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+                    disabledInactiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Slider(
+                    value = sliderValue,
+                    onValueChange = onSliderValueChange,
+                    onValueChangeFinished = onSliderValueChangeFinished,
+                    valueRange = sliderValueRange,
+                    enabled = sliderEnabled,
+                    modifier = Modifier.weight(1f).heightIn(min = Height.touchTarget),
+                    colors = compactSliderColors,
+                    thumb = {
+                        CompactPlaybackThumb(
+                            color = if (sliderEnabled) compactSliderColors.thumbColor
+                            else compactSliderColors.disabledThumbColor,
+                        )
+                    },
+                    track = { state ->
+                        CompactPlaybackTrack(
+                            fraction = state.coercedValueAsFraction,
+                            activeColor = if (sliderEnabled) compactSliderColors.activeTrackColor
+                            else compactSliderColors.disabledActiveTrackColor,
+                            restColor = if (sliderEnabled) compactSliderColors.inactiveTrackColor
+                            else compactSliderColors.disabledInactiveTrackColor,
+                        )
+                    },
+                )
+            } else {
+                Slider(
+                    value = sliderValue,
+                    onValueChange = onSliderValueChange,
+                    onValueChangeFinished = onSliderValueChangeFinished,
+                    valueRange = sliderValueRange,
+                    enabled = sliderEnabled,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                    ),
+                )
+            }
+            Text(
+                formatPlaybackTime(durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (compact) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                modifier = if (compact) Modifier.padding(start = Spacing.s) else Modifier,
             )
-            Text(formatPlaybackTime(durationMs), style = MaterialTheme.typography.labelSmall)
             onRetry?.let { retry ->
-                IconButton(onClick = retry) {
+                IconButton(onClick = retry, colors = playbackIconButtonColors) {
                     Icon(
                         Icons.Default.Sync,
                         contentDescription = "重新转写",
@@ -349,9 +402,46 @@ private fun DiaryAudioPlaybackButton(
         }
         if (compact && status != null) Text(status, maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = Spacing.xs))
+            modifier = Modifier.padding(top = Spacing.xxs))
         interruptionMessage?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun CompactPlaybackThumb(color: Color) {
+    Box(
+        modifier = Modifier
+            .width(Spacing.s + Spacing.xxs)
+            .height(Height.touchTarget),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(Spacing.s + Spacing.xxs)
+                .background(color, CircleShape),
+        )
+    }
+}
+
+@Composable
+private fun CompactPlaybackTrack(fraction: Float, activeColor: Color, restColor: Color) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(Spacing.xxs)
+            .clip(CircleShape)
+            .background(restColor),
+    ) {
+        if (fraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(activeColor),
+            )
         }
     }
 }

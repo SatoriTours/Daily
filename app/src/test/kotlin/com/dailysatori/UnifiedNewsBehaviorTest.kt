@@ -672,11 +672,9 @@ class UnifiedNewsBehaviorTest {
     @Test
     fun unifiedNewsWorkerUsesForcedDailyGenerationOnlyForDueMode() {
         val worker = java.io.File("src/main/kotlin/com/dailysatori/core/worker/UnifiedNewsWorker.kt").readText()
-        val handler = java.io.File("src/main/kotlin/com/dailysatori/core/task/UnifiedNewsGenerateTaskHandler.kt").readText()
 
         assertTrue(worker.contains("UnifiedNewsWorkerMode.DUE -> runDueTick(tick)"))
         assertTrue(worker.contains("mode = UnifiedNewsWorkerMode.BACKFILL, force = false, tickDueAtMs = null"))
-        assertTrue(handler.contains("generateDaily(payload.force, payload.ignoreSourceTimeFilter, persistGuard)"))
         // Due generation is forced only after the execution-time tick guard allows it.
         assertTrue(worker.contains("mode = UnifiedNewsWorkerMode.DUE, force = true, tickDueAtMs = tick ?: latestDue"))
     }
@@ -1038,7 +1036,6 @@ class UnifiedNewsBehaviorTest {
         val source = java.io.File("../shared/src/commonMain/kotlin/com/dailysatori/service/unifiednews/UnifiedNewsSummaryService.kt").readText()
 
         assertTrue(source.contains("val preparedSources = prepareUnifiedNewsSources("))
-        assertTrue(source.contains("if (preparedSources.isEmpty()) return persistEmpty(window, warnings, persistGuard)"))
         assertTrue(source.contains("buildUnifiedNewsPrompt(window, preparedSources)"))
         assertTrue(source.contains("sanitizeGeneratedUnifiedNewsContent(content, preparedSources)"))
         assertTrue(source.contains("hasValidCitationTokens(sanitizedContent, preparedSources)"))
@@ -1055,14 +1052,12 @@ class UnifiedNewsBehaviorTest {
     }
 
     @Test
-    fun unifiedNewsAllSourceFailurePersistsEmptySummaryInsteadOfFailingTheDay() {
+    fun unifiedNewsSourceCollectionExceptionIsNotAnEmptySummary() {
         val source = java.io.File("../shared/src/commonMain/kotlin/com/dailysatori/service/unifiednews/UnifiedNewsSummaryService.kt").readText()
 
         assertTrue(source.contains("catch (e: Exception)"))
         assertTrue(source.contains("Unified news source collection failed"))
         assertTrue(source.contains("return saveFailure(window, emptyList(), warnings, \"新闻来源收集失败，请稍后重试\", persistGuard = persistGuard)"))
-        assertFalse(source.contains("if (sources.isEmpty() && warnings.isNotEmpty())"))
-        assertTrue(source.contains("if (sources.isEmpty()) return persistEmpty(window, warnings, persistGuard)"))
         assertTrue(source.contains("getLatestMappingsBySource"))
     }
 
@@ -1564,7 +1559,7 @@ class UnifiedNewsBehaviorTest {
         assertFalse(worker.contains("WorkNameBackfill"))
         assertFalse(worker.contains("unified-news-backfill"))
         // Startup may catch up the current due window, but must not replay historical ones.
-        assertTrue(worker.contains("unifiedNewsCatchUpWorkName(latestDueUnifiedNewsWindow(now))"))
+        assertTrue(worker.contains("unifiedNewsCatchUpWorkName(due)"))
     }
 
     @Test

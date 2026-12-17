@@ -54,6 +54,7 @@ data class AsyncTaskCancellationSnapshot(
 )
 
 const val REDUNDANT_ARTICLE_AI_WAKEUP = "redundant_article_ai_wakeup"
+private const val NEWS_SYNC_GRACE_MS = 5 * 60_000L
 
 fun articleSaveKey(url: String): String = "save_article:" + url.trim().trimEnd('/')
 
@@ -75,10 +76,32 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         }
     }
 
-    fun waitingForPredecessor(taskId: Long): Boolean {
-        val predecessor = getById(taskId)?.payload_json?.let(::predecessorIdFromPayload) ?: return false
-        return getById(predecessor)?.status in activeStatuses
+    fun waitingForPredecessor(taskId: Long, nowMs: Long = Clock.System.now().toEpochMilliseconds()): Boolean {
+        val task = getById(taskId) ?: return false
+        val predecessor = predecessorOf(task) ?: return false
+        if (predecessor.status !in activeStatuses) return false
+        return !isNewsSyncDependency(task, predecessor) || waitsForInitialNewsSync(task, predecessor, nowMs)
     }
+
+    /** Only scheduled news has a soft prerequisite. A normal task chain still waits until terminal. */
+    fun newsSyncWaitDeadline(task: Async_task, nowMs: Long): Long? {
+        if (task.type != "remote_news_fetch") return null
+        val predecessor = predecessorOf(task) ?: return null
+        return (task.created_at + NEWS_SYNC_GRACE_MS).takeIf {
+            isNewsSyncDependency(task, predecessor) && predecessor.status in activeStatuses &&
+                waitsForInitialNewsSync(task, predecessor, nowMs)
+        }
+    }
+
+    private fun predecessorOf(task: Async_task): Async_task? =
+        predecessorIdFromPayload(task.payload_json)?.let(::getById)
+
+    private fun isNewsSyncDependency(task: Async_task, predecessor: Async_task): Boolean =
+        task.type == "remote_news_fetch" && predecessor.type == "remote_article_sync"
+
+    private fun waitsForInitialNewsSync(task: Async_task, predecessor: Async_task, nowMs: Long): Boolean =
+        predecessor.attempt_count == 0L && predecessor.run_after_ms == null &&
+            nowMs < task.created_at + NEWS_SYNC_GRACE_MS
 
     /** Running tasks of one type; read-only inspection for diagnostics and lifecycle checks. */
     fun runningTasksOfType(type: String, limit: Long): List<Async_task> =
@@ -141,7 +164,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         isSuperseded: (Async_task) -> Boolean,
     ): Int = q.transactionWithResult {
         val now = Clock.System.now().toEpochMilliseconds()
-        val superseded = q.selectPendingAsyncTasksByType(type, now).executeAsList().filter(isSuperseded)
+        val superseded = q.selectPendingAsyncTasksByType(type, Long.MAX_VALUE).executeAsList().filter(isSuperseded)
         superseded.forEach { task ->
             q.failPendingAsyncTask(
                 status = AsyncTaskStatus.failed.name,
@@ -274,9 +297,11 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         request: AsyncTaskEnqueueRequest,
         uniqueKeyPrefix: String,
         predecessor: AsyncTaskEnqueueRequest? = null,
+        legacyUniqueKeyPrefix: String? = null,
     ): AsyncTaskFamilyEnqueueResult = q.transactionWithResult {
         require(request.uniqueKey?.startsWith(uniqueKeyPrefix) == true)
         val existing = q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, uniqueKeyPrefix).executeAsOneOrNull()
+            ?: legacyUniqueKeyPrefix?.let { q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, it).executeAsOneOrNull() }
         if (existing != null) {
             val predecessorId = predecessorIdFromPayload(existing.payload_json)
             // Reuse the task without changing its payload, retry deadline or dependency.

@@ -15,11 +15,15 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.google.common.util.concurrent.SettableFuture
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.core.task.enqueueUnifiedNewsRefresh
+import com.dailysatori.core.task.remoteArticleSyncTaskPayloadJson
 import com.dailysatori.data.repository.ReminderAiBatchRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
 import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
+import com.dailysatori.service.unifiednews.dueUnifiedNewsWindows
+import com.dailysatori.service.unifiednews.tickDueAtMs
 import com.dailysatori.shared.db.DailySatoriDatabase
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -31,6 +35,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.Clock
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -263,6 +268,55 @@ class AsyncTaskSuccessorWakeUpTest {
             val next = repo.enqueue("remote_news_fetch", "{}", "failed-next")
             assertEquals(ListenableWorker.Result.failure(), worker(owner).doReadyWork())
             assertTrue(unfinishedStates(asyncTaskWakeUpWorkName(next, ownerIdentity(owner))).isNotEmpty())
+        }
+    }
+
+    @Test
+    fun startupRetiresOldTickPullsWithoutTouchingCurrentOrSourceScopedWork() = runBlocking {
+        withRepository(false) { repo, _ ->
+            val due = dueUnifiedNewsWindows(Clock.System.now()).maxOf { it.tickDueAtMs() }
+            val staleSync = repo.enqueue(
+                "remote_article_sync", remoteArticleSyncTaskPayloadJson("due"), "remote_article_sync:due:${due - 60_000}:sync",
+            )
+            val currentSync = repo.enqueue(
+                "remote_article_sync", remoteArticleSyncTaskPayloadJson("due"), "remote_article_sync:due:$due:sync",
+            )
+            val history = repo.enqueue(
+                "remote_article_sync", remoteArticleSyncTaskPayloadJson("history", 7), "remote_article_sync:source:7:history",
+            )
+            assertTrue(repo.claimForRun(staleSync, "previous-process", Long.MAX_VALUE))
+            assertTrue(repo.claimForRun(currentSync, "previous-process", Long.MAX_VALUE))
+
+            AsyncTaskScheduler(app).recoverAfterProcessStart()
+
+            assertEquals("cancelled", repo.getById(staleSync)?.status)
+            assertEquals("retrying", repo.getById(currentSync)?.status)
+            assertEquals("queued", repo.getById(history)?.status)
+        }
+    }
+
+    @Test
+    fun newsDeadlineSurvivesRecoveryAndASyncRetryWakesGenerationImmediately() = runBlocking {
+        withRepository(false) { repo, _ ->
+            val scheduler = AsyncTaskScheduler(app)
+            val refresh = enqueueUnifiedNewsRefresh(repo, true, false, "due", schedule = {})
+            val sync = requireNotNull(refresh.predecessorId)
+            val deadlineName = "async-task-news-sync-deadline-${refresh.taskId}"
+            val syncRetry = System.currentTimeMillis() + 60_000
+
+            scheduler.recoverAndEnqueueRunnable()
+            assertEquals(1, unfinishedStates(deadlineName).size)
+            assertTrue(unfinishedStates(asyncTaskWorkName(refresh.taskId)).isEmpty())
+
+            assertTrue(repo.claimForRun(sync, "sync", Long.MAX_VALUE))
+            repo.markRetry(sync, "timeout", "offline", syncRetry)
+            scheduler.scheduleDatabaseRetry(sync)
+
+            val wake = asyncTaskWakeUpWorkName(refresh.taskId, "$sync-retry-$syncRetry")
+            assertEquals(1, unfinishedStates(wake).size)
+            assertEquals(ListenableWorker.Result.success(), worker(refresh.taskId).doReadyWork())
+            assertEquals("succeeded", repo.getById(refresh.taskId)?.status)
+            assertEquals("retrying", repo.getById(sync)?.status)
         }
     }
 

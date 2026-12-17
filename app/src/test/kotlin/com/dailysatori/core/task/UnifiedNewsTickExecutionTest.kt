@@ -39,6 +39,28 @@ class UnifiedNewsTickExecutionTest {
     }
 
     @Test
+    fun theLegacyMidnightPayloadRecognizesOnlySuccessAtOrAfterTheActualTick() = withTasks { tasks ->
+        val savedZone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+            val legacyEnd = 1797436799999L
+            val midnight = 1797436800000L
+            val task = tasks.enqueue("remote_news_fetch", unifiedNewsGenerateTaskPayloadJson(true, false, "due", legacyEnd))
+            val generation = RecordingGeneration()
+            var lastSuccess = legacyEnd
+            val handler = handler(midnight + 53 * 60_000, latestSuccessfulAt = { lastSuccess }, generation = generation)
+
+            execute(handler, task, tasks)
+            assertEquals(1, generation.calls, "success in the previous content window does not cover midnight")
+            lastSuccess = midnight
+            execute(handler, task, tasks)
+            assertEquals(1, generation.calls, "a success at the real midnight tick covers its legacy alias")
+        } finally {
+            java.util.TimeZone.setDefault(savedZone)
+        }
+    }
+
+    @Test
     fun olderTickSkipsWhileTheNewerTickStillGenerates() = withTasks { tasks ->
         val nightTick = latestDueUnifiedNewsWindow(Instant.fromEpochMilliseconds(at0830)).endMs
         val noonTick = latestDueUnifiedNewsWindow(Instant.fromEpochMilliseconds(at1335)).endMs

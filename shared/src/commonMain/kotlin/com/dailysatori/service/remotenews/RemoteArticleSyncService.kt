@@ -18,7 +18,7 @@ data class RemoteArticleSyncResult(
     val failures: List<String> = emptyList(),
 )
 
-/** Article-level progress of one source; [processed] counts articles whose transaction already committed. */
+/** Progress after each article attempt in one store call; [skipped] includes failed writes. */
 data class RemoteArticleSyncProgress(
     val processed: Int,
     val total: Int,
@@ -116,7 +116,8 @@ class RemoteArticleSyncService(
     internal suspend fun refreshMapped(
         remoteSourceId: Long, sourceDate: String, articles: List<RemoteArticle>, now: Long,
         owner: com.dailysatori.service.contentsource.SyncOwnership,
-    ) = store(remoteSourceId, sourceDate, articles, now, null, FeedAdmission.REFRESH, owner)
+        onArticleProgress: (suspend (RemoteArticleSyncProgress) -> Unit)? = null,
+    ) = store(remoteSourceId, sourceDate, articles, now, onArticleProgress, FeedAdmission.REFRESH, owner)
 
     private suspend fun store(
         remoteSourceId: Long,
@@ -138,7 +139,7 @@ class RemoteArticleSyncService(
             try {
                 // Article row, mapping, snapshot and the queued AI job are one write group: the owner is
                 // re-read inside it, so a switch or removal between two articles drops the late one.
-                val (outcome, row) = ownership.write(owner, "remote.article") {
+                val (outcome, _) = ownership.write(owner, "remote.article") {
                     val saved = saveArticle(remoteSourceId, sourceDate, article, now, admission)
                     saved.second?.let(onNewBody)
                     saved

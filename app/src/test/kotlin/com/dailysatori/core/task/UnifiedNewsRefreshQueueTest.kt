@@ -2,6 +2,10 @@ package com.dailysatori.core.task
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.data.repository.AsyncTaskEnqueueRequest
+import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
+import com.dailysatori.service.asynctask.AsyncTaskRunOutcome
+import com.dailysatori.service.asynctask.AsyncTaskRunner
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -14,11 +18,80 @@ import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class UnifiedNewsRefreshQueueTest {
+    @Test
+    fun bothDeviceMidnightInputsShareAWholePairInEitherOrder() = withShanghai {
+        for ((firstTick, secondTick) in listOf(1797436800000L to 1797436799999L, 1797436799999L to 1797436800000L)) {
+            withTasks { tasks ->
+                val first = enqueueUnifiedNewsRefresh(tasks, true, false, "due", firstTick, schedule = {})
+                val second = enqueueUnifiedNewsRefresh(tasks, true, false, "due", secondTick, schedule = {})
+                assertTrue(first.created)
+                assertFalse(second.created)
+                assertEquals(first.taskId, second.taskId)
+                assertEquals(first.predecessorId, second.predecessorId)
+                assertEquals(listOf(first.taskId, first.predecessorId).toSet(), tasks.runnableTasks(Long.MAX_VALUE).map { it.id }.toSet())
+                val row = requireNotNull(tasks.getById(first.taskId))
+                val payload = Json.parseToJsonElement(row.payload_json).jsonObject
+                assertEquals(1797436800000L, payload.getValue("tickDueAtMs").jsonPrimitive.long)
+            }
+        }
+    }
+
+    @Test
+    fun anActiveLegacyMidnightPairIsReusedWithoutRestartingEitherTask() = withShanghai {
+        withTasks { tasks ->
+            val legacy = seedMidnightPair(tasks, 1797436799999L)
+            val sync = requireNotNull(legacy.predecessorId)
+            assertTrue(tasks.claimForRun(sync, "live-legacy-sync", Long.MAX_VALUE))
+
+            val result = enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1797436800000L, schedule = {})
+
+            assertFalse(result.created)
+            assertEquals(legacy.taskId, result.taskId)
+            assertEquals(sync, result.predecessorId)
+            assertTrue(tasks.hasRunningLease(sync, "live-legacy-sync"))
+        }
+    }
+
+    @Test
+    fun recoveryRetiresTheExtraPairWhenBothHistoricalMidnightKeysWereAlreadyQueued() = withShanghai {
+        withTasks { tasks ->
+            val earlier = seedMidnightPair(tasks, 1797436799999L)
+            val duplicate = seedMidnightPair(tasks, 1797436800000L)
+
+            retireSupersededNewsWork(tasks, 1797436800000L)
+
+            assertEquals("queued", tasks.getById(earlier.taskId)?.status)
+            assertEquals("queued", tasks.getById(requireNotNull(earlier.predecessorId))?.status)
+            assertEquals("failed", tasks.getById(duplicate.taskId)?.status)
+            assertEquals("failed", tasks.getById(requireNotNull(duplicate.predecessorId))?.status)
+        }
+    }
+
+    private fun seedMidnightPair(tasks: AsyncTaskRepository, raw: Long) = tasks.enqueueUniqueFamilyChain(
+        request = AsyncTaskEnqueueRequest(
+            "remote_news_fetch", unifiedNewsGenerateTaskPayloadJson(true, false, "due", raw),
+            "remote_news_fetch:due:$raw:news",
+        ),
+        uniqueKeyPrefix = "remote_news_fetch:due:$raw:",
+        predecessor = AsyncTaskEnqueueRequest("remote_article_sync", """{"mode":"due"}""", "remote_article_sync:due:$raw:sync"),
+    )
+
+    private fun withShanghai(block: () -> Unit) {
+        val previous = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+            block()
+        } finally {
+            java.util.TimeZone.setDefault(previous)
+        }
+    }
+
     @Test
     fun manualAndAutomaticRefreshesKeepSeparateIdentities() = withTasks { tasks ->
         val manual = enqueueUnifiedNewsRefresh(tasks, true, false, "manual", schedule = {})
@@ -142,6 +215,56 @@ class UnifiedNewsRefreshQueueTest {
             tasks.claimForSerialRun(next.taskId, "remote_news_fetch", "test", Long.MAX_VALUE),
             "the newest window must still reach generation",
         )
+    }
+
+    @Test
+    fun syncBackoffReleasesOnlyTheNewsGenerationDependency() = withTasks { tasks ->
+        val refresh = enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_000_000_000L, schedule = {})
+        val sync = requireNotNull(refresh.predecessorId)
+        val ordinarySuccessor = tasks.enqueue("save_article", "{}")
+        tasks.linkSequentialTasks(listOf(sync, ordinarySuccessor))
+        assertTrue(tasks.waitingForPredecessor(refresh.taskId))
+        assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+        tasks.markRetry(sync, "timeout", "offline", Long.MAX_VALUE)
+
+        assertFalse(tasks.waitingForPredecessor(refresh.taskId))
+        assertTrue(tasks.waitingForPredecessor(ordinarySuccessor))
+        assertEquals("retrying", tasks.getById(sync)?.status)
+    }
+
+    @Test
+    fun stuckSyncDoesNotBlockGenerationPastThePersistedGracePeriod() = withTasks { tasks ->
+        val refresh = enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_000_000_000L, schedule = {})
+        val sync = requireNotNull(refresh.predecessorId)
+        assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+        val created = requireNotNull(tasks.getById(refresh.taskId)).created_at
+        val runner = AsyncTaskRunner(
+            tasks, AsyncTaskHandlerRegistry(emptyList()), nowMs = { created + 5 * 60_000L },
+        )
+
+        // With no registered handler a successful claim fails terminally; it must not stay blocked.
+        assertIs<AsyncTaskRunOutcome.Failed>(runBlocking { runner.run(refresh.taskId) })
+        assertEquals("handler_missing", tasks.getById(refresh.taskId)?.last_error_code)
+        assertEquals("running", tasks.getById(sync)?.status)
+    }
+
+    @Test
+    fun supersedingATickRetiresItsParkedGenerationAndSyncButNotSourceWork() = withTasks { tasks ->
+        val first = enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_000_000_000L, schedule = {})
+        val sync = requireNotNull(first.predecessorId)
+        val history = tasks.enqueue(
+            "remote_article_sync", remoteArticleSyncTaskPayloadJson("history", 7), "remote_article_sync:source:7:history",
+        )
+        assertTrue(tasks.claimForRun(first.taskId, "generation", Long.MAX_VALUE))
+        assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+        tasks.markRetry(first.taskId, "offline", "offline", Long.MAX_VALUE)
+        tasks.markRetry(sync, "offline", "offline", Long.MAX_VALUE)
+
+        enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_086_400_000L, schedule = {})
+
+        assertEquals("failed", tasks.getById(first.taskId)?.status)
+        assertEquals("failed", tasks.getById(sync)?.status)
+        assertEquals("queued", tasks.getById(history)?.status)
     }
 
     @Test

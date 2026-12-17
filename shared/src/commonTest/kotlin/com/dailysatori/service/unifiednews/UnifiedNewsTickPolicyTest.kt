@@ -1,10 +1,23 @@
 package com.dailysatori.service.unifiednews
 
+import kotlinx.datetime.TimeZone
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class UnifiedNewsTickPolicyTest {
     private val tick = 1_000_000L
+
+    @Test
+    fun onlyTheRealFinalContentEndIsAnAliasNotAnyAdjacentMillisecond() {
+        val zone = TimeZone.of("Asia/Shanghai")
+        val midnight = 1797436800000L
+        val legacyEnd = 1797436799999L
+        val morning = midnight + 8 * 60 * 60_000L
+        assertEquals(UnifiedNewsTickDecision.GENERATE, unifiedNewsTickDecision(legacyEnd, midnight, null, timeZone = zone))
+        assertEquals(UnifiedNewsTickDecision.SKIP_STALE, unifiedNewsTickDecision(legacyEnd - 1, midnight, null, timeZone = zone))
+        assertEquals(UnifiedNewsTickDecision.SKIP_STALE, unifiedNewsTickDecision(morning - 1, morning, null, timeZone = zone))
+        assertEquals(UnifiedNewsTickDecision.SKIP_STALE, unifiedNewsTickDecision(legacyEnd, morning, null, timeZone = zone))
+    }
 
     @Test
     fun currentTickWithoutSummaryGenerates() {

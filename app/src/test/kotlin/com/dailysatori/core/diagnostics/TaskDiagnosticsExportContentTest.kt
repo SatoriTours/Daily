@@ -5,7 +5,10 @@ import com.dailysatori.core.task.AsyncTaskLogStore
 import com.dailysatori.core.task.UnifiedNewsGenerateTaskHandler
 import com.dailysatori.core.task.unifiedNewsGenerateTaskPayloadJson
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
+import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
+import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.AsyncTaskRunner
 import com.dailysatori.service.unifiednews.UnifiedNewsGenerationResult
 import com.dailysatori.service.unifiednews.UnifiedNewsSummaryStatus
@@ -94,6 +97,42 @@ class TaskDiagnosticsExportContentTest {
                 assertFalse(text.contains(it), "leaked into the export: " + it)
             }
             assertTrue(text.contains("TASK retry"), "the retry reason is visible")
+        }
+    }
+
+    @Test
+    fun newsSyncExportOmitsLegacySourceLabelsAndCapturedTextButKeepsUserFeedback() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val tasks = AsyncTaskRepository(DailySatoriDatabase(driver))
+            val root = Files.createTempDirectory("news-task-export").toFile()
+            try {
+                val store = AsyncTaskLogStore(root)
+                val detail = "私有来源名: 原始文章正文\nhttps://feed.test/private/path"
+                val handler = object : AsyncTaskHandler {
+                    override val type = "remote_article_sync"
+                    override suspend fun execute(taskId: Long, payloadJson: String, checkpointJson: String,
+                        reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult {
+                        reporter.report(1, 2, detail, """{"inserted":3,"updated":1,"skipped":0}""")
+                        return AsyncTaskExecutionResult.PermanentFailure("remote_article_sync_failed", detail)
+                    }
+                }
+                val id = tasks.enqueue(handler.type, "{}")
+                AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(handler)), logger = store).run(id)
+                store.appendHttp(id, """{"body":"原始文章正文","url":"https://feed.test/private/path"}""")
+                val out = ByteArrayOutputStream()
+                assertTrue(TaskDiagnosticsExportService(tasks, store).write(id, out))
+                val export = out.toString(Charsets.UTF_8.name())
+
+                assertTrue(tasks.getById(id)!!.last_error_message.contains("私有来源名"))
+                assertTrue(store.read(id).contains("私有来源名"))
+                assertTrue(export.contains("error=remote_article_sync_failed"))
+                assertTrue(export.contains("progress=1/2"))
+                assertTrue(export.contains("inserted=3"))
+                listOf("私有来源名", "原始文章正文", "/private/path").forEach { assertFalse(export.contains(it)) }
+            } finally {
+                root.deleteRecursively()
+            }
         }
     }
 

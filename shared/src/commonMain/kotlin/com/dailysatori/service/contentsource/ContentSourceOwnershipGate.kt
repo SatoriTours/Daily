@@ -1,5 +1,7 @@
 package com.dailysatori.service.contentsource
 
+import com.dailysatori.service.asynctask.AsyncTaskCancelledException
+import com.dailysatori.service.asynctask.AsyncTaskExecutionLease
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.External_favorite_source
 import com.dailysatori.shared.db.Remote_news_source
@@ -7,7 +9,12 @@ import com.dailysatori.shared.db.Remote_news_source
 enum class SourceOwnershipKind { EXTERNAL, REMOTE }
 
 /** The one configuration a sync run may write. Issued from the stored row before the first request. */
-data class SyncOwnership(val kind: SourceOwnershipKind, val sourceId: Long, val signature: String) {
+data class SyncOwnership(
+    val kind: SourceOwnershipKind,
+    val sourceId: Long,
+    val signature: String,
+    val executionLease: AsyncTaskExecutionLease? = null,
+) {
     class Lost(path: String) : IllegalStateException("来源已变更，放弃旧结果：$path")
 }
 
@@ -51,6 +58,10 @@ class ContentSourceOwnershipGate(private val db: DailySatoriDatabase) {
 
     fun <T> write(owner: SyncOwnership, path: String, block: () -> T): T =
         q.transactionWithResult {
+            owner.executionLease?.let { lease ->
+                val run = q.selectAsyncTaskById(lease.taskId).executeAsOneOrNull()
+                if (run?.status != "running" || run.lease_owner != lease.owner) throw AsyncTaskCancelledException()
+            }
             if (!isCurrent(owner)) throw SyncOwnership.Lost(path)
             block()
         }

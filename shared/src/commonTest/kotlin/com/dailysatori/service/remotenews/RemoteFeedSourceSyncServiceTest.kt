@@ -12,7 +12,12 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -404,6 +409,35 @@ class RemoteFeedSourceSyncServiceTest {
     }
 
     @Test
+    fun cancellingBeforeTheNextPageKeepsTheLastCommittedScanResumable() = runBlocking {
+        Harness().use { h ->
+            h.page(ENTRY, paged(listOf(3, 2, 1), next = P2))
+            h.round()
+            h.page(ENTRY, paged(listOf(7, 6), next = P2))
+            h.page(P2, paged(listOf(5), next = P3))
+            h.page(P3, paged(listOf(4), next = P4))
+            h.page(P4, paged(listOf(3, 2, 1)))
+            assertTrue(h.round(RemoteFeedSyncBudget(maxRequests = 2)).pending)
+            val requested = CompletableDeferred<Unit>()
+            h.beforeResponse = { path ->
+                if (path == P4) {
+                    requested.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val run = launch { h.round() }
+            withTimeout(2_000) { requested.await() }
+            run.cancelAndJoin()
+            h.beforeResponse = {}
+
+            val resumed = h.round()
+            assertFalse(resumed.blocked, resumed.message)
+            assertFalse(resumed.pending)
+            assertTrue(h.stored(4) && h.stored(5))
+        }
+    }
+
+    @Test
     fun aChangedPageReestablishesTheScanWithoutSkipping() = runBlocking {
         Harness().use { h ->
             h.page(ENTRY, paged(listOf(3, 2, 1), next = P2))
@@ -661,6 +695,7 @@ class RemoteFeedSourceSyncServiceTest {
         val ai: com.dailysatori.data.repository.ArticleAiRepository
         val aiAdmitted = mutableListOf<String>()
         val requested = mutableListOf<String>()
+        var beforeResponse: suspend (String) -> Unit = {}
         private val pages = mutableMapOf<String, PageResponse>()
         private var sourceId: Long
         private var now = 1_000L
@@ -677,6 +712,7 @@ class RemoteFeedSourceSyncServiceTest {
             http = HttpClient(MockEngine { request ->
                 val path = request.url.encodedPath
                 requested += path
+                beforeResponse(path)
                 val response = pages[path] ?: PageResponse(404)
                 if (response.status != 200) {
                     respond("", HttpStatusCode.fromValue(response.status))

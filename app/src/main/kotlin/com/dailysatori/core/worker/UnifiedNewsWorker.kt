@@ -22,6 +22,7 @@ import com.dailysatori.service.unifiednews.UnifiedNewsTickDecision
 import com.dailysatori.service.unifiednews.UnifiedNewsWindow
 import com.dailysatori.service.unifiednews.dueUnifiedNewsWindows
 import com.dailysatori.service.unifiednews.nextUnifiedNewsWindow
+import com.dailysatori.service.unifiednews.tickDueAtMs
 import com.dailysatori.service.unifiednews.unifiedNewsTickDecision
 import com.dailysatori.shared.db.Unified_news_summary
 import kotlinx.coroutines.CancellationException
@@ -58,10 +59,12 @@ class UnifiedNewsScheduler(
             unifiedNewsWindowWorkName(nextUnifiedNewsWindow(now)),
             buildUnifiedNewsNextWorkRequest(now),
         )
-        val armedDue = if (unifiedNewsNeedsCatchUp(now, latestSuccessful())) {
+        val timeZone = TimeZone.currentSystemDefault()
+        val armedDue = if (unifiedNewsNeedsCatchUp(now, latestSuccessful(), timeZone)) {
+            val due = latestDueUnifiedNewsWindow(now, timeZone)
             enqueueUnique(
-                unifiedNewsCatchUpWorkName(latestDueUnifiedNewsWindow(now)),
-                buildUnifiedNewsCatchUpWorkRequest(latestDueUnifiedNewsWindow(now).endMs),
+                unifiedNewsCatchUpWorkName(due),
+                buildUnifiedNewsCatchUpWorkRequest(due.tickDueAtMs(timeZone)),
             )
         } else {
             true
@@ -153,7 +156,7 @@ internal fun unifiedNewsCatchUpWorkName(window: UnifiedNewsWindow): String =
 fun latestDueUnifiedNewsWindow(
     now: Instant,
     timeZone: TimeZone = TimeZone.currentSystemDefault(),
-): UnifiedNewsWindow = dueUnifiedNewsWindows(now, timeZone).maxByOrNull { it.endMs }
+): UnifiedNewsWindow = dueUnifiedNewsWindows(now, timeZone).maxByOrNull { it.tickDueAtMs(timeZone) }
     ?: error("No unified news window is due yet")
 
 /**
@@ -168,7 +171,7 @@ fun unifiedNewsNeedsCatchUp(
     val due = latestDueUnifiedNewsWindow(now, timeZone)
     if (latestSuccessful == null) return true
     val generatedAt = latestSuccessful.generated_at ?: latestSuccessful.updated_at
-    return generatedAt < due.endMs
+    return generatedAt < due.tickDueAtMs(timeZone)
 }
 
 class UnifiedNewsWorker(
@@ -207,12 +210,13 @@ class UnifiedNewsWorker(
      */
     private fun runDueTick(tick: Long?): Result {
         val now = Clock.System.now()
-        val latestDue = latestDueUnifiedNewsWindow(now).endMs
+        val timeZone = TimeZone.currentSystemDefault()
+        val latestDue = latestDueUnifiedNewsWindow(now, timeZone).tickDueAtMs(timeZone)
         val latestSuccessful = GlobalContext.get()
             .get<UnifiedNewsSummaryRepository>()
             .getLatestSuccessful()
             ?.let { it.generated_at ?: it.updated_at }
-        val decision = unifiedNewsTickDecision(tick, latestDue, latestSuccessful)
+        val decision = unifiedNewsTickDecision(tick, latestDue, latestSuccessful, timeZone = timeZone)
         DiagnosticLog.diagnostics.emit(
             DiagnosticCode.OPERATION_PROGRESS, DiagnosticSource.APP,
             fields = mapOf(

@@ -18,6 +18,7 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -138,12 +139,14 @@ class XTimelineSyncTest {
             assertTrue(failed.transient)
             assertTrue(env.cursor().contains("high\":0"), "a failed run never advances the mark")
             assertTrue(env.cursor().contains("next\":\"p2"), "the continuation of the same configuration is kept")
+            assertTrue(env.service.hasPendingContinuation(env.sourceId))
 
             failSecondPage = false
             val retried = env.service.sync(env.sourceId, "2026-12-07", 2L, env.owner(), maxPages = 3)
             assertTrue(retried.entryRead)
             assertEquals(3L, env.syncRepo.countBySource(env.sourceId), "the retry stores only what is missing")
             assertTrue(env.cursor().contains("\"high\":30"))
+            assertFalse(env.service.hasPendingContinuation(env.sourceId))
         } finally {
             env.close()
         }

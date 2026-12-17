@@ -1,11 +1,16 @@
 package com.dailysatori.core.task
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.dailysatori.data.repository.AIConfigRepository
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
+import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteFeedSyncStateRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
+import com.dailysatori.data.repository.UnifiedNewsSummaryRepository
+import com.dailysatori.service.ai.AiConfigService
+import com.dailysatori.service.ai.AiService
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskRunOutcome
@@ -15,7 +20,12 @@ import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.service.remotenews.RemoteArticleSyncService
 import com.dailysatori.service.remotenews.RemoteFeedSourceSyncService
+import com.dailysatori.service.remotenews.RemoteFeedHistoryState
+import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
+import com.dailysatori.service.remotenews.RemoteFeedSyncState
 import com.dailysatori.service.remotenews.RemoteNewsService
+import com.dailysatori.service.unifiednews.dailyUnifiedNewsWindowFor
+import com.dailysatori.service.unifiednews.UnifiedNewsSummaryService
 import com.dailysatori.shared.db.DailySatoriDatabase
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -36,6 +46,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.datetime.Clock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -50,10 +62,12 @@ import kotlin.test.assertTrue
  * the handler reports progress only after a whole source finishes.
  */
 class RemoteArticleSyncChainTest {
-    private fun feed(count: Int = 2): String = buildString {
-        append("<rss version=\"2.0\"><channel><title>远程新闻</title>")
-        repeat(count) { index ->
-            val n = (index + 1).toString()
+    private fun feed(count: Int = 2): String = pagedFeed(1..count)
+
+    private fun pagedFeed(ids: Iterable<Int>, next: String? = null): String = buildString {
+        append("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\"><channel><title>远程新闻</title>")
+        if (next != null) append("<atom:link rel=\"next\" href=\"$next\"/>")
+        ids.forEach { n ->
             append("<item><title>第" + n + "篇</title><link>https://news.example.com/" + n + "</link>")
             append("<description>摘要" + n + "</description>")
             append("<pubDate>Tue, 12 Nov 2026 08:00:00 GMT</pubDate></item>")
@@ -105,6 +119,7 @@ class RemoteArticleSyncChainTest {
                         RemoteArticleSyncService(articles, RemoteArticleSyncRepository(db)),
                         RemoteNewsService(client),
                     ),
+                    historyRepo = RemoteFeedHistoryRepository(db),
                 )
                 this.block(handler, articles, ProgressLog(), driver)
             }
@@ -224,11 +239,236 @@ class RemoteArticleSyncChainTest {
             assertIs<AsyncTaskExecutionResult.Success>(result, "a healthy feed completes the source: " + result)
             assertEquals("0/1", log.reports.first(), "the source is not complete while articles are processed")
             assertEquals("1/1", log.reports.last(), "the source completes only at the end")
-            assertTrue(log.reports.size >= 4, "each article reports its own stage: " + log.reports)
+            assertTrue(log.reports.size >= 4, "article progress includes the first and final commit: " + log.reports)
             assertNotNull(articles.getByUrl("https://news.example.com/1"), "first article saved")
             assertNotNull(articles.getByUrl("https://news.example.com/2"), "second article saved")
         }
     }
+
+    @Test
+    fun aLargeFeedCommitsEveryArticleWithoutWritingTaskProgressForEveryRow() {
+        withChain({ respond(feed(80), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/rss+xml")) }) { handler, _, log, driver ->
+            assertIs<AsyncTaskExecutionResult.Success>(
+                handler.execute(1L, remoteArticleSyncTaskPayloadJson("due"), "", log),
+            )
+            assertEquals(80L, mappingCount(driver))
+            assertTrue(log.reports.size in 4..12, "80 articles, ${log.reports.size} task progress writes")
+        }
+    }
+
+    @Test
+    fun catchUpPromotionSharesTheSameProgressBudgetAsTheEntryPage() {
+        var scan = false
+        withChain({ request ->
+            val page = when {
+                request.url.encodedPath == "/older" -> pagedFeed(79 downTo 1)
+                scan -> pagedFeed(82 downTo 80, "/older")
+                else -> pagedFeed(2 downTo 1, "/older")
+            }
+            respond(page, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/rss+xml"))
+        }) { handler, _, log, driver ->
+            val payload = remoteArticleSyncTaskPayloadJson("manual_source")
+            assertIs<AsyncTaskExecutionResult.Success>(handler.execute(1L, payload, "", log))
+            scan = true
+            log.reports.clear()
+
+            assertIs<AsyncTaskExecutionResult.Success>(handler.execute(2L, payload, "", log))
+            assertEquals(82L, mappingCount(driver))
+            assertTrue(log.reports.size in 4..12, "80 articles across entry and promotion, ${log.reports.size} task progress writes")
+        }
+    }
+
+    @Test
+    fun aStalledScheduledSourceDoesNotPreventTheNextSourceFromFetching() {
+        val slowStarted = CompletableDeferred<Unit>()
+        val healthyCommitted = CompletableDeferred<Unit>()
+        withChain({ request ->
+            if (request.url.host == "feed.test") {
+                slowStarted.complete(Unit)
+                awaitCancellation()
+            }
+            respond(feed(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/rss+xml"))
+        }) { handler, _, _, driver ->
+            RemoteNewsSourceRepository(DailySatoriDatabase(driver))
+                .save(null, "齐", "https://healthy.test/rss", "", true)
+            val progress = object : AsyncTaskProgressReporter {
+                override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
+                    if (current == 1L && total == 2L) healthyCommitted.complete(Unit)
+                }
+            }
+            val run = launch { handler.execute(1L, remoteArticleSyncTaskPayloadJson("due"), "", progress) }
+            try {
+                withTimeout(2_000) { slowStarted.await() }
+                assertTrue(withTimeoutOrNull(2_000) { healthyCommitted.await(); true } == true)
+                assertEquals(2L, mappingCount(driver))
+            } finally {
+                run.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test
+    fun aRevokedSyncCannotCommitTheFirstArticleOrItsMapping() = verifyRevokedResponse(feed())
+
+    @Test
+    fun aRevokedSyncCannotCommitACheckpointForAnEmptyResponse() = verifyRevokedResponse(feed(0))
+
+    private fun verifyRevokedResponse(body: String) {
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        withChain({
+            requested.complete(Unit)
+            release.await()
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/rss+xml"))
+        }) { handler, articles, _, driver ->
+            val db = DailySatoriDatabase(driver)
+            val tasks = AsyncTaskRepository(db)
+            val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(handler)))
+            val first = enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_000_000_000L, schedule = {})
+            val sync = requireNotNull(first.predecessorId)
+            val run = async { runner.run(sync) }
+            withTimeout(2_000) { requested.await() }
+            // Delay WorkManager's asynchronous stop: the durable lease alone must fence the response.
+            enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_086_400_000L, schedule = {})
+            assertEquals("cancelled", tasks.getById(sync)?.status)
+            release.complete(Unit)
+            assertEquals(AsyncTaskRunOutcome.Skipped, withTimeout(2_000) { run.await() })
+            assertNull(articles.getByUrl("https://news.example.com/1"))
+            assertEquals(0L, mappingCount(driver))
+            val sourceId = RemoteNewsSourceRepository(db).getAll().single().id
+            assertNull(RemoteFeedSyncStateRepository(db).find(sourceId))
+        }
+    }
+
+    @Test
+    fun aParkedSyncCanGenerateOnceFromAnEligibleLocalSnapshot() = verifyNewsGeneration(1, "succeeded", "success")
+
+    @Test
+    fun aParkedSyncWithOnlyStaleContentRetriesInsteadOfSavingAnEmptySuccess() = verifyNewsGeneration(4, "retrying", "failed")
+
+    @Test
+    fun anAuthoritativeEmptyWindowIsStillAllowedAfterSyncSucceeds() =
+        verifyNewsGeneration(4, "succeeded", "empty") { _, tasks, sync, _ ->
+            assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+            tasks.finishSuccess(sync, """{"failureCount":0}""")
+        }
+
+    @Test
+    fun aPrunedFailureCannotBecomeAnEmptySuccess() =
+        verifyNewsGeneration(4, "failed", "failed", prepare = ::pruneFailedSync)
+
+    @Test
+    fun aPrunedFailureStillAllowsAnEligibleLocalSnapshot() =
+        verifyNewsGeneration(1, "succeeded", "success", prepare = ::pruneFailedSync)
+
+    private fun pruneFailedSync(db: DailySatoriDatabase, tasks: AsyncTaskRepository, sync: Long, handler: RemoteArticleSyncTaskHandler) {
+        assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+        tasks.finishFailure(sync, "offline", "offline")
+        repeat(21) {
+            val newer = tasks.enqueue("save_article", "{}")
+            assertTrue(tasks.claimForRun(newer, "fixture", Long.MAX_VALUE))
+            tasks.finishSuccess(newer, "")
+        }
+        assertTrue(sync in tasks.pruneOldTasks(20))
+        assertNull(tasks.getById(sync))
+    }
+
+    @Test
+    fun reusingASuccessfulEntryWithAnOpenHistoryCannotMakeEmptyAuthoritative() =
+        verifyNewsGeneration(4, "retrying", "failed") { db, tasks, sync, handler ->
+            val source = RemoteNewsSourceRepository(db).getAll().single()
+            val history = RemoteFeedHistoryRepository(db)
+            history.save(source.id, RemoteFeedHistoryState(entryUrl = source.base_url, status = RemoteFeedHistoryStatus.PENDING), source.created_at)
+            assertIs<AsyncTaskExecutionResult.Success>(handler.execute(77, remoteArticleSyncTaskPayloadJson("manual"), "", ProgressLog()))
+            val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(handler)))
+            assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(sync))
+            assertTrue(history.find(source.id)?.status?.open == true)
+        }
+
+    @Test
+    fun staleBatchFlagsCannotBlockAnAuthoritativeEmptyAfterContinuationFinishes() =
+        verifyNewsGeneration(4, "succeeded", "empty") { db, tasks, sync, _ ->
+            val sources = RemoteNewsSourceRepository(db)
+            val source = sources.getAll().single()
+            sources.save(null, "无关来源", "https://other.test/rss", "", true)
+            val unrelatedId = sources.getAll().single { it.id != source.id }.id
+            val history = RemoteFeedHistoryRepository(db)
+            val gap = RemoteFeedSyncStateRepository(db)
+            history.save(source.id, RemoteFeedHistoryState(entryUrl = source.base_url, status = RemoteFeedHistoryStatus.RUNNING), source.created_at)
+            gap.save(source.id, RemoteFeedSyncState(entryUrl = source.base_url, gapOpen = true), source.created_at)
+            assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+            tasks.finishSuccess(sync, """{"failureCount":0,"historyPending":true,"pendingCatchUp":true,"sourceIds":[${source.id}]}""")
+            history.save(source.id, history.find(source.id)!!.copy(status = RemoteFeedHistoryStatus.COMPLETE), source.created_at + 1)
+            gap.save(source.id, gap.find(source.id)!!.copy(gapOpen = false), source.created_at + 1)
+            history.save(unrelatedId, RemoteFeedHistoryState(entryUrl = "https://other.test/rss", status = RemoteFeedHistoryStatus.PENDING), source.created_at)
+        }
+
+    @Test
+    fun anOpenIncrementalGapDoesNotRelyOnTheBatchFlag() =
+        verifyNewsGeneration(4, "retrying", "failed") { db, tasks, sync, _ ->
+            val source = RemoteNewsSourceRepository(db).getAll().single()
+            RemoteFeedSyncStateRepository(db).save(
+                source.id, RemoteFeedSyncState(entryUrl = source.base_url, gapOpen = true), source.created_at,
+            )
+            assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+            tasks.finishSuccess(sync, """{"failureCount":0,"pendingCatchUp":false,"sourceIds":[${source.id}]}""")
+        }
+
+    private fun verifyNewsGeneration(
+        snapshotAgeDays: Int,
+        expectedTaskStatus: String,
+        expectedSummaryStatus: String,
+        prepare: suspend (DailySatoriDatabase, AsyncTaskRepository, Long, RemoteArticleSyncTaskHandler) -> Unit =
+            { _, tasks, sync, _ ->
+                assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
+                tasks.markRetry(sync, "offline", "offline", Long.MAX_VALUE)
+            },
+    ) =
+        withChain({ respond(feed(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/rss+xml")) }) { syncHandler, articles, _, driver ->
+            val db = DailySatoriDatabase(driver)
+            val tasks = AsyncTaskRepository(db)
+            val sources = RemoteNewsSourceRepository(db)
+            val mappings = RemoteArticleSyncRepository(db)
+            val summaries = UnifiedNewsSummaryRepository(db)
+            val now = Clock.System.now()
+            val window = dailyUnifiedNewsWindowFor(now)
+            val article = RemoteArticle(
+                id = 101, title = "开源工具发布新版本", url = "https://news.example.com/release",
+                content = "开源工具的新版本改善了本地文档的整理与归档，并新增了 Markdown 导出功能。".repeat(4),
+            )
+            val syncService = RemoteArticleSyncService(articles, mappings)
+            val sourceId = sources.getAll().single().id
+            syncService.syncSourceArticles(
+                sourceId, "2020-01-01", listOf(article), window.startMs - snapshotAgeDays * 86_400_000L,
+                owner = syncService.ownerFor(sourceId),
+            )
+            val configs = AIConfigRepository(db)
+            configs.insert("openai", "https://ai.example/v1", "test-token", "test-model", isDefault = 1)
+            var requests = 0
+            HttpClient(MockEngine {
+                requests++
+                respond("""{"choices":[{"message":{"content":"## 今日要点\\n- 开源工具发布新版本并支持导出。[R1]"},"finish_reason":"stop"}]}""")
+            }).use { http ->
+                val service = UnifiedNewsSummaryService(AiService(http), AiConfigService(configs), articles, sources, mappings, summaries)
+                val handler = UnifiedNewsGenerateTaskHandler(
+                    service, nowMs = { now.toEpochMilliseconds() }, taskRepo = tasks,
+                    syncContinuations = UnifiedNewsSyncContinuations(
+                        sources, RemoteFeedHistoryRepository(db), RemoteFeedSyncStateRepository(db),
+                    ),
+                )
+                val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(handler)))
+                val refresh = enqueueUnifiedNewsRefresh(tasks, true, false, "due", schedule = {})
+                val sync = requireNotNull(refresh.predecessorId)
+                prepare(db, tasks, sync, syncHandler)
+                runner.run(refresh.taskId)
+                runner.run(refresh.taskId) // replayed WorkSpec must not send another request
+
+                assertEquals(expectedTaskStatus, tasks.getById(refresh.taskId)?.status, tasks.getById(refresh.taskId)?.last_error_message)
+                assertEquals(if (expectedSummaryStatus == "success") 1 else 0, requests)
+                val summary = assertNotNull(summaries.getByWindow(window.summaryDate, "daily"))
+                assertEquals(expectedSummaryStatus, summary.status)
+            }
+        }
 
     @Test
     fun aPermanentFeedFailureEndsTheTaskWithAReason() {
@@ -301,6 +541,8 @@ class RemoteArticleSyncChainTest {
         val kept = com.dailysatori.service.diagnostics.DiagnosticRedactor.fields(mapOf("syncStage" to "sync_start"))
         assertEquals("sync_start", kept["syncStage"], "a stage the export drops is no evidence at all")
         assertTrue(com.dailysatori.service.diagnostics.DiagnosticRedactor.fields(mapOf("syncStage" to "https://secret")).isEmpty())
+        val fields = mapOf("syncStage" to "article_progress", "syncSourceId" to "9", "processedCount" to "16")
+        assertEquals(fields, com.dailysatori.service.diagnostics.DiagnosticRedactor.fields(fields + ("title" to "private")))
     }
 
     @Test

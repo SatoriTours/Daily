@@ -28,6 +28,7 @@ import com.dailysatori.data.repository.REDUNDANT_ARTICLE_AI_WAKEUP
 import com.dailysatori.data.repository.ReminderAiBatchRepository
 import com.dailysatori.core.task.ReminderAiParseTaskHandler
 import com.dailysatori.core.task.reminderAiParseTaskPayloadJson
+import com.dailysatori.core.task.retireSupersededNewsWork
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskRunOutcome
 import com.dailysatori.service.asynctask.AsyncTaskRunner
@@ -38,6 +39,9 @@ import com.dailysatori.service.asynctask.NoopAsyncTaskLogger
 import com.dailysatori.shared.db.Async_task
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
+import kotlinx.datetime.TimeZone
+import com.dailysatori.service.unifiednews.dueUnifiedNewsWindows
+import com.dailysatori.service.unifiednews.tickDueAtMs
 import org.koin.core.context.GlobalContext
 import java.util.concurrent.TimeUnit
 
@@ -60,12 +64,13 @@ class AsyncTaskScheduler(private val context: Context) {
         if (!task.isPending()) return null
         val runAfter = task.run_after_ms
         val delayed = if (runAfter != null && runAfter > now) enqueueRetry(taskId, runAfter) else null
+        val newsDeadline = enqueueNewsSyncDeadline(repo, task, now)
         // Enqueue is also a queue kick: a superseded head may have left another target up next.
         val next = if (isSerialAsyncTaskType(task.type)) repo.serialHeads(task.type, now)
             .let { heads -> heads.firstOrNull { it.id == taskId } ?: heads.firstOrNull() } else task
         return if (next != null && repo.canScheduleNow(next, now)) {
             enqueueWork(asyncTaskWorkName(next.id), next)
-        } else delayed
+        } else delayed ?: newsDeadline
     }
 
     fun notifyTerminal(ownerTaskId: Long, recoverOthers: Boolean = false) {
@@ -94,6 +99,11 @@ class AsyncTaskScheduler(private val context: Context) {
         val deadline = task.run_after_ms ?: return
         enqueueRetry(taskId, deadline)
         val now = Clock.System.now().toEpochMilliseconds()
+        if (task.type == AsyncTaskType.remote_article_sync.name) {
+            // A failed attempt releases the news prerequisite without releasing ordinary task chains.
+            repo.successorIdsOf(taskId).mapNotNull(repo::getById).filter { repo.canScheduleNow(it, now) }
+                .forEach { enqueueWork(asyncTaskWakeUpWorkName(it.id, "$taskId-retry-$deadline"), it) }
+        }
         for (head in repo.serialHeads(task.type, now)) {
             if (head.id == taskId || !repo.canScheduleNow(head, now)) continue
             enqueueWork(asyncTaskWakeUpWorkName(head.id, "$taskId-retry-$deadline"), head)
@@ -105,6 +115,11 @@ class AsyncTaskScheduler(private val context: Context) {
         val task = repo.getById(taskId)?.takeIf { it.isPending() } ?: return null
         val now = Clock.System.now().toEpochMilliseconds()
         return enqueueWork(asyncTaskRetryWorkName(taskId, runAfterMs), task, asyncTaskRetryDelayMs(runAfterMs, now))
+    }
+
+    private fun enqueueNewsSyncDeadline(repo: AsyncTaskRepository, task: Async_task, now: Long): Operation? {
+        val deadline = repo.newsSyncWaitDeadline(task, now) ?: return null
+        return enqueueWork("async-task-news-sync-deadline-${task.id}", task, asyncTaskRetryDelayMs(deadline, now))
     }
 
     // Release wakes use a name independent of an older WorkManager attempt that's still finishing.
@@ -191,8 +206,11 @@ class AsyncTaskScheduler(private val context: Context) {
             payloadForBatch = ::reminderAiParseTaskPayloadJson,
             uniqueKeyForBatch = { "reminder_ai_parse:$it" },
         )
-        val now = Clock.System.now().toEpochMilliseconds()
-        repo.markRunningForRetryAfterProcessRestart(now)
+        val startup = Clock.System.now()
+        val timeZone = TimeZone.currentSystemDefault()
+        dueUnifiedNewsWindows(startup, timeZone).maxOfOrNull { it.tickDueAtMs(timeZone) }
+            ?.let { retireSupersededNewsWork(repo, it, timeZone = timeZone) }
+        repo.markRunningForRetryAfterProcessRestart(startup.toEpochMilliseconds())
         repo.reconcileArticleAiWakeups()
         // Repair leases before any UI or worker can start new tasks. Enqueue on IO afterwards.
     }
@@ -210,6 +228,7 @@ class AsyncTaskScheduler(private val context: Context) {
         repo.runnableTasks(now, Long.MAX_VALUE).forEach { task ->
             if (task.type == AsyncTaskType.assistant_turn.name) return@forEach
             if (task.type == AsyncTaskType.external_favorite_sync.name) return@forEach
+            enqueueNewsSyncDeadline(repo, task, now)
             if (isSerialAsyncTaskType(task.type) && !serialTypes.add(task.type)) return@forEach
             if (task.id !in alreadyWoken && repo.canScheduleNow(task, now)) {
                 enqueueWork(asyncTaskWorkName(task.id), task)
@@ -229,7 +248,7 @@ class AsyncTaskScheduler(private val context: Context) {
 
     private fun AsyncTaskRepository.canScheduleNow(task: Async_task, now: Long): Boolean =
         task.isPending() && (task.run_after_ms ?: Long.MIN_VALUE) <= now &&
-            !waitingForPredecessor(task.id) &&
+            !waitingForPredecessor(task.id, now) &&
             (!isSerialAsyncTaskType(task.type) || serialClaimBlocker(task.id, now) == null)
 
     private fun Async_task.isPending(): Boolean =

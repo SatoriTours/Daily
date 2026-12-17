@@ -79,7 +79,8 @@ class AsyncTaskWorkerSourceTest {
         val recovery = worker.substringAfter("fun recoverAfterProcessStart()")
             .substringBefore("fun recoverAndEnqueueRunnable()")
         assertTrue(recovery.contains("reconcileOrphanedActiveBatches("))
-        assertTrue(recovery.indexOf("reconcileOrphanedActiveBatches(") < recovery.indexOf("markRunningForRetryAfterProcessRestart(now)"))
+        val resume = recovery.indexOf("markRunningForRetryAfterProcessRestart(")
+        assertTrue(resume > recovery.indexOf("reconcileOrphanedActiveBatches("))
         assertTrue(recovery.contains("reminderAiParseTaskPayloadJson"))
         assertTrue(recovery.contains("uniqueKeyForBatch = { \"reminder_ai_parse:${'$'}it\" }"))
 

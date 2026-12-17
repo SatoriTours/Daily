@@ -8,7 +8,10 @@ import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteFeedSyncStateRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
+import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
+import com.dailysatori.service.asynctask.AsyncTaskRunOutcome
+import com.dailysatori.service.asynctask.AsyncTaskRunner
 import com.dailysatori.service.remotenews.RemoteArticleSyncService
 import com.dailysatori.service.remotenews.RemoteFeedHistoryImportService
 import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
@@ -77,6 +80,7 @@ class RemoteArticleSyncHistoryContinuationTest {
                 val news = RemoteNewsService(http)
                 val tasks = AsyncTaskRepository(db)
                 val scheduled = mutableListOf<Long>()
+                var afterFirstEnqueue: (() -> Unit)? = null
                 val handler = RemoteArticleSyncTaskHandler(
                     sourceRepo = sources,
                     remoteNewsService = news,
@@ -87,17 +91,26 @@ class RemoteArticleSyncHistoryContinuationTest {
                         RemoteFeedHistoryImportService(historyRepo, syncRepo, articleSync, news),
                     ),
                     taskRepo = tasks,
-                    scheduleTask = { scheduled += it },
+                    scheduleTask = {
+                        scheduled += it
+                        afterFirstEnqueue?.let { action -> afterFirstEnqueue = null; action() }
+                    },
                     historyRepo = historyRepo,
                 )
-                val dailyPayload = remoteArticleSyncTaskPayloadJson(mode = "manual")
-                val dailyTask = tasks.enqueue(RemoteArticleSyncTaskHandler.TYPE, dailyPayload, uniqueKey = "daily:1")
-                assertTrue(tasks.claimForRun(dailyTask, "owner-daily", Long.MAX_VALUE))
-                assertIs<AsyncTaskExecutionResult.Success>(handler.execute(dailyTask, dailyPayload, "", reporter))
+                val dailyPayload = remoteArticleSyncTaskPayloadJson(mode = "due")
+                val daily = enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_000_000_000L, schedule = {})
+                val dailyTask = assertNotNull(daily.predecessorId)
+                afterFirstEnqueue = {
+                    enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1_700_086_400_000L, schedule = {})
+                }
+                val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(handler)))
+                assertEquals(AsyncTaskRunOutcome.Skipped, runner.run(dailyTask))
+                assertEquals("cancelled", tasks.getById(dailyTask)?.status)
 
                 val continuation = scheduled.singleOrNull()
                 val historyTask = assertNotNull(continuation, "an unfinished history walk asks for its next round")
                 val historyRow = assertNotNull(tasks.getById(historyTask))
+                assertEquals("queued", historyRow.status, "revoking the batch must not revoke a durable child")
                 assertEquals(
                     remoteArticleSyncHistoryTaskKey(sourceId, assertNotNull(historyRepo.find(sourceId)).controlEpoch),
                     historyRow.unique_key,

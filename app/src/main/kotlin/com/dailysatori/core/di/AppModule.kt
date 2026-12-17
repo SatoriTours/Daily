@@ -133,6 +133,8 @@ val appModule: Module = module {
         UnifiedNewsGenerateTaskHandler(
             get(), get(),
             leaseIsHeld = { id, owner -> get<com.dailysatori.data.repository.AsyncTaskRepository>().hasRunningLease(id, owner) },
+            taskRepo = get(),
+            syncContinuations = com.dailysatori.core.task.UnifiedNewsSyncContinuations(get(), get(), get(), get(), get()),
         )
     }
     single { com.dailysatori.core.task.NewsOpportunityTaskHandler(get()) }

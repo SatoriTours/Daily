@@ -91,7 +91,7 @@ class AsyncTaskRunner(
         if (task.status == AsyncTaskStatus.running.name || task.status !in repository.activeStatusNames()) {
             return AsyncTaskRunOutcome.Skipped
         }
-        if (repository.waitingForPredecessor(taskId)) {
+        if (repository.waitingForPredecessor(taskId, nowMs())) {
             val dependency = repository.predecessorIdOf(taskId)
             taskStage(task.type, "blocked_predecessor", predecessorTaskId = dependency)
             return AsyncTaskRunOutcome.Blocked("predecessor", dependency)
@@ -323,4 +323,4 @@ fun asyncTaskExecutionTimeoutMs(type: String): Long = when (type) {
     else -> 10 * 60_000L
 }
 
-private class AsyncTaskCancelledException : CancellationException("任务已取消")
+internal class AsyncTaskCancelledException : CancellationException("任务已取消")

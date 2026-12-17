@@ -61,6 +61,8 @@ class UnifiedNewsSummaryService(
         ignoreSourceTimeFilter: Boolean = false,
         persistGuard: (() -> Boolean)? = null,
         aiSummaryBudgetMs: Long = DEFAULT_AI_SUMMARY_BUDGET_MS,
+        /** null: authoritative empty is allowed; otherwise an empty read is a sync failure. */
+        retryIfSyncUnavailable: Boolean? = null,
         onStage: (suspend (String) -> Unit)? = null,
     ): UnifiedNewsGenerationResult {
         // One monotonic budget for the whole call, started here so collection time is charged to it too.
@@ -70,6 +72,7 @@ class UnifiedNewsSummaryService(
         }
 
         val warnings = mutableListOf<String>()
+        if (retryIfSyncUnavailable != null) warnings += "部分远程来源同步未完成，本次仅使用已有可用内容"
         val sources = try {
             collectSources(window, warnings, ignoreSourceTimeFilter)
         } catch (e: CancellationException) { throw e
@@ -77,9 +80,15 @@ class UnifiedNewsSummaryService(
             log.w(e) { "Unified news source collection failed" }
             return saveFailure(window, emptyList(), warnings, "新闻来源收集失败，请稍后重试", persistGuard = persistGuard)
         }
-        if (sources.isEmpty()) return persistEmpty(window, warnings, persistGuard)
         val preparedSources = prepareUnifiedNewsSources(sources)
-        if (preparedSources.isEmpty()) return persistEmpty(window, warnings, persistGuard)
+        if (preparedSources.isEmpty()) {
+            return if (retryIfSyncUnavailable == null) {
+                persistEmpty(window, warnings, persistGuard)
+            } else {
+                saveFailure(window, emptyList(), warnings, "远程来源未同步完成，当前时间窗口没有可用于生成的内容",
+                    retryable = retryIfSyncUnavailable, persistGuard = persistGuard)
+            }
+        }
         // Collection is done: the task can report its first stage before any AI wait begins.
         notifyStage(onStage, UNIFIED_NEWS_STAGE_COLLECTED)
 
@@ -209,6 +218,7 @@ class UnifiedNewsSummaryService(
         timeZone: TimeZone = TimeZone.currentSystemDefault(),
         persistGuard: (() -> Boolean)? = null,
         aiSummaryBudgetMs: Long = DEFAULT_AI_SUMMARY_BUDGET_MS,
+        retryIfSyncUnavailable: Boolean? = null,
         onStage: (suspend (String) -> Unit)? = null,
     ): UnifiedNewsGenerationResult {
         val window = dailyUnifiedNewsWindowFor(now, timeZone)
@@ -220,6 +230,7 @@ class UnifiedNewsSummaryService(
             persistGuard = persistGuard,
             aiSummaryBudgetMs = aiSummaryBudgetMs,
             onStage = onStage,
+            retryIfSyncUnavailable = retryIfSyncUnavailable,
         )
     }
 

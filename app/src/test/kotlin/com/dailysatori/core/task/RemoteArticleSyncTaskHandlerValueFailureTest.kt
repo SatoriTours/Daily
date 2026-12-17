@@ -17,6 +17,8 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -95,8 +97,10 @@ class RemoteArticleSyncTaskHandlerValueFailureTest {
                 val payload = """{"mode":"due","sourceId":1}"""
                 val first = tasks.enqueue("remote_article_sync", payload, uniqueKey = "ln:source:1:a")
                 tasks.claimForRun(first, "owner-a", Long.MAX_VALUE)
-                assertEquals(AsyncTaskExecutionResult.Success("""{"inserted":0,"updated":0,"skipped":0,"failureCount":0,"pendingCatchUp":false,"gap":false,"historyPending":false}"""),
-                    handler.execute(first, payload, "", reporter))
+                val success = assertIs<AsyncTaskExecutionResult.Success>(handler.execute(first, payload, "", reporter))
+                val result = Json.parseToJsonElement(success.resultJson).jsonObject
+                assertEquals("0", result["failureCount"].toString())
+                assertEquals("[1]", result["sourceIds"].toString())
 
                 val second = tasks.enqueue("remote_article_sync", payload, uniqueKey = "ln:source:1:b")
                 tasks.claimForRun(second, "owner-b", Long.MAX_VALUE)

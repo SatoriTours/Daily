@@ -221,6 +221,10 @@ class XTimelineSyncService(
         )
     }
 
+    fun hasPendingContinuation(sourceId: Long): Boolean =
+        credentials.get(sourceId)?.cursor?.let(::decodeState)
+            ?.let { it.nextToken != null || it.pendingHigh > 0L } == true
+
     private fun clientId(authJson: String): String = runCatching {
         Json.parseToJsonElement(authJson).jsonObject["client_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
     }.getOrDefault("")

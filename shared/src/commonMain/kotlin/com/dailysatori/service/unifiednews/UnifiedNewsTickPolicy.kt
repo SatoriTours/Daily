@@ -1,5 +1,7 @@
 package com.dailysatori.service.unifiednews
 
+import kotlinx.datetime.TimeZone
+
 enum class UnifiedNewsTickDecision { GENERATE, SKIP_STALE, SKIP_GENERATED }
 
 /**
@@ -12,11 +14,13 @@ fun unifiedNewsTickDecision(
     latestDueAtMs: Long,
     latestSuccessfulAtMs: Long?,
     manual: Boolean = false,
+    timeZone: TimeZone = TimeZone.currentSystemDefault(),
 ): UnifiedNewsTickDecision {
     if (manual) return UnifiedNewsTickDecision.GENERATE
     if (tickDueAtMs == null) return UnifiedNewsTickDecision.GENERATE
-    if (tickDueAtMs < latestDueAtMs) return UnifiedNewsTickDecision.SKIP_STALE
-    if (latestSuccessfulAtMs != null && latestSuccessfulAtMs >= tickDueAtMs) {
+    val due = unifiedNewsTickIdentity(tickDueAtMs, timeZone).dueAtMs
+    if (due < unifiedNewsTickIdentity(latestDueAtMs, timeZone).dueAtMs) return UnifiedNewsTickDecision.SKIP_STALE
+    if (latestSuccessfulAtMs != null && latestSuccessfulAtMs >= due) {
         return UnifiedNewsTickDecision.SKIP_GENERATED
     }
     return UnifiedNewsTickDecision.GENERATE
