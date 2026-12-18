@@ -6,6 +6,7 @@ import android.content.pm.ServiceInfo
 import androidx.work.*
 import androidx.work.impl.utils.futures.SettableFuture
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.service.asynctask.*
@@ -51,8 +52,10 @@ class AssistantBackgroundWorkTest {
 
     @Test
     fun actualWorkerPromotesBeforeExecutingAssistantAndUsesPrivateOngoingNotification() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
         // Use the Android driver in the Android sandbox, avoiding global JDBC driver registration.
-        AndroidSqliteDriver(DailySatoriDatabase.Schema, RuntimeEnvironment.getApplication(), null).use { driver ->
+        AndroidSqliteDriver(DailySatoriDatabase.Schema, app, null).use { driver ->
             val repository = AsyncTaskRepository(DailySatoriDatabase(driver))
             val id = repository.enqueue("assistant_turn", "{}", "background-test")
             var foreground: ForegroundInfo? = null
@@ -72,7 +75,7 @@ class AssistantBackgroundWorkTest {
                 single { AsyncTaskHandlerRegistry(listOf(handler)) }
             }) }
             try {
-                val worker = GenericAsyncTaskWorker(RuntimeEnvironment.getApplication(), parameters(id) { foreground = it })
+                val worker = GenericAsyncTaskWorker(app, parameters(id) { foreground = it })
                 assertEquals(ListenableWorker.Result.failure(), worker.doReadyWork())
                 assertTrue(executed)
                 assertTrue(foregroundBeforeExecution, "Foreground promotion must finish before the AI handler starts")
