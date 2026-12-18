@@ -295,9 +295,12 @@ class AsyncTaskRunner(
 private fun Async_task.aiPriority(): AiRequestPriority = when (type) {
     "assistant_turn", "reminder_ai_parse" -> AiRequestPriority.INTERACTIVE
     "book_viewpoint_generate" -> AiRequestPriority.USER_ACTION
+    "news_opportunity_analysis" -> if (priority > 0) AiRequestPriority.USER_ACTION else AiRequestPriority.MAINTENANCE
+    "remote_news_fetch" -> if (priority >= 10L) AiRequestPriority.USER_ACTION else AiRequestPriority.FRESH_CONTENT
+    "external_favorite_organize" -> AiRequestPriority.FRESH_CONTENT
     "save_article" -> if (priority > 0) AiRequestPriority.USER_ACTION else AiRequestPriority.NORMAL
     "assistant_index", "assistant_summary", "assistant_history_backfill", "article_memory_extract",
-    "diary_knowledge_extract", "diary_tag_generate", "external_favorite_organize" -> AiRequestPriority.MAINTENANCE
+    "diary_knowledge_extract", "diary_tag_generate" -> AiRequestPriority.MAINTENANCE
     else -> AiRequestPriority.NORMAL
 }
 

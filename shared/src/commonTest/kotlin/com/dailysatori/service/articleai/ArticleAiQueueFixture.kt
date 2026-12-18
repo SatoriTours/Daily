@@ -48,7 +48,8 @@ internal class ArticleAiQueueFixture(val driver: JdbcSqliteDriver) {
         }
     }
     val tasks = AsyncTaskRepository(db)
-    val queue = ArticleAiQueue(repo, articles, tasks, remote, {}, { clock })
+    var historyEnvironment = true
+    val queue = ArticleAiQueue(repo, articles, tasks, remote, {}, { clock }, { historyEnvironment })
 
     fun save(
         key: String,

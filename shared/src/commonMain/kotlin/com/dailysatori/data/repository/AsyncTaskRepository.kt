@@ -229,12 +229,14 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         pauseArticleAiIfStranded("wake_unavailable", onlyWithQueuedJobs = true)
     }
 
+    internal fun hasUsableArticleAiWakeup() = q.hasUsableArticleAiWakeup().executeAsOne()
+
     private fun pauseArticleAiIfStranded(reason: String, onlyWithQueuedJobs: Boolean) {
-        if (q.hasUsableArticleAiWakeup().executeAsOne()) return
+        if (hasUsableArticleAiWakeup()) return
         val queue = articleAi
         // With no surviving owner, interrupt any in-flight paid request without replaying it.
         queue.recover()
-        if (queue.blocked().isNotEmpty() || (onlyWithQueuedJobs && queue.nextTime() == null)) return
+        if (queue.blocked().isNotEmpty() || (onlyWithQueuedJobs && queue.nextTime(allowHistory = false) == null)) return
         queue.block(reason)
     }
 
@@ -251,6 +253,9 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         return retained
     }
 
+    fun activeFamily(type: String, prefix: String): Async_task? =
+        q.selectActiveAsyncTaskByUniqueKeyPrefix(type, prefix).executeAsOneOrNull()
+
     fun enqueueUniqueFamily(
         type: String,
         payloadJson: String,
@@ -266,9 +271,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         receipt?.let { settings.get(it)?.toLongOrNull() }?.let { return@transactionWithResult it }
         val existing = q.selectActiveAsyncTaskByUniqueKeyPrefix(type, uniqueKeyPrefix).executeAsOneOrNull()
         val taskId = if (existing != null) {
-            if (existing.status != AsyncTaskStatus.running.name) {
-                q.refreshActiveAsyncTaskEnqueue(Clock.System.now().toEpochMilliseconds(), existing.id)
-            }
+            reuseActiveTask(existing, payloadJson, priority, Clock.System.now().toEpochMilliseconds())
             existing.id
         } else {
             insertTask(type, payloadJson, uniqueKey, null, maxAttempts, priority)
@@ -298,10 +301,18 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         uniqueKeyPrefix: String,
         predecessor: AsyncTaskEnqueueRequest? = null,
         legacyUniqueKeyPrefix: String? = null,
+        reuseTerminal: Boolean = false,
     ): AsyncTaskFamilyEnqueueResult = q.transactionWithResult {
-        require(request.uniqueKey?.startsWith(uniqueKeyPrefix) == true)
+        val uniqueKey = requireNotNull(request.uniqueKey)
+        require(uniqueKey.startsWith(uniqueKeyPrefix))
         val existing = q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, uniqueKeyPrefix).executeAsOneOrNull()
             ?: legacyUniqueKeyPrefix?.let { q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, it).executeAsOneOrNull() }
+            ?: if (reuseTerminal) {
+                q.selectAsyncTaskByUniqueKey(uniqueKey).executeAsOneOrNull()
+                    ?: legacyUniqueKeyPrefix?.let {
+                        q.selectAsyncTaskByUniqueKey(it + uniqueKey.removePrefix(uniqueKeyPrefix)).executeAsOneOrNull()
+                    }
+            } else null
         if (existing != null) {
             val predecessorId = predecessorIdFromPayload(existing.payload_json)
             // Reuse the task without changing its payload, retry deadline or dependency.
@@ -335,9 +346,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         if (saveUrl != null) activeArticleSave(saveUrl)?.let { return it.id }
         val existing = uniqueKey?.let { q.selectAsyncTaskByUniqueKey(it).executeAsOneOrNull() }
         if (existing != null && existing.status in activeStatuses) {
-            if (existing.status != AsyncTaskStatus.running.name) {
-                q.refreshActiveAsyncTaskEnqueue(updated_at = now, id = existing.id)
-            }
+            reuseActiveTask(existing, payloadJson, priority, now)
             return existing.id
         }
         q.insertAsyncTask(
@@ -367,6 +376,27 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         return q.selectLastInsertedAsyncTaskId().executeAsOne()
     }
 
+    private fun reuseActiveTask(existing: Async_task, payload: String, priority: Long, now: Long) {
+        if (existing.status == AsyncTaskStatus.running.name) return
+        if (existing.type == "news_opportunity_analysis") {
+            promoteOpportunityIfManual(existing, payload, priority, now)
+        } else {
+            q.refreshActiveAsyncTaskEnqueue(updated_at = now, id = existing.id)
+        }
+    }
+
+    private fun promoteOpportunityIfManual(existing: Async_task, payload: String, priority: Long, now: Long) {
+        if (priority < 10) return
+        val old = runCatching { Json.parseToJsonElement(existing.payload_json).jsonObject }.getOrNull() ?: return
+        val isManual = runCatching { Json.parseToJsonElement(payload).jsonObject["automatic"]?.jsonPrimitive?.booleanOrNull == false }
+            .getOrDefault(false)
+        if (!isManual || old["automatic"] != JsonPrimitive(true)) return
+        q.promoteQueuedNewsOpportunity(
+            payload = JsonObject(old + ("automatic" to JsonPrimitive(false))).toString(),
+            newPriority = priority, now = now, id = existing.id,
+        )
+    }
+
     fun createBatch(name: String, totalCount: Long): Long {
         return insertBatch(name, totalCount)
     }
@@ -391,6 +421,9 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             AsyncTaskOverview(active, failed, current ?: 0L, total ?: 0L)
         }
             .asFlow().mapToOne(Dispatchers.IO)
+
+    fun observeLatestCompletedContentTask(): Flow<Long?> =
+        q.selectLatestCompletedContentTask().asFlow().mapToOne(Dispatchers.IO).map { it.MAX }
 
     fun observeTasksNeedingAttention(
         failedSince: Long,
@@ -683,7 +716,9 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     fun pruneOldTasks(keepLatest: Long = DEFAULT_TASK_RETENTION_COUNT): List<Long> {
         val keep = keepLatest.coerceAtLeast(1)
         return q.transactionWithResult {
-            val ids = q.selectAsyncTaskIdsBeyondRetention(keep).executeAsList()
+            // Keep the durable scheduled-news receipt beyond generic history churn for the live window.
+            val newsReceiptSince = Clock.System.now().toEpochMilliseconds() - 24 * 60 * 60_000L
+            val ids = q.selectAsyncTaskIdsBeyondRetention(newsReceiptSince, keep).executeAsList()
             ids.forEach { id ->
                 q.deleteAsyncTaskById(id)
                 q.deleteSetting("async_task_failure_seen:$id")

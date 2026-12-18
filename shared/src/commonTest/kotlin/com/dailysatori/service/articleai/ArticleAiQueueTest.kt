@@ -382,6 +382,72 @@ class ArticleAiQueueTest {
         assertNull(view(interrupted).translation)
     }
 
+    @Test fun healthRepairOnlySendsOneNeverSentJobAndRetainsTheRest() = withFixture {
+        val older = save("repair-older", "This old retained article must not be unblocked with the fresh one.")
+        val fresh = save("repair-fresh", "This current article is safe to process once after restoring the wake.")
+        val interrupted = save("repair-interrupted", "This article had an already sent request with unknown result.")
+        listOf(older, fresh, interrupted).forEach { queue.onNewBody(articles.getById(it)!!) }
+        driver.execute(null, "UPDATE article_ai_job SET state='running', requests=1 WHERE article_id=$interrupted", 0)
+        driver.execute(null, "UPDATE article_ai_job SET priority=1 WHERE article_id=$older", 0)
+        repo.setHistoryEnabled(true)
+        historyEnvironment = false
+        driver.execute(null, "DELETE FROM async_task", 0)
+
+        val repaired = assertNotNull(queue.repairUnavailableWake())
+        assertNull(queue.repairUnavailableWake())
+        assertEquals(listOf(repaired), pendingWakeIds())
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(repaired))
+        assertEquals(1, requests.size)
+        assertNotNull(view(fresh).translation)
+        assertEquals("queued", view(older).jobState)
+        assertEquals("failed", view(interrupted).jobState)
+        assertEquals("", repo.blocked())
+        assertNull(queue.repairUnavailableWake())
+        val newlyQueued = save("after-repair", "This newly arrived article must not wait for the repair cooldown.")
+        val manual = save("after-repair-manual", "This explicit new manual request should run even before the newly arrived article.")
+        queue.onNewBody(articles.getById(newlyQueued)!!)
+        queue.manual(manual)
+        tick()
+        assertNotNull(view(manual).translation)
+        assertNull(view(newlyQueued).translation)
+        tick()
+        assertNotNull(view(newlyQueued).translation)
+        assertEquals("queued", view(older).jobState)
+    }
+
+    @Test fun historyWaitsForItsConditionsAndSpendsAtMostSixJobsPerDay() = withFixture {
+        historyEnvironment = false
+        repo.setHistoryEnabled(true)
+        val historical = List(7) { i ->
+            save("budget-$i", "Historical English material for the bounded queue, distinct body $i.")
+                .also { repo.enqueue(articles.getById(it)!!, null, ArticleAiRepository.HISTORY_PRIORITY) }
+        }
+        val fresh = save("budget-fresh", "New reading should outrank every retained history job.")
+        queue.onNewBody(articles.getById(fresh)!!)
+        tick()
+        tick()
+        assertEquals(1, requests.size)
+        assertNotNull(view(fresh).translation)
+        assertTrue(historical.all { view(it).jobState == "queued" })
+        historyEnvironment = true
+        repeat(8) { tick() }
+        assertEquals(7, requests.size)
+        assertEquals(1, historical.count { view(it).jobState == "queued" })
+    }
+
+    @Test fun healthRepairNeverClearsUserOrConfigurationPause() = withFixture {
+        val id = save("repair-paused", "This safe-looking English article is covered by an explicit queue pause.")
+        queue.onNewBody(articles.getById(id)!!)
+        driver.execute(null, "DELETE FROM async_task", 0)
+        for (reason in listOf("user_cancelled", "configuration", "http_401", "http_402", "http_429")) {
+            repo.block(reason)
+            assertNull(queue.repairUnavailableWake())
+            assertEquals(reason, repo.blocked())
+        }
+        assertTrue(requests.isEmpty())
+    }
+
     @Test fun startupRetiresAnExhaustedPlaceholderInsteadOfSpendingANewBudget() = withFixture {
         val id = save("legacy-budget", "The legacy article is queued, but its task has no retry budget left.")
         queue.onNewBody(articles.getById(id)!!)
@@ -937,12 +1003,15 @@ class ArticleAiQueueTest {
         val translation = view(id).translation
         assertNotNull(translation)
 
-        beforeResponse = { throw AiHttpFailure(429) }
+        val retryAt = clock + 120_000L
+        beforeResponse = { throw AiHttpFailure(429, retryAt) }
         queue.manual(id, ArticleAiMode.BOTH, redo = true)
         tick()
-        assertEquals("failed", view(id).jobState)
-        assertEquals("http_429", view(id).blocked)
-        assertEquals(2, requests.size, "the 429 fails the lane, so no further request is started")
+        assertEquals("queued", view(id).jobState)
+        assertEquals("", view(id).blocked)
+        clock = retryAt - 1
+        tick()
+        assertEquals(2, requests.size, "a rejected request must wait until Retry-After")
         assertEquals(translation, view(id).translation, "a failed redo never replaces the stored translation")
         assertEquals("这是已经核验的来源摘要。", view(id).summary)
     }
@@ -962,6 +1031,36 @@ class ArticleAiQueueTest {
         assertEquals(0L, queuedJobCount())
         assertEquals("obsolete", jobSnapshot(id)?.state, "the stale job is retired, not retried")
         assertEquals("The publisher wrote this summary for readers.", view(id).summary)
+    }
+
+    @Test fun rateLimitAfterAPaidSectionNeverReplaysTheArticle() = withFixture {
+        val id = save("partially-paid", "A complete sentence in a long article. ".repeat(600).trim())
+        queue.manual(id, ArticleAiMode.BOTH, redo = true)
+        beforeResponse = { if (requests.size == 2) throw AiHttpFailure(429, clock + 120_000L) }
+        tick()
+        assertEquals("failed", view(id).jobState)
+        assertEquals("", repo.blocked())
+        clock += 130_000L
+        tick()
+        assertEquals(2, requests.size, "the already paid first section must never be replayed")
+    }
+
+    @Test fun laterNewIntentCanWakeWhenOnlyOldAutomaticJobsWereRetained() = withFixture {
+        clock = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
+        val old = save("old-new", "A retained automatic article that has become too old for the fresh queue.")
+        queue.onNewBody(articles.getById(old)!!)
+        driver.execute(null, "UPDATE article SET created_at=1 WHERE id=$old", 0)
+        driver.execute(null, "DELETE FROM async_task", 0)
+        repo.block("wake_unavailable")
+        assertNull(queue.repairUnavailableWake())
+        val fresh = save("arrives-after-orphan", "A distinct fresh article that arrives after an empty recovery.")
+        queue.onNewBody(articles.getById(fresh)!!)
+        val wake = pendingWakeIds().single()
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(queue)))
+        assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(wake))
+        assertNotNull(view(fresh).translation)
+        assertEquals("queued", view(old).jobState)
+        assertEquals(1, requests.size)
     }
 
     @Test fun neverRetriesAmbiguousTransportFailureButRetries503Once() = withFixture {

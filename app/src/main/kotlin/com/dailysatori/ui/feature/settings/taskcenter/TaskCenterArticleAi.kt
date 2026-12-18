@@ -72,11 +72,11 @@ internal fun ArticleAiFailure.toUi() = ArticleAiFailureUi(
 sealed interface TaskCenterPendingItem {
     val sortAt: Long
 
-    data class Task(val item: AsyncTaskListItem) : TaskCenterPendingItem {
+    data class Task(val item: AsyncTaskListItem, val occurrences: Int = 1) : TaskCenterPendingItem {
         override val sortAt: Long get() = item.updatedAt
     }
 
-    data class ArticleFailure(val item: ArticleAiFailureUi) : TaskCenterPendingItem {
+    data class ArticleFailure(val item: ArticleAiFailureUi, val occurrences: Int = 1) : TaskCenterPendingItem {
         override val sortAt: Long get() = item.attemptedAtMs ?: 0L
     }
 }
@@ -104,7 +104,8 @@ internal fun taskCenterPendingPage(
     val timeAllowed = { at: Long? -> updatedSince == null || (at ?: 0L) >= updatedSince }
 
     val visibleTasks = attention.filter {
-        typeAllowed(it.type) && statusAllowed(it.status) && timeAllowed(it.updatedAt)
+        typeAllowed(it.type) && statusAllowed(it.status) && timeAllowed(it.updatedAt) &&
+            !taskCenterHistoryOnlyFailure(it.lastErrorCode)
     }
     val visibleFailures = failures.filter {
         typeAllowed(AsyncTaskType.article_ai.name) &&
@@ -112,13 +113,31 @@ internal fun taskCenterPendingPage(
             timeAllowed(it.attemptedAtMs)
     }
     val merged = buildList {
-        visibleFailures.forEach { add(TaskCenterPendingItem.ArticleFailure(it)) }
-        visibleTasks.forEach { add(TaskCenterPendingItem.Task(it)) }
+        visibleFailures.groupBy { Triple(it.articleId, it.code, if (it.code.isBlank()) it.jobId else null) }
+            .values.forEach { group ->
+                add(TaskCenterPendingItem.ArticleFailure(group.maxBy { it.attemptedAtMs ?: 0L }, group.size))
+            }
+        visibleTasks.groupBy { taskCenterIssueKey(it) ?: it.id }.values.forEach { group ->
+            add(TaskCenterPendingItem.Task(group.maxWith(compareBy({ it.updatedAt }, { it.id })), group.size))
+        }
     }.sortedByDescending { it.sortAt }
     return TaskCenterPendingPage(
         items = merged.take(limit.coerceAtLeast(1)),
         total = merged.size,
     )
+}
+
+internal fun taskCenterHistoryOnlyFailure(code: String): Boolean =
+    code in setOf("superseded_window", "redundant_article_ai_wakeup", "source_disabled", "missing_source", "remote_news_no_material")
+
+internal data class TaskCenterIssueKey(val type: String, val source: String, val code: String, val message: String)
+
+internal fun taskCenterIssueKey(task: AsyncTaskListItem): TaskCenterIssueKey? {
+    if (task.lastErrorCode.isBlank()) return null
+    val identity = taskCenterFeedSourceId(task.payloadJson)?.takeIf { it > 0 }?.let { "source:$it" }
+        ?: taskCenterArticleId(task.payloadJson)?.let { "article:$it" }
+        ?: return null
+    return TaskCenterIssueKey(task.type, identity, task.lastErrorCode, task.lastErrorMessage)
 }
 
 sealed interface TaskCenterHistoryItem {

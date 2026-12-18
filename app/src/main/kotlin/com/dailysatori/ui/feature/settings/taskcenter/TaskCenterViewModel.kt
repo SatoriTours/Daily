@@ -9,7 +9,6 @@ import com.dailysatori.data.repository.AsyncTaskCenterPage
 import com.dailysatori.data.repository.ArticleAiActivity
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
-import com.dailysatori.data.repository.REDUNDANT_ARTICLE_AI_WAKEUP
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskFilter
 import com.dailysatori.service.asynctask.AsyncTaskListItem
@@ -145,7 +144,8 @@ private val taskCenterRetryableTypes = setOf(
 
 internal fun taskCenterCanRetry(task: Async_task, failureSuperseded: Boolean): Boolean =
     !failureSuperseded &&
-        task.last_error_code != REDUNDANT_ARTICLE_AI_WAKEUP &&
+        !taskCenterHistoryOnlyFailure(task.last_error_code) &&
+        task.last_error_code != "opportunity_request_uncertain" &&
         task.status in setOf(AsyncTaskStatus.failed.name, AsyncTaskStatus.cancelled.name) &&
         task.type in taskCenterRetryableTypes
 
@@ -196,6 +196,9 @@ class TaskCenterViewModel(
     /** The scheduler's real stop path; tests replace it to prove the UI never writes cancellation itself. */
     private val cancelSnapshot: (AsyncTaskCancellationSnapshot) -> List<AsyncTaskCancellationTarget> = scheduler::cancelSnapshot,
 ) : ViewModel() {
+    internal val lastContentSuccess = repository.observeLatestCompletedContentTask()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val bulkCancelState = MutableStateFlow<TaskCenterBulkCancelState>(TaskCenterBulkCancelState.Idle)
     internal val bulkCancel = bulkCancelState.asStateFlow()
     private val articleAiCancelState = MutableStateFlow<TaskCenterArticleAiCancelState>(TaskCenterArticleAiCancelState.Idle)
@@ -475,7 +478,13 @@ class TaskCenterViewModel(
     }
 
     fun acknowledgeFailure(taskId: Long, updatedAt: Long) {
-        viewModelScope.launch(Dispatchers.IO) { repository.acknowledgeFailure(taskId, updatedAt) }
+        val attention = state.value.attentionTasks
+        val key = attention.firstOrNull { it.id == taskId && it.updatedAt == updatedAt }?.let(::taskCenterIssueKey)
+        val related = if (key == null) emptyList() else attention.filter { taskCenterIssueKey(it) == key }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (related.isEmpty()) repository.acknowledgeFailure(taskId, updatedAt)
+            else related.forEach { repository.acknowledgeFailure(it.id, it.updatedAt) }
+        }
     }
 
     fun toggleType(type: String) {

@@ -29,14 +29,17 @@ class WeeklySummaryService(
         )
     }
 
-    suspend fun checkAndGenerate(): Boolean {
-        val range = getLastCompletedWeekRange() ?: return false
+    fun shouldRunScheduled(range: Pair<Long, Long>): Boolean {
         val existing = weeklySummaryRepo.getByWeekRange(range.first, range.second)
-        if (existing?.status == WEEKLY_STATUS_COMPLETED && existing.content.isNotBlank()) return true
-        return generateWeeklySummary(range.first, range.second)
+        if (existing != null && existing.status != "pending") return false
+        val config = aiConfigService.getConfig(AiPurpose.REFLECTION) ?: return false
+        return config.api_address.isNotBlank() && config.api_token.isNotBlank() && config.model_name.isNotBlank()
     }
 
-    suspend fun generateWeeklySummary(weekStartMs: Long, weekEndMs: Long): Boolean {
+    suspend fun checkAndGenerate(range: Pair<Long, Long> = latestDueWeeklySummaryRange()): Boolean =
+        !shouldRunScheduled(range) || generateWeeklySummary(range.first, range.second, scheduled = true)
+
+    suspend fun generateWeeklySummary(weekStartMs: Long, weekEndMs: Long, scheduled: Boolean = false): Boolean {
         val summary = try {
             weeklySummaryRepo.getOrCreate(weekStartMs, weekEndMs)
         } catch (e: CancellationException) {
@@ -45,9 +48,9 @@ class WeeklySummaryService(
             log.e(e) { "Failed to create weekly summary record" }
             return false
         }
-        if (!weeklySummaryRepo.claimGeneration(summary.id)) {
+        if (!weeklySummaryRepo.claimGeneration(summary.id, pendingOnly = scheduled)) {
             log.i { "Weekly summary generation is already running for week starting $weekStartMs" }
-            return false
+            return scheduled
         }
         return try {
             val articles = articleRepo.getWeeklyFavoritesByDateRangeSync(weekStartMs, weekEndMs)
@@ -153,6 +156,20 @@ class WeeklySummaryService(
 
     fun getLatest() = weeklySummaryRepo.getLatest()
     fun getAll() = weeklySummaryRepo.getAll()
+}
+
+/** The only natural week due under the existing local Monday 03:00 schedule. */
+fun latestDueWeeklySummaryRange(
+    now: Instant = Clock.System.now(),
+    zone: TimeZone = TimeZone.currentSystemDefault(),
+): Pair<Long, Long> {
+    val local = now.toLocalDateTime(zone)
+    var dueMonday = local.date.minus((local.date.dayOfWeek.value - 1).toLong(), DateTimeUnit.DAY)
+    if (local.date == dueMonday && local.time < LocalTime(3, 0)) {
+        dueMonday = dueMonday.minus(7, DateTimeUnit.DAY)
+    }
+    val start = dueMonday.minus(7, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
+    return start to dueMonday.atStartOfDayIn(zone).toEpochMilliseconds() - 1L
 }
 
 internal data class WeeklyMaterial(val id: Long, val title: String, val content: String)

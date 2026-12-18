@@ -54,6 +54,11 @@ class NewsOpportunityStore(db: DailySatoriDatabase) {
         previous.distinct().forEach(q::deleteUnreferencedOpportunitySource)
     }
 
+    internal fun recordSend(identity: String, fingerprint: String?, validate: () -> Unit) = write(validate) {
+        q.deleteOpportunityCheckpoint(identity)
+        if (fingerprint != null) q.insertOpportunityCheckpoint(identity, fingerprint)
+    }
+
     internal fun recordResult(item: NewsOpportunity?, checkpoint: OpportunityCheckpoint, validate: () -> Unit) = write(validate) {
         val previous = q.selectOpportunityItemSources(checkpoint.identity).executeAsList()
         q.deleteOpportunityItems(checkpoint.identity)

@@ -20,6 +20,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.toLocalDateTime
 
 class ArticleAiQueue(
     private val repo: ArticleAiRepository,
@@ -28,6 +32,7 @@ class ArticleAiQueue(
     private val remote: ArticleAiRemote,
     private val schedule: (Long) -> Unit,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val historyEnvironment: () -> Boolean = { true },
 ) : AsyncTaskHandler {
     override val type = AsyncTaskType.article_ai.name
     private val owner = Mutex()
@@ -40,9 +45,20 @@ class ArticleAiQueue(
 
     private fun enqueue(id: Long, mode: ArticleAiMode?, priority: Long, redo: Boolean = false) {
         val wake = repo.transaction {
-            val current = articles.getById(id)?.takeIf { it.source_type == "remote_news" } ?: return@transaction null
-            repo.enqueue(current, mode, priority, redo) ?: return@transaction null
-            if (repo.blocked().isNotEmpty()) null else newWake()
+            val article = articles.getById(id)?.takeIf { it.source_type == "remote_news" } ?: return@transaction null
+            val jobId = repo.enqueue(article, mode, priority, redo) ?: return@transaction null
+            when (repo.blocked()) {
+                "" -> newWake()
+                "wake_unavailable" -> {
+                    val checkedAt = now()
+                    repo.isolateOldAutomatic(checkedAt)
+                    val job = repo.repairJob(jobId)
+                    if (job == null || current(job) == null || remote.config() == null) null
+                    // A newly accepted intent is not a timer retry of a lost wake.
+                    else repairWake(job.id, checkedAt)
+                }
+                else -> null
+            }
         }
         wake?.let(schedule)
     }
@@ -93,10 +109,46 @@ class ArticleAiQueue(
     fun resume() {
         val wake = repo.transaction {
             tasks.reconcileArticleAiWakeups()
+            repo.clearWakeRepair()
             repo.block("")
             newWake()
         }
         schedule(wake)
+    }
+
+    /** One proven-safe job, not permission to release the retained lane all at once. */
+    fun repairUnavailableWake(): Long? = repo.transaction {
+        val checkedAt = now()
+        repo.isolateOldAutomatic(checkedAt)
+        tasks.reconcileArticleAiWakeups()
+        if (repo.blocked() != "wake_unavailable" || tasks.hasUsableArticleAiWakeup() ||
+            repo.wakeRepairCoolingDown(checkedAt)
+        ) return@transaction null
+        val job = repo.repairCandidates(checkedAt).firstOrNull { current(it) != null } ?: return@transaction null
+        if (remote.config() == null) return@transaction null
+
+        repairWake(job.id, checkedAt)
+    }
+
+    private fun repairWake(jobId: Long, checkedAt: Long): Long {
+        repo.isolateRepairBacklog()
+        return newWake().also { wakeId ->
+            repo.recordWakeRepair(wakeId, jobId, checkedAt)
+            repo.block("")
+        }
+    }
+
+    fun ensureEligibleHistoryWake() = repo.transaction {
+        if (repo.blocked().isEmpty() && allowHistoricalWork() && !tasks.hasUsableArticleAiWakeup() &&
+            repo.nextTime()?.let { it <= now() } == true
+        ) newWake() else null
+    }
+
+    private fun allowHistoricalWork(): Boolean {
+        if (!repo.historyEnabled() || !historyEnvironment()) return false
+        val zone = TimeZone.currentSystemDefault()
+        val today = Instant.fromEpochMilliseconds(now()).toLocalDateTime(zone).date.atStartOfDayIn(zone)
+        return repo.historicalAttemptsSince(today.toEpochMilliseconds()) < 6L
     }
 
     private fun newWake() = tasks.enqueueArticleAiWakeup()
@@ -112,16 +164,42 @@ class ArticleAiQueue(
             recovered = true
         }
         if (repo.blocked().isNotEmpty()) return@withLock AsyncTaskExecutionResult.Success()
+        val checkedAt = now()
+        val deadline = repo.rateLimitedUntil()
+        if (deadline > checkedAt) return@withLock AsyncTaskExecutionResult.Yield(deadline - checkedAt)
         val lease = reporter.executionLease
-        if (repo.nextTime()?.let { it <= now() } == true) {
+        repo.repairJobFor(taskId)?.let { id ->
+            return@withLock executeRepair(taskId, id, lease, reporter)
+        }
+        if (repo.nextTime(allowHistoricalWork())?.let { it <= now() } == true) {
             reporter.report(0, 1)
             process(lease)?.let { id ->
                 reporter.report(1, 1, checkpointJson = """{"articleAiJobId":$id}""")
             }
         }
-        val next = repo.nextTime()?.takeIf { repo.blocked().isEmpty() }
-        if (next == null) AsyncTaskExecutionResult.Success() else
-            AsyncTaskExecutionResult.Yield((next - now()).coerceAtLeast(500))
+        nextWakeOutcome()
+    }
+
+    private fun nextWakeOutcome(): AsyncTaskExecutionResult {
+        val next = repo.nextTime(allowHistoricalWork())?.takeIf { repo.blocked().isEmpty() }
+        return if (next == null) AsyncTaskExecutionResult.Success() else
+            AsyncTaskExecutionResult.Yield((maxOf(next, repo.rateLimitedUntil()) - now()).coerceAtLeast(500))
+    }
+
+    private suspend fun executeRepair(
+        taskId: Long, jobId: Long, lease: AsyncTaskExecutionLease?, reporter: AsyncTaskProgressReporter,
+    ): AsyncTaskExecutionResult {
+        try {
+            reporter.report(0, 1)
+            process(lease, repairJobId = jobId)?.let { id ->
+                reporter.report(1, 1, checkpointJson = """{"articleAiJobId":$id}""")
+            }
+        } finally {
+            repo.transaction {
+                if (repo.repairJobFor(taskId) == jobId) repo.clearWakeRepair()
+            }
+        }
+        return nextWakeOutcome()
     }
 
     /**
@@ -155,12 +233,13 @@ class ArticleAiQueue(
         val sourceTitle: String?,
     )
 
-    private suspend fun process(lease: AsyncTaskExecutionLease?): Long? {
+    private suspend fun process(lease: AsyncTaskExecutionLease?, repairJobId: Long? = null): Long? {
         val start = fenced(lease) {
             if (repo.blocked().isNotEmpty()) return@fenced null
             // The reporter may suspend. Select and start in the same transaction so any new
             // manual intent/priority or history pause is respected before the paid boundary.
-            val job = repo.pick(now()) ?: return@fenced null
+            val job = if (repairJobId == null) repo.pick(now(), allowHistoricalWork()) else repo.repairJob(repairJobId)
+            job ?: return@fenced null
             val source = current(job)
             if (source == null) {
                 // Includes an article whose publisher summary arrived after this job was queued: the
@@ -239,15 +318,24 @@ class ArticleAiQueue(
     }
 
     private fun recordFailure(job: Article_ai_job, auditId: Long, error: Exception, usages: List<ArticleAiUsage>) {
-        val status = (error as? AiHttpFailure)?.status
+        val http = error as? AiHttpFailure
+        val status = http?.status
         val invalid = error as? InvalidArticleAiOutput
-        val pause = status in setOf(401, 402, 403, 429)
-        // Do not replay already paid sections; preserve the old complete translation on failure.
-        val retry = status == 503 && job.requests == 0L && usages.isEmpty()
         val code = status?.let { "http_$it" } ?: if (invalid != null) "incomplete" else "request_unknown"
         repo.audit(auditId, code, combinedUsage(usages + listOfNotNull(invalid?.usage)))
-        if (pause) repo.block(code)
-        repo.finish(job, if (retry) "queued" else "failed", code, if (retry) now() + 30_000 else 0)
+        if (status in setOf(401, 402, 403)) repo.block(code)
+        val delay = when (status) {
+            429 -> maxOf(now() + 30_000L, http.retryAtMs ?: 0L).also(repo::deferForRateLimit)
+            503 -> now() + 30_000L
+            else -> 0L
+        }
+        // Retry only a definitive rejection of the first section, never previously paid sections.
+        val retry = usages.isEmpty() && when (status) {
+            429 -> job.requests < 2L
+            503 -> job.requests == 0L
+            else -> false
+        }
+        repo.finish(job, if (retry) "queued" else "failed", code, if (retry) delay else 0)
     }
 
     private fun <T> fenced(lease: AsyncTaskExecutionLease?, block: () -> T): T? =

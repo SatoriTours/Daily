@@ -46,6 +46,8 @@ data class UnifiedNewsSourceItem(
     val content: String = "",
 )
 
+enum class UnifiedNewsGenerationExit { NO_MATERIAL, SUPERSEDED }
+
 data class UnifiedNewsGenerationResult(
     val success: Boolean,
     val status: UnifiedNewsSummaryStatus,
@@ -54,4 +56,5 @@ data class UnifiedNewsGenerationResult(
     val retryable: Boolean? = null,
     /** Congestion deferred the generation: nothing was sent, nothing failed, the retry budget is untouched. */
     val deferred: Boolean = false,
+    val exit: UnifiedNewsGenerationExit? = null,
 )

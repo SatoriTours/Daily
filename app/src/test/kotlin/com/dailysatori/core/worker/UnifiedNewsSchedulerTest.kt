@@ -1,18 +1,28 @@
 package com.dailysatori.core.worker
 
+import android.app.Activity
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
+import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import com.dailysatori.core.task.enqueueUnifiedNewsRefresh
+import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.service.unifiednews.NextUnifiedNewsWindow
 import com.dailysatori.service.unifiednews.UnifiedNewsWindowKey
 import com.dailysatori.service.unifiednews.nextUnifiedNewsWindow
 import com.dailysatori.service.unifiednews.tickDueAtMs
 import com.dailysatori.shared.db.Unified_news_summary
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.Instant
 import org.junit.Before
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -92,6 +102,68 @@ class UnifiedNewsSchedulerTest {
         // covered above).
         assertEquals(1, states(dueName).size)
         assertEquals(1, unfinishedStates(unifiedNewsWindowWorkName(nextUnifiedNewsWindow(now))).size)
+    }
+
+    @Test
+    fun warmReturnsCheckTheLatestWindowWithoutRestartingItsActiveOrFailedChain() = runBlocking {
+        val originalZone = java.util.TimeZone.getDefault()
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+        try {
+            AndroidSqliteDriver(DailySatoriDatabase.Schema, app, null).use { driver ->
+                verifyForegroundChecks(AsyncTaskRepository(DailySatoriDatabase(driver)))
+            }
+        } finally {
+            java.util.TimeZone.setDefault(originalZone)
+        }
+    }
+
+    private suspend fun verifyForegroundChecks(tasks: AsyncTaskRepository) = kotlinx.coroutines.coroutineScope {
+        var now = Instant.parse("2026-12-18T00:30:00Z")
+        val sent = mutableListOf<String>()
+        val scheduler = UnifiedNewsScheduler(app, enqueueOperation = { name, request ->
+            if (name.startsWith("unified-news-due-")) sent += name
+            workManager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request)
+        })
+        val requests = UnifiedNewsForegroundRequests()
+        app.registerActivityLifecycleCallbacks(requests)
+        val screen = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        val checked = Channel<Unit>(Channel.UNLIMITED)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            requests.collect {
+                scheduler.ensureScheduled(now, tasks = tasks)
+                checked.send(Unit)
+            }
+        }
+        try {
+            withTimeout(5_000) { checked.receive() }
+            assertEquals(listOf("unified-news-due-0800-2026-12-18"), sent)
+            assertTrue(checked.tryReceive().isFailure, "cold-start and first foreground must coalesce")
+
+            suspend fun returnToForeground(at: String) {
+                screen.pause().stop()
+                now = Instant.parse(at)
+                screen.restart().resume()
+                withTimeout(5_000) { checked.receive() }
+            }
+            returnToForeground("2026-12-18T12:49:00Z")
+            val evening = "unified-news-due-1800-2026-12-18"
+            assertEquals(listOf("unified-news-due-0800-2026-12-18", evening), sent)
+            val task = enqueueUnifiedNewsRefresh(tasks, true, false, "due",
+                Instant.parse("2026-12-18T10:00:00Z").toEpochMilliseconds(), schedule = {})
+            returnToForeground("2026-12-18T12:50:00Z")
+            assertEquals(1, sent.count { it == evening }, "an active chain owns this window")
+            check(tasks.claimForRun(task.taskId, "generation", Long.MAX_VALUE))
+            tasks.finishFailure(task.taskId, "offline", "offline")
+            returnToForeground("2026-12-18T12:51:00Z")
+            assertEquals(1, sent.count { it == evening }, "returning to the foreground is not a retry policy")
+            returnToForeground("2026-12-18T13:10:00Z")
+            assertEquals("unified-news-due-2100-2026-12-18", sent.last())
+            assertEquals(3, sent.size)
+        } finally {
+            job.cancel()
+            screen.pause().stop().destroy()
+            app.unregisterActivityLifecycleCallbacks(requests)
+        }
     }
 
     @Test

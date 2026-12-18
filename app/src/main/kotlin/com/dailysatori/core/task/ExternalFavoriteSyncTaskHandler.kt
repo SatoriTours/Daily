@@ -66,11 +66,15 @@ class ExternalFavoriteSyncTaskHandler(
                     checkpointJson = externalFavoriteSyncCheckpointJson(progress),
                 )
             }
+            val progress = finalProgress
+            if (progress == null || progress.phase != "complete") {
+                return AsyncTaskExecutionResult.Success(EXTERNAL_FAVORITE_SKIPPED_RECEIPT)
+            }
             articleProcessingScheduler.enqueueResume()
-            if (finalProgress != null && syncService.hasPendingOrganization(payload.sourceId)) {
+            if (syncService.hasPendingOrganization(payload.sourceId)) {
                 syncScheduler.enqueueOrganization(payload.sourceId)
             }
-            if (mode == FavoriteSyncMode.sync && finalProgress?.latestComplete == true && finalProgress?.historyComplete == false) {
+            if (mode == FavoriteSyncMode.sync && progress.latestComplete && !progress.historyComplete) {
                 syncScheduler.enqueueHistoryBatch(payload.sourceId, payload.automatic)
             }
             AsyncTaskExecutionResult.Success()
@@ -79,7 +83,7 @@ class ExternalFavoriteSyncTaskHandler(
         } catch (error: com.dailysatori.service.contentsource.SyncOwnership.Lost) {
             // The source changed under this run: its old 401/429 belongs to no current task, so it is
             // neither reported as a failure nor scheduled for retry. The run simply ends.
-            AsyncTaskExecutionResult.Success()
+            AsyncTaskExecutionResult.Success(EXTERNAL_FAVORITE_SKIPPED_RECEIPT)
         } catch (error: Exception) {
             externalFavoriteSyncFailureResult(error)
                 ?: AsyncTaskExecutionResult.RetryableFailure(
@@ -92,6 +96,8 @@ class ExternalFavoriteSyncTaskHandler(
         const val TYPE = "external_favorite_sync"
     }
 }
+
+internal const val EXTERNAL_FAVORITE_SKIPPED_RECEIPT = """{"outcome":"skipped"}"""
 
 /**
  * Classification of one failed content-source sync, by the provider-neutral base types: the private RSS

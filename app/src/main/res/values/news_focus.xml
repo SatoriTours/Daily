@@ -42,6 +42,9 @@
     <string name="news_focus_history">选择日期</string>
     <string name="news_focus_news_count">%1$s · %2$d 条来源</string>
     <string name="news_focus_updated">%1$s · 更新于 %2$s</string>
+    <string name="news_focus_briefing_updated_today">更新于 今天 %1$s</string>
+    <string name="news_focus_briefing_updated_date">更新于 %1$s</string>
+    <string name="news_focus_new_content">有新内容 · 查看</string>
     <string name="news_focus_source">来源：%1$s</string>
     <string name="news_focus_read_article">阅读新闻 →</string>
     <string name="news_focus_related">关联机会 %1$d</string>

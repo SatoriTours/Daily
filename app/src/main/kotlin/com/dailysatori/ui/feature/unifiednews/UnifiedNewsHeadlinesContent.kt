@@ -2,6 +2,7 @@ package com.dailysatori.ui.feature.unifiednews
 
 import com.dailysatori.core.diagnostics.performanceContent
 import com.dailysatori.service.diagnostics.PerformanceResult
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -33,7 +35,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -43,6 +47,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.datetime.Clock
 import com.dailysatori.DailySatoriApplication
 import com.dailysatori.R
 import com.dailysatori.shared.db.Unified_news_source
@@ -59,59 +66,139 @@ internal fun UnifiedNewsHeadlinesContent(
     onBriefing: (Long) -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as? DailySatoriApplication
+    val searching = state.searchQuery.isNotBlank()
     val summaries = filteredUnifiedNewsSummaries(state.summaries, state.sourcesBySummaryId, state.searchQuery)
     val summary = latestHeadlinesSummary(state.summaries, state.lastSuccessfulSummary)
-    val loaded = if (state.searchQuery.isBlank()) state.initialSummariesLoaded else state.historyLoaded && state.historySourcesLoaded
-    val headlineSummaries = if (state.searchQuery.isBlank()) listOfNotNull(summary) else summaries.filter { it.content.isNotBlank() }
+    val readingSummary = if (searching) null else state.displayedHeadline
+        ?: summary.takeUnless { state.citationReadFailed }
+    val loaded = if (!searching) state.initialSummariesLoaded else state.historyLoaded && state.historySourcesLoaded
+    val headlineSummaries = if (!searching) listOfNotNull(readingSummary) else summaries.filter { it.content.isNotBlank() }
     val articleSummariesBySource = remember(state.articleIdsByNewsSource, state.articleSummariesById) {
         state.articleIdsByNewsSource.mapNotNull { (sourceId, articleId) ->
             state.articleSummariesById[articleId]?.let { sourceId to it }
         }.toMap()
     }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     LaunchedEffect(state.scrollToTopRequestKey) {
-        if (state.scrollToTopRequestKey > 0) listState.animateScrollToItem(0)
+        if (state.scrollToTopRequestKey > 0) listState.scrollToItem(0)
     }
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().drawWithContent {
-            drawContent()
-            if (headlineSummaries.isNotEmpty() || loaded) app?.onFirstBusinessFrame()
-        }.performanceContent(when {
-            headlineSummaries.isNotEmpty() -> PerformanceResult.OK
-            loaded -> PerformanceResult.EMPTY
-            else -> null
-        }),
-        contentPadding = PaddingValues(start = Spacing.m, end = Spacing.m, top = Spacing.xs, bottom = Height.navBar + Spacing.xxl),
-        verticalArrangement = Arrangement.spacedBy(Spacing.m),
-    ) {
-        items(headlineSummaries, key = { "headlines-" + it.id }) { entry ->
-            val sources = state.sourcesBySummaryId[entry.id].orEmpty()
-            LaunchedEffect(entry.id, sources) { viewModel.prepareBriefingArticles(sources) }
-            val digest = remember(entry.content, sources, articleSummariesBySource, state.searchQuery) {
-                dailyHeadlineDigest(entry, sources, articleSummariesBySource, state.searchQuery)
+    LaunchedEffect(listState, searching) {
+        if (searching) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+            .distinctUntilChanged()
+            .collect { away -> viewModel.setHeadlineReadingAwayFromTop(away) }
+    }
+    val pending = state.pendingHeadline?.takeIf { !searching && it.content.isNotBlank() }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().drawWithContent {
+                drawContent()
+                if (headlineSummaries.isNotEmpty() || loaded) app?.onFirstBusinessFrame()
+            }.performanceContent(when {
+                headlineSummaries.isNotEmpty() -> PerformanceResult.OK
+                loaded -> PerformanceResult.EMPTY
+                else -> null
+            }),
+            contentPadding = PaddingValues(start = Spacing.m, end = Spacing.m, top = Spacing.xs, bottom = Height.navBar + Spacing.xxl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.m),
+        ) {
+            items(headlineSummaries, key = { "headlines-" + it.id }) { entry ->
+                val sources = if (searching) state.sourcesBySummaryId[entry.id].orEmpty()
+                else if (state.displayedHeadline != null) state.displayedHeadlineSources
+                else state.sourcesBySummaryId[entry.id].orEmpty()
+                LaunchedEffect(entry.id, sources) { viewModel.prepareBriefingArticles(sources) }
+                val digest = remember(entry.content, sources, articleSummariesBySource, state.searchQuery) {
+                    dailyHeadlineDigest(entry, sources, articleSummariesBySource, state.searchQuery)
+                }
+                Column(Modifier.fillMaxWidth()) {
+                    if (!searching) HeadlineUpdatedMeta(entry)
+                    HeadlineDigestBody(
+                        entry = entry,
+                        digest = digest,
+                        query = state.searchQuery,
+                        onBriefing = { onBriefing(entry.id) },
+                        onSourceClick = viewModel::openCitation,
+                        onCitationClick = { citation -> headlineCitationSource(sources, citation)?.let(viewModel::openCitation) },
+                    )
+                }
             }
-            HeadlineDigestBody(
-                entry = entry,
-                digest = digest,
-                query = state.searchQuery,
-                onBriefing = { onBriefing(entry.id) },
-                onSourceClick = viewModel::openCitation,
-                onCitationClick = { citation -> sources.firstOrNull { it.ref_key == citation }?.let(viewModel::openCitation) },
+            if (headlineSummaries.isEmpty() && loaded) item(key = "headlines-empty") {
+                Column(
+                    Modifier.padding(horizontal = Spacing.xs, vertical = Spacing.m),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.s),
+                ) {
+                    Text(stringResource(R.string.news_focus_empty), style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        stringResource(R.string.news_focus_empty_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (pending != null) {
+            HeadlineNewContentButton(
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = Spacing.s),
+                onClick = {
+                    scope.launch {
+                        listState.scrollToItem(0)
+                        viewModel.applyPendingHeadline()
+                    }
+                },
             )
         }
-        if (headlineSummaries.isEmpty() && loaded) item(key = "headlines-empty") {
-            Column(
-                Modifier.padding(horizontal = Spacing.xs, vertical = Spacing.m),
-                verticalArrangement = Arrangement.spacedBy(Spacing.s),
-            ) {
-                Text(stringResource(R.string.news_focus_empty), style = MaterialTheme.typography.titleLarge)
-                Text(
-                    stringResource(R.string.news_focus_empty_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    }
+}
+
+internal fun headlineCitationSource(
+    sources: List<Unified_news_source>,
+    citation: String,
+): Unified_news_source? = sources.firstOrNull { it.ref_key == citation }
+
+@Composable
+internal fun HeadlineUpdatedMeta(
+    summary: Unified_news_summary,
+    nowMs: Long = Clock.System.now().toEpochMilliseconds(),
+) {
+    if (summary.content.isBlank()) return
+    val timestamp = summary.generated_at?.takeIf { it > 0L } ?: summary.updated_at.takeIf { it > 0L } ?: return
+    val label = headlineUpdatedLabel(timestamp, nowMs) ?: return
+    val text = if (label.sameDay) {
+        stringResource(R.string.news_focus_briefing_updated_today, label.clock)
+    } else {
+        stringResource(R.string.news_focus_briefing_updated_date, label.dateClock)
+    }
+    Text(
+        text = text,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xs).padding(bottom = Spacing.xs),
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+internal fun HeadlineNewContentButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.heightIn(min = Height.touchTarget).clip(RoundedCornerShape(Radius.circular))
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(Radius.circular),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        border = BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outline),
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = Height.touchTarget).padding(horizontal = Spacing.m),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.news_focus_new_content),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }

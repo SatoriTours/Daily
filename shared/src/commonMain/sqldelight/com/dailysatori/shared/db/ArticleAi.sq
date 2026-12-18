@@ -115,6 +115,31 @@ SELECT * FROM article_ai_job WHERE state = 'queued' AND (priority > 1 OR :histor
 AND not_before <= :now
 ORDER BY priority DESC, id ASC LIMIT 1;
 
+isolateOldAutomaticArticleAiJobs:
+UPDATE article_ai_job SET priority = 1
+WHERE state = 'queued' AND priority = 2
+AND article_id IN (SELECT id FROM article WHERE created_at < :oldBefore);
+
+isolateLargeAutomaticArticleAiBacklog:
+UPDATE article_ai_job SET priority = 1
+WHERE state = 'queued' AND priority = 2
+AND id NOT IN (
+  SELECT id FROM article_ai_job WHERE state = 'queued' AND priority = 2 ORDER BY id DESC LIMIT 16
+);
+
+articleAiRepairCandidates:
+SELECT j.* FROM article_ai_job j JOIN article a ON a.id = j.article_id
+WHERE j.state = 'queued' AND j.requests = 0 AND j.priority > 1 AND j.not_before <= :now
+AND (j.priority >= 3 OR a.created_at >= :freshSince)
+ORDER BY j.priority DESC, j.id DESC LIMIT 16;
+
+articleAiJobForRepair:
+SELECT * FROM article_ai_job WHERE id = ? AND state = 'queued' AND requests = 0 AND priority > 1;
+
+articleAiHistoricalAttemptsSince:
+SELECT count(*) FROM article_ai_attempt a JOIN article_ai_job j ON j.id = a.job_id
+WHERE j.priority = 1 AND a.started_at >= :dayStart;
+
 articleAiNextTime:
 SELECT MIN(not_before) FROM article_ai_job WHERE state = 'queued' AND (priority > 1 OR :historyEnabled = 1);
 

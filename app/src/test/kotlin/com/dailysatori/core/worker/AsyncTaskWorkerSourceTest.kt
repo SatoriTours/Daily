@@ -13,6 +13,14 @@ class AsyncTaskWorkerSourceTest {
     }
 
     @Test
+    fun articleAiAndOpportunityWaitForNetworkBeforeClaimingAnAttempt() {
+        for (type in listOf("article_ai", "news_opportunity_analysis")) {
+            val constraints = buildAsyncTaskWorkRequest(1L, type).workSpec.constraints
+            assertEquals(androidx.work.NetworkType.CONNECTED, constraints.requiredNetworkType, type)
+        }
+    }
+
+    @Test
     fun genericWorkerWritesTaskLifecycleLogs() {
         val source = File("src/main/kotlin/com/dailysatori/core/worker/AsyncTaskWorker.kt").readText()
 

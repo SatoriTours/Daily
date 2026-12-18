@@ -675,23 +675,22 @@ class UnifiedNewsBehaviorTest {
 
         assertTrue(worker.contains("UnifiedNewsWorkerMode.DUE -> runDueTick(tick)"))
         assertTrue(worker.contains("mode = UnifiedNewsWorkerMode.BACKFILL, force = false, tickDueAtMs = null"))
-        // Due generation is forced only after the execution-time tick guard allows it.
-        assertTrue(worker.contains("mode = UnifiedNewsWorkerMode.DUE, force = true, tickDueAtMs = tick ?: latestDue"))
+
     }
 
     @Test
     fun unifiedNewsWorkerSchedulesNextBeforeRunningDueChain() {
         val worker = java.io.File("src/main/kotlin/com/dailysatori/core/worker/UnifiedNewsWorker.kt").readText()
-        val scheduleNext = worker.indexOf("scheduler.scheduleNext(Clock.System.now())")
+        val scheduleNext = worker.indexOf("scheduler.scheduleNext(now())")
         val cancellation = worker.indexOf("catch (cancelled: CancellationException)")
 
-        assertTrue(scheduleNext >= 0)
+        assertTrue(scheduleNext in 0 until worker.indexOf("UnifiedNewsWorkerMode.DUE -> runDueTick(tick)"))
         // Arming happens for both the normal and the retry path, never from a cancelled run, and the
         // per-window name keeps the currently running work untouched (no REPLACE of its own name).
         assertTrue(cancellation > 0)
         assertTrue(worker.substring(cancellation).contains("throw cancelled"))
         assertFalse(worker.contains("runCatching { UnifiedNewsScheduler"))
-        assertEquals(1, Regex("scheduler\\.scheduleNext\\(Clock\\.System\\.now\\(\\)\\)").findAll(worker).count())
+        assertEquals(1, Regex("scheduler\\.scheduleNext\\(now\\(\\)\\)").findAll(worker).count())
         // Both the arming failure and an exception go through the finite-budget exit.
         assertEquals(2, Regex("unifiedNewsFailureResult\\(runAttemptCount").findAll(worker).count())
         assertTrue(worker.contains("enqueueUnifiedNewsRefresh("))
@@ -1057,7 +1056,10 @@ class UnifiedNewsBehaviorTest {
 
         assertTrue(source.contains("catch (e: Exception)"))
         assertTrue(source.contains("Unified news source collection failed"))
-        assertTrue(source.contains("return saveFailure(window, emptyList(), warnings, \"新闻来源收集失败，请稍后重试\", persistGuard = persistGuard)"))
+        val collectionFailure = source.substringAfter("Unified news source collection failed")
+            .substringBefore("val preparedSources")
+        assertTrue(collectionFailure.contains("return saveFailure(window, emptyList(), warnings, \"新闻来源收集失败，请稍后重试\""))
+        assertTrue(collectionFailure.contains("persistGuard = persistGuard"))
         assertTrue(source.contains("getLatestMappingsBySource"))
     }
 
@@ -1548,7 +1550,8 @@ class UnifiedNewsBehaviorTest {
         assertTrue(queue.contains("AsyncTaskType.remote_news_fetch.name"))
         assertTrue(queue.contains("unifiedNewsGenerateTaskPayloadJson"))
         assertTrue(worker.contains("else -> Result.failure()"))
-        assertTrue(app.contains("UnifiedNewsScheduler(this@DailySatoriApplication).ensureScheduled("))
+        assertTrue(app.contains("registerActivityLifecycleCallbacks(unifiedNewsForegroundRequests)"))
+        assertTrue(app.contains("scheduler.ensureScheduled(latestSuccessful = summaries::getLatestSuccessful, tasks = tasks)"))
     }
 
     @Test

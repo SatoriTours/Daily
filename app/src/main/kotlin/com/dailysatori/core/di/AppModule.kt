@@ -111,10 +111,19 @@ val appModule: Module = module {
     single { ArticleCoverDownloadTaskHandler(get()) }
     single { ArticleMemoryExtractTaskHandler(get(), get()) }
     single { RemoteArticleReprocessTaskHandler(get(), get()) }
-    single { com.dailysatori.service.articleai.ArticleAiQueue(get(), get(), get(), get(), get<AsyncTaskScheduler>()::enqueue) }
+    single {
+        val context = androidContext()
+        com.dailysatori.service.articleai.ArticleAiQueue(
+            get(), get(), get(), get(), get<AsyncTaskScheduler>()::enqueue,
+            historyEnvironment = { com.dailysatori.core.worker.allowsBackgroundHistory(context) },
+        )
+    }
     single { ArticlePostProcessingScheduler(androidContext(), get()) }
     single { ExternalFavoriteSyncTaskHandler(get(), get(), get()) }
-    single { ExternalFavoriteOrganizeTaskHandler(get(), get(), get(), get(), get()) }
+    single {
+        ExternalFavoriteOrganizeTaskHandler(get(), get(), get(), get(), get(),
+            get<com.dailysatori.data.repository.AsyncTaskRepository>()::hasRunningLease)
+    }
     single { BookViewpointGenerateTaskHandler(get(), get(), get()) }
     single { com.dailysatori.core.task.RemoteArticleSyncCoordinator() }
     single {
@@ -126,6 +135,7 @@ val appModule: Module = module {
             get<com.dailysatori.service.contentsource.ContentSourceLinkService>(),
             get<com.dailysatori.service.remotenews.RemoteNewsApiSyncService>(),
             xTimelineSyncService = get(),
+            onRssSuccess = com.dailysatori.core.worker.RemoteContentFreshness(get())::succeeded,
         )
     }
     single { UnifiedNewsArticleQueue(get(), get(), get(), get(), get(), get<AsyncTaskScheduler>()::enqueue) }

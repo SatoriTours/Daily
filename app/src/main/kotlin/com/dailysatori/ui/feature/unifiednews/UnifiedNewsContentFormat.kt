@@ -1,5 +1,9 @@
 package com.dailysatori.ui.feature.unifiednews
 
+import kotlinx.datetime.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+
 private val LeadingUnifiedNewsTitleRegex = Regex("""^\s*#\s*今日统一新闻总结[^\n]*\n+""")
 private val CitationTokenRegex = Regex("""\[([RCDFH]\d+)](?!\()""")
 private val UnifiedNewsCitationRegex = Regex("""\[([RCDFH]\d+)]""")
@@ -82,6 +86,30 @@ fun unifiedNewsSummaryTimeLabel(summaryDate: String, windowKey: String): String 
     "2100" -> "$summaryDate 21:00"
     "final" -> "$summaryDate 全天"
     else -> "$summaryDate $windowKey"
+}
+
+internal data class HeadlineUpdatedLabel(
+    val sameDay: Boolean,
+    val clock: String,
+    val dateClock: String,
+)
+
+internal fun headlineUpdatedLabel(
+    timestampMs: Long?,
+    nowMs: Long,
+    timeZone: TimeZone = TimeZone.currentSystemDefault(),
+): HeadlineUpdatedLabel? {
+    if (timestampMs == null || timestampMs <= 0L) return null
+    val time = Instant.fromEpochMilliseconds(timestampMs).toLocalDateTime(timeZone)
+    val now = Instant.fromEpochMilliseconds(nowMs).toLocalDateTime(timeZone)
+    fun two(value: Int) = value.toString().padStart(2, '0')
+    val clock = two(time.hour) + ":" + two(time.minute)
+    val dateClock = if (time.year == now.year) {
+        two(time.monthNumber) + "-" + two(time.dayOfMonth) + " " + clock
+    } else {
+        time.year.toString() + "-" + two(time.monthNumber) + "-" + two(time.dayOfMonth) + " " + clock
+    }
+    return HeadlineUpdatedLabel(time.date == now.date, clock, dateClock)
 }
 
 fun unifiedNewsSummaryTitle(summaryDate: String): String {

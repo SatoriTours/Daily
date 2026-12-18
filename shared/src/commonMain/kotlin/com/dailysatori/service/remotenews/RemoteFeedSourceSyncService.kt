@@ -119,12 +119,13 @@ class RemoteFeedSourceSyncService(
         historyBudget: RemoteFeedHistoryBudget = RemoteFeedHistoryBudget(),
         /** Required: the configuration this run writes, taken once at the task root. */
         owner: com.dailysatori.service.contentsource.SyncOwnership,
+        allowHistory: Boolean = true,
     ): RemoteFeedSyncOutcome = RemoteFeedRun(
         stateRepo = stateRepo,
         articleSync = articleSync,
         remoteNews = remoteNews,
-        historyImport = historyImport,
-        historyPolicy = historyPolicy,
+        historyImport = historyImport.takeIf { allowHistory },
+        historyPolicy = historyPolicy.takeIf { allowHistory },
         historyBudget = historyBudget,
         remoteSourceId = remoteSourceId,
         entryUrl = entryUrl.trim(),

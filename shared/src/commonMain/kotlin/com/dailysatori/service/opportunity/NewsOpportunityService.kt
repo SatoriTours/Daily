@@ -4,7 +4,10 @@ import com.dailysatori.service.diagnostics.DiagnosticCode
 import com.dailysatori.service.diagnostics.DiagnosticLevel
 import com.dailysatori.service.diagnostics.DiagnosticLog
 import com.dailysatori.service.diagnostics.DiagnosticSource
+import com.dailysatori.service.ai.AiHttpFailure
 import com.dailysatori.service.ai.AiQueueWaitTimeout
+import com.dailysatori.service.ai.AiRequestObserver
+import com.dailysatori.service.ai.monotonicElapsed
 import com.dailysatori.service.ai.withAiCallDeadline
 import com.dailysatori.service.externalfavorites.sha256Hex
 import kotlinx.coroutines.CancellationException
@@ -87,6 +90,7 @@ class NewsOpportunityService(
 
     suspend fun analyze(
         automatic: Boolean = false,
+        slice: OpportunityAnalysisSlice? = null,
         onProgress: suspend (Int, Int, String) -> Unit = { _, _, _ -> },
     ): OpportunityAnalysisOutcome = analysisExecution.withLock {
         val initial = stateLock.withLock begin@{
@@ -103,13 +107,19 @@ class NewsOpportunityService(
         val (snapshot, batch) = initial
         try {
             check((candidateSource == null && batch.pending.isEmpty()) || snapshot.focus.isNotBlank() || !snapshot.thoughts.isNullOrBlank())
-            val current = loadCandidates(snapshot)
-            stateLock.withLock {
+            val current = if (slice?.resumeCandidates == true) stateLock.withLock {
+                if (archive.lastError != null) commitAnalysisState(snapshot, archive.copy(lastError = null))
+                snapshot
+            } else loadCandidates(snapshot)
+            val committed = stateLock.withLock {
                 checkAnalysisContext(current)
                 batch.pending = pendingArticles(current)
                 publishUpdating(batch.progress(), current)
+                slice?.inFlightFingerprint?.let { hasCommittedCandidate(current, it) }
             }
-            val outcome = analyzePending(current, batch, onProgress)
+            // Reconcile even if the lost progress update was for the last article.
+            if (committed != null) slice?.onReconcile?.invoke(committed)
+            val outcome = analyzePending(current, batch, slice, onProgress)
             stateLock.withLock {
                 checkAnalysisContext(current)
                 _state.value = buildState(current)
@@ -133,6 +143,7 @@ class NewsOpportunityService(
     private suspend fun analyzePending(
         snapshot: AnalysisContext,
         batch: AnalysisBatch,
+        slice: OpportunityAnalysisSlice?,
         onProgress: suspend (Int, Int, String) -> Unit,
     ): OpportunityAnalysisOutcome {
         var quoteFailure: NewsOpportunityAnalysisException? = null
@@ -140,11 +151,21 @@ class NewsOpportunityService(
         var consecutiveNetworkFailures = 0
         var deferred = 0
         val total = batch.pending.size
+        val elapsed = monotonicElapsed()
+        var visited = 0
         for (article in batch.pending) {
-            onProgress(batch.completed, total, "正在分析第 ${batch.completed + 1}/$total 篇新闻")
+            if (slice != null && (visited >= SLICE_MAX_ARTICLES ||
+                    (visited > 0 && elapsed() + analysisTimeoutMs > SLICE_MAX_MS))) break
+            visited++
+            val onArticleStart = slice?.onArticleStart
+            if (onArticleStart != null) {
+                onArticleStart(batch.completed, total, article.fingerprint(snapshot.version))
+            } else {
+                onProgress(batch.completed, total, "正在分析第 ${batch.completed + 1}/$total 篇新闻")
+            }
             stateLock.withLock { checkAnalysisContext(snapshot) }
             try {
-                val draft = analyzeArticle(article, snapshot)
+                val draft = if (slice == null) analyzeArticle(article, snapshot) else analyzeFenced(article, snapshot, slice)
                 stateLock.withLock {
                     commitResult(article, snapshot, draft)
                     batch.completed++
@@ -172,8 +193,53 @@ class NewsOpportunityService(
         // Completed articles are durable, so a retry only analyzes remaining work.
         quoteFailure?.let { throw it }
         networkFailure?.let { throw it }
-        return OpportunityAnalysisOutcome(batch.completed, deferred)
+        val remaining = total - visited
+        if (slice != null && deferred == 0 && remaining == 0 &&
+            stateLock.withLock { analysisArticles().any { hasUnconfirmedSend(it, snapshot) } }
+        ) throw NewsOpportunityAnalysisException(OpportunityFailureReason.REQUEST_UNCERTAIN)
+        return OpportunityAnalysisOutcome(batch.completed, deferred, remaining)
     }
+
+    private suspend fun analyzeFenced(
+        article: ReadNewsArticle, context: AnalysisContext, slice: OpportunityAnalysisSlice,
+    ): OpportunityDraft? {
+        var sends = 0
+        try {
+            return withContext(AiRequestObserver(state = {}, beforeSend = {
+                slice.beforeSend()
+                if (sends == 0) rememberSend(article, context, SEND_MARKER + article.fingerprint(context.version))
+                sends++
+            })) { analyzeArticle(article, context) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (error is AiHttpFailure && error.status in setOf(400, 401, 402, 403, 429)) {
+                if (sends == 1) rememberSend(article, context, null)
+                if (sends <= 1) throw error
+            }
+            if (sends > 0) throw NewsOpportunityAnalysisException(OpportunityFailureReason.REQUEST_UNCERTAIN, error)
+            throw error
+        }
+    }
+
+    private suspend fun rememberSend(article: ReadNewsArticle, context: AnalysisContext, fingerprint: String?) =
+        stateLock.withLock {
+            checkAnalysisContext(context)
+            val identity = article.identity()
+            store.recordSend(identity, fingerprint) { verifyAnalysisContext(context) }
+            replaceArchive(archive.copy(checkpoints = archive.checkpoints.filterNot { it.identity == identity } +
+                listOfNotNull(fingerprint?.let { OpportunityCheckpoint(identity, it) })))
+        }
+
+    private fun hasCommittedCandidate(context: AnalysisContext, fingerprint: String): Boolean {
+        val receipt = archive.checkpoints.firstOrNull { it.fingerprint == fingerprint } ?: return false
+        return analysisArticles().any { it.identity() == receipt.identity && it.fingerprint(context.version) == fingerprint }
+    }
+
+    private fun hasUnconfirmedSend(article: ReadNewsArticle, context: AnalysisContext): Boolean =
+        archive.checkpoints.any {
+            it.identity == article.identity() && it.fingerprint == SEND_MARKER + article.fingerprint(context.version)
+        }
 
     private suspend fun recordFailure(error: Exception, batch: AnalysisBatch): NewsOpportunityAnalysisException {
         currentCoroutineContext().ensureActive()
@@ -313,7 +379,9 @@ class NewsOpportunityService(
     private fun pendingArticles(context: AnalysisContext): List<ReadNewsArticle> {
         val checkpoints = archive.checkpoints.associate { it.identity to it.fingerprint }
         val pending = analysisArticles().filter { article ->
-            article.content.isNotBlank() && checkpoints[article.identity()] != article.fingerprint(context.version)
+            val fingerprint = article.fingerprint(context.version)
+            val checkpoint = checkpoints[article.identity()]
+            article.content.isNotBlank() && checkpoint != fingerprint && checkpoint != SEND_MARKER + fingerprint
         }
         val regularIds = (archive.candidates + archive.articles).map { it.identity() }.toSet()
         // Retained recommendations may no longer belong to the latest candidate window.
@@ -387,6 +455,9 @@ class NewsOpportunityService(
 
     private companion object {
         const val ANALYSIS_VERSION = "v5"
+        const val SEND_MARKER = "sent:"
+        const val SLICE_MAX_ARTICLES = 3
+        const val SLICE_MAX_MS = 180_000L
         const val AUTO_REFRESH_INTERVAL = 30 * 60 * 1_000L
         const val MAX_CANDIDATES = 20
         /** A batch stops early only when the service looks unreachable, not on a single bad article. */

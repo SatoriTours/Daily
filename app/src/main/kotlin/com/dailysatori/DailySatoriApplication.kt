@@ -11,12 +11,15 @@ import com.dailysatori.di.sharedModule
 import com.dailysatori.core.service.I18nInitializer
 import com.dailysatori.core.service.WebServerService
 import com.dailysatori.core.worker.ArticleProcessingScheduler
+import com.dailysatori.core.worker.AsyncTaskHealthScheduler
 import com.dailysatori.core.worker.AsyncTaskScheduler
 import com.dailysatori.core.worker.BackupScheduler
 import com.dailysatori.core.worker.DiaryThoughtScheduler
 import com.dailysatori.core.worker.ExternalFavoriteSyncScheduler
+import com.dailysatori.core.worker.UnifiedNewsForegroundRequests
 import com.dailysatori.core.worker.UnifiedNewsScheduler
 import com.dailysatori.core.worker.WeeklySummaryScheduler
+import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.data.repository.UnifiedNewsSummaryRepository
 import com.dailysatori.data.repository.SettingRepository
@@ -25,6 +28,7 @@ import com.dailysatori.service.diagnostics.DiagnosticLog
 import com.dailysatori.service.diagnostics.DiagnosticSource
 import com.dailysatori.service.diagnostics.DiagnosticCode
 import com.dailysatori.ui.feature.settings.SettingsViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +46,8 @@ import org.koin.java.KoinJavaComponent.get
 open class DailySatoriApplication : Application() {
     internal val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val firstBusinessFrame = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val unifiedNewsForegroundRequests = UnifiedNewsForegroundRequests()
+    internal val isInForeground: Boolean get() = unifiedNewsForegroundRequests.isInForeground
 
     /** Schedulers and the debug web server must not compete with the first home frame. */
     fun onFirstBusinessFrame() {
@@ -71,6 +77,7 @@ open class DailySatoriApplication : Application() {
         // The launcher/export process must remain usable even when DI, SQLite or workers crash.
         if (isDiagnosticProcess()) return
         DiagnosticRuntime.initialize(this)
+        registerActivityLifecycleCallbacks(unifiedNewsForegroundRequests)
         startup.start()
         applicationScope.launch {
             startup.state.first { it == StartupState.Ready }
@@ -177,7 +184,7 @@ open class DailySatoriApplication : Application() {
                 ),
             )
         }
-        get<AsyncTaskScheduler>(AsyncTaskScheduler::class.java).recoverAndEnqueueRunnable()
+        AsyncTaskHealthScheduler(this).ensurePeriodic()
         com.dailysatori.service.assistant.data.AssistantFeatureIndex(
             get<app.cash.sqldelight.db.SqlDriver>(app.cash.sqldelight.db.SqlDriver::class.java)
         ).start(applicationScope)
@@ -189,21 +196,30 @@ open class DailySatoriApplication : Application() {
         get<com.dailysatori.service.diary.DiaryThreadSummaryCoordinator>(
             com.dailysatori.service.diary.DiaryThreadSummaryCoordinator::class.java,
         ).start(applicationScope) { get<AsyncTaskScheduler>(AsyncTaskScheduler::class.java).enqueue(it) }
-        get<ExternalFavoriteSyncScheduler>(ExternalFavoriteSyncScheduler::class.java).recover()
         get<ArticleProcessingScheduler>(ArticleProcessingScheduler::class.java).enqueueResume()
-        // Suspends on the WorkManager enqueue result; a failed arming is recorded and repaired on
-        // the next process start instead of being treated as scheduled.
-        applicationScope.launch {
-            UnifiedNewsScheduler(this@DailySatoriApplication).ensureScheduled(
-                latestSuccessful = {
-                    get<UnifiedNewsSummaryRepository>(UnifiedNewsSummaryRepository::class.java).getLatestSuccessful()
-                },
-            )
-        }
+        applicationScope.launch { checkUnifiedNewsOnForeground() }
         get<ExternalFavoriteSyncScheduler>(ExternalFavoriteSyncScheduler::class.java).enqueuePeriodic(
             get<ExternalFavoriteSourceRepository>(ExternalFavoriteSourceRepository::class.java).getEnabled(),
         )
         WeeklySummaryScheduler(this).ensureScheduled()
+    }
+
+    private suspend fun checkUnifiedNewsOnForeground() {
+        val scheduler = UnifiedNewsScheduler(this)
+        val summaries = get<UnifiedNewsSummaryRepository>(UnifiedNewsSummaryRepository::class.java)
+        val tasks = get<AsyncTaskRepository>(AsyncTaskRepository::class.java)
+        unifiedNewsForegroundRequests.collect { foreground ->
+            try {
+                if (!backgroundHeld()) {
+                    AsyncTaskHealthScheduler(this).request(foreground = foreground)
+                    scheduler.ensureScheduled(latestSuccessful = summaries::getLatestSuccessful, tasks = tasks)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                com.dailysatori.core.diagnostics.SafeAndroidLog.w("DailySatoriStartup", "News scheduling deferred", error)
+            }
+        }
     }
 
     private companion object {

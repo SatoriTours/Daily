@@ -5,6 +5,7 @@ import com.dailysatori.service.asynctask.AsyncTaskListItem
 import com.dailysatori.service.asynctask.AsyncTaskType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -119,6 +120,20 @@ class TaskCenterArticleAiActivityTest {
     }
 
     @Test
+    fun pendingGroupsOnlyTheSameSourceAndErrorAndDropsSupersededRows() {
+        fun failed(id: Long, source: Int, code: String = "timeout") =
+            task(id, type = "remote_article_sync", updatedAt = now + id).copy(
+                payloadJson = """{"sourceId":$source}""", lastErrorCode = code,
+            )
+        val page = taskCenterPendingPage(
+            listOf(failed(1, 3), failed(2, 3), failed(3, 4), failed(4, 3, "superseded_window")),
+            emptyList(), emptySet(), setOf("failed"), null, 20,
+        )
+        assertEquals(2, page.total)
+        assertEquals(listOf(3L, 2L), page.items.map { (it as TaskCenterPendingItem.Task).item.id })
+    }
+
+    @Test
     fun pendingFiltersApplyBeforeThePageBoundary() {
         val failures = listOf(ArticleAiFailureUi(1, 10, "A", "http_500", now))
         val attention = listOf(task(2, updatedAt = now - 1), task(3, updatedAt = now - 2))
@@ -134,6 +149,33 @@ class TaskCenterArticleAiActivityTest {
         assertEquals(3, page.total)
         assertEquals(2, page.items.size)
         assertTrue(page.items.first() is TaskCenterPendingItem.ArticleFailure)
+    }
+
+    @Test
+    fun recordedExecutionIncludesYieldedRoundButNotItsWait() {
+        val log = """
+            2026-12-18T00:00:00Z TASK started
+            2026-12-18T00:00:02Z TASK yielded after productive work
+            2026-12-18T00:04:00Z TASK started
+            2026-12-18T00:04:03Z TASK succeeded
+        """.trimIndent()
+        val events = taskCenterLifecycleEvents(log, testStrings())
+        assertEquals(TaskCenterLifecycleEventKind.Yielded, events[1].kind)
+        assertFalse(events[1].abnormal)
+        assertEquals(5_000L, taskCenterRecordedExecutionMs(taskCenterLifecycleRounds(events)))
+    }
+
+    @Test
+    fun executionTimingDoesNotIncludeTheWaitBetweenRoundsOrInventAnOldStart() {
+        fun round(start: Long, end: Long) = TaskCenterLifecycleRound(start, end, listOf(
+            TaskCenterLifecycleEvent(start, "", TaskCenterLifecycleEventKind.Started),
+            TaskCenterLifecycleEvent(end, "", TaskCenterLifecycleEventKind.Succeeded),
+        ))
+        val incomplete = TaskCenterLifecycleRound(1, 5, listOf(
+            TaskCenterLifecycleEvent(1, "", TaskCenterLifecycleEventKind.Progress),
+        ))
+        assertEquals(null, taskCenterRecordedExecutionMs(listOf(incomplete)))
+        assertEquals(500L, taskCenterRecordedExecutionMs(listOf(incomplete, round(100, 300), round(3_000, 3_300))))
     }
 
     @Test

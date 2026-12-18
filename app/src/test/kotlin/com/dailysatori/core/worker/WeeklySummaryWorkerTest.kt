@@ -20,6 +20,17 @@ class WeeklySummaryWorkerTest {
     }
 
     @Test
+    fun beforeMondayThreeThePreviousNewlyCompletedWeekIsNotYetDue() {
+        val before = Instant.parse("2026-07-26T18:59:59Z")
+        val at = Instant.parse("2026-07-26T19:00:00Z")
+        val previous = com.dailysatori.service.weekly.latestDueWeeklySummaryRange(before, hongKong)
+        val next = com.dailysatori.service.weekly.latestDueWeeklySummaryRange(at, hongKong)
+        assertEquals(Instant.parse("2026-07-12T16:00:00Z").toEpochMilliseconds(), previous.first)
+        assertEquals(Instant.parse("2026-07-19T16:00:00Z").toEpochMilliseconds(), next.first)
+        assertEquals(Instant.parse("2026-07-26T15:59:59.999Z").toEpochMilliseconds(), next.second)
+    }
+
+    @Test
     fun applicationEnsuresWeeklySummarySchedule() {
         val application = File("src/main/kotlin/com/dailysatori/DailySatoriApplication.kt").readText()
         val worker = File("src/main/kotlin/com/dailysatori/core/worker/WeeklySummaryWorker.kt").readText()

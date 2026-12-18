@@ -25,7 +25,7 @@ class AiHttpFailure(val status: Int, val retryAtMs: Long? = null) :
 
 internal class AiRequestObserver(
     val state: (String) -> Unit,
-    val beforeSend: () -> Unit,
+    val beforeSend: suspend () -> Unit,
     val progress: () -> Unit = {},
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<AiRequestObserver>
@@ -112,7 +112,7 @@ internal inline fun <T> tolerateAdvisory(block: () -> T): T? =
 
 /** Admission intent only. Purpose affects priority and thinking, not the selected model. */
 internal enum class AiRequestPriority : CoroutineContext.Element {
-    INTERACTIVE, USER_ACTION, NORMAL, MAINTENANCE;
+    INTERACTIVE, USER_ACTION, FRESH_CONTENT, NORMAL, MAINTENANCE;
 
     override val key get() = Key
     companion object Key : CoroutineContext.Key<AiRequestPriority>

@@ -111,6 +111,11 @@ data class UnifiedNewsState(
     val externalTabsReadFailed: Boolean = false,
     val summaries: List<Unified_news_summary> = emptyList(),
     val lastSuccessfulSummary: Unified_news_summary? = null,
+    val displayedHeadline: Unified_news_summary? = null,
+    val displayedHeadlineSources: List<Unified_news_source> = emptyList(),
+    val pendingHeadline: Unified_news_summary? = null,
+    val pendingHeadlineSources: List<Unified_news_source> = emptyList(),
+    val headlineReadingAwayFromTop: Boolean = false,
 
     val sourcesBySummaryId: Map<Long, List<Unified_news_source>> = emptyMap(),
     val articleIdsByNewsSource: Map<Long, Long> = emptyMap(),
@@ -507,6 +512,14 @@ class UnifiedNewsViewModel(
 
     fun requestScrollToTop() {
         _state.update { it.copy(scrollToTopRequestKey = it.scrollToTopRequestKey + 1) }
+    }
+
+    fun setHeadlineReadingAwayFromTop(away: Boolean) {
+        _state.update { it.withHeadlineReadingAwayFromTop(away) }
+    }
+
+    fun applyPendingHeadline() {
+        _state.update { it.applyPendingHeadline() }
     }
 
     fun refreshSelectedSource() {

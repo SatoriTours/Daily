@@ -1635,6 +1635,7 @@ SELECT task.id, task.type, task.status, task.progress_current, task.progress_tot
        task.last_error_message, task.run_after_ms, task.attempt_count, task.payload_json, task.last_error_code
 FROM async_task task
 WHERE task.status = 'failed' AND task.updated_at >= :failedSince
+  AND task.last_error_code NOT IN ('superseded_window', 'redundant_article_ai_wakeup', 'source_disabled', 'missing_source', 'remote_news_no_material')
   AND (:excludeWakes = 0 OR task.type != 'article_ai' OR task.payload_json != '{}'
       OR task.unique_key IS NOT NULL OR task.batch_id IS NOT NULL)
   AND NOT EXISTS (
@@ -1649,6 +1650,33 @@ WHERE task.status = 'failed' AND task.updated_at >= :failedSince
   )
 ORDER BY task.updated_at DESC, task.id DESC;
 
+selectLatestCompletedContentTask:
+SELECT MAX(finished_at) FROM async_task
+WHERE status = 'succeeded'
+  AND finished_at IS NOT NULL
+  AND (
+    (
+      type = 'remote_article_sync'
+      AND result_json LIKE '%"sourceIds":[%'
+      AND result_json NOT LIKE '%"sourceIds":[]%'
+    )
+    OR (
+      type = 'remote_news_fetch'
+      AND checkpoint_json LIKE '%"stage":"completed"%'
+      AND result_json NOT LIKE '%"outcome":"empty"%'
+      AND result_json NOT LIKE '%"outcome":"skipped"%'
+    )
+    OR (
+      type = 'external_favorite_sync'
+      AND checkpoint_json LIKE '%"phase":"complete"%'
+      AND result_json NOT LIKE '%"outcome":"skipped"%'
+    )
+    OR (
+      type = 'news_opportunity_analysis'
+      AND progress_current > 0
+    )
+  );
+
 selectAsyncTaskCountForTaskCenterFiltered:
 SELECT COUNT(*) AS count
 FROM async_task
@@ -1662,13 +1690,16 @@ WHERE (:includeAllTypes = 1 OR type IN :types)
 selectAsyncTaskIdsBeyondRetention:
 SELECT id FROM async_task
 WHERE status IN ('succeeded', 'failed', 'cancelled')
+AND (type != 'remote_news_fetch'
+    OR COALESCE(unique_key, '') NOT GLOB 'remote_news_fetch:due:[0-9]*'
+    OR COALESCE(finished_at, updated_at) < :newsReceiptSince)
 AND NOT EXISTS (SELECT 1 FROM assistant_turn t WHERE t.task_id = async_task.id)
 AND NOT EXISTS (SELECT 1 FROM assistant_action a WHERE a.task_id = async_task.id)
 AND id NOT IN (
     SELECT id FROM async_task
     WHERE status IN ('succeeded', 'failed', 'cancelled')
     ORDER BY updated_at DESC, id DESC
-    LIMIT ?
+    LIMIT :keepLatest
 )
 ORDER BY updated_at DESC, id DESC;
 
@@ -1730,6 +1761,13 @@ SELECT id FROM async_task ORDER BY id DESC LIMIT 1;
 
 updateAsyncTaskDependencyPayload:
 UPDATE async_task SET payload_json = ? WHERE id = ? AND status = 'queued';
+
+promoteQueuedNewsOpportunity:
+UPDATE async_task
+SET payload_json = :payload, priority = max(priority, :newPriority),
+    run_after_ms = CASE WHEN last_error_code = '' AND last_error_message = '' THEN NULL ELSE run_after_ms END,
+    updated_at = :now
+WHERE id = :id AND type = 'news_opportunity_analysis' AND status IN ('queued', 'retrying');
 
 refreshActiveAsyncTaskEnqueue:
 UPDATE async_task
@@ -3018,13 +3056,13 @@ WHERE source_id = ? AND ai_status = 'pending'
 
 selectExternalFavoriteItemsRetryableAi:
 SELECT * FROM external_favorite_item
-WHERE ai_status IN ('pending', 'failed') AND article_id IS NOT NULL
+WHERE ai_status IN ('pending', 'failed') AND article_id IS NOT NULL AND last_error_code != 'ai_request_unknown'
 ORDER BY first_seen_at DESC
 LIMIT ?;
 
 selectExternalFavoriteItemsRetryableAiBySource:
 SELECT * FROM external_favorite_item
-WHERE source_id = ? AND ai_status IN ('pending', 'failed') AND article_id IS NOT NULL
+WHERE source_id = ? AND ai_status IN ('pending', 'failed') AND article_id IS NOT NULL AND last_error_code != 'ai_request_unknown'
 ORDER BY first_seen_at DESC
 LIMIT ?;
 
@@ -3116,6 +3154,9 @@ UPDATE external_favorite_item
 SET article_id = ?, import_status = ?, ai_status = ?, last_error_code = ?,
     last_error_message = ?, updated_at = ?
 WHERE id = ?;
+
+isExternalFavoriteAiSendUnconfirmed:
+SELECT EXISTS(SELECT 1 FROM external_favorite_item WHERE id = ? AND last_error_code = 'ai_request_unknown');
 
 updateExternalFavoriteItemAiState:
 UPDATE external_favorite_item
@@ -3213,6 +3254,15 @@ SELECT * FROM unified_news_summary WHERE summary_date = ? AND window_key = 'dail
 
 selectUnifiedNewsSummariesByDate:
 SELECT * FROM unified_news_summary WHERE summary_date = ? ORDER BY window_end_ms DESC;
+
+selectHomeHeadlineSources:
+SELECT unified_news_source.* FROM unified_news_source
+WHERE summary_id = (
+  SELECT id FROM unified_news_summary
+  WHERE ltrim(content, :whitespace) <> ''
+  ORDER BY window_end_ms DESC LIMIT 1
+)
+ORDER BY unified_news_source.id ASC;
 
 selectUnifiedNewsSources:
 SELECT * FROM unified_news_source WHERE summary_id = ? ORDER BY id ASC;

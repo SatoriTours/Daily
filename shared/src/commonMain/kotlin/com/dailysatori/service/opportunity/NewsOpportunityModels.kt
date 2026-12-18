@@ -90,7 +90,19 @@ data class OpportunityAnalysisInput(
  * Result of one analysis batch. [deferred] counts articles congestion kept from being sent at all: nothing
  * was attempted for them, so they neither count as failures nor consume the task's retry budget.
  */
-data class OpportunityAnalysisOutcome(val completed: Int = 0, val deferred: Int = 0)
+data class OpportunityAnalysisOutcome(
+    val completed: Int = 0,
+    val deferred: Int = 0,
+    val remaining: Int = 0,
+)
+
+class OpportunityAnalysisSlice(
+    val resumeCandidates: Boolean,
+    val inFlightFingerprint: String? = null,
+    val onReconcile: suspend (committed: Boolean) -> Unit = {},
+    val onArticleStart: (suspend (done: Int, size: Int, fingerprint: String) -> Unit)? = null,
+    val beforeSend: suspend () -> Unit = {},
+)
 
 fun interface OpportunityCandidateSource {
     suspend fun load(): List<ReadNewsArticle>
@@ -109,6 +121,7 @@ interface NewsOpportunityContext {
 enum class OpportunityFailureReason(val message: String) {
     UNKNOWN("分析失败，请稍后重试"),
     NETWORK_ERROR("AI 连接中断或超时，已完成的分析已保留，请重试"),
+    REQUEST_UNCERTAIN("AI 请求可能已发送，结果未确认；已保留文章和已完成结果，未自动重发"),
     INVALID_RESPONSE("AI 返回的分析格式不完整，请重试"),
     INVALID_QUOTE("AI 引用与新闻原文不一致，请重试"),
     CONTEXT_CHANGED("关注点或思想已更新，请重新分析"),

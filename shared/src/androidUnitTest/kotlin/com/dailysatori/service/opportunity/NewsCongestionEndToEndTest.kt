@@ -19,12 +19,53 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /**
  * Verification-only end-to-end probe: real AiService + real admission gate + real analyzer.
  * Design claim: congestion is reported as deferred (nothing sent, no failure), never as NETWORK_ERROR.
  */
 class NewsCongestionEndToEndTest {
+    @Test fun ambiguousSendSurvivesAServiceRestartWithoutReplayingOrLosingTheArticle() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val configs = AIConfigRepository(db)
+            configs.insert("openai", "https://example.com/v1", "mock-key", "mock-model", isDefault = 1)
+            val context = object : NewsOpportunityContext {
+                override val enabled = false
+                override fun verifiedContext(): String? = null
+            }
+            var sends = 0
+            HttpClient(MockEngine {
+                sends++
+                throw kotlinx.io.IOException("simulated disconnect after send")
+            }).use { client ->
+                val analyzer = AiNewsOpportunityAnalyzer(AiService(client), AiConfigService(configs))
+                val store = NewsOpportunityStore(db)
+                val service = NewsOpportunityService(store, analyzer, context)
+                service.saveFocus("关注点")
+                service.markRead(ReadNewsArticle("article", "可核对的新闻", "原文内容", source = "来源", readAt = 1L))
+                var inFlight: String? = null
+                assertEquals(OpportunityFailureReason.REQUEST_UNCERTAIN,
+                    assertFailsWith<NewsOpportunityAnalysisException> {
+                        service.analyze(slice = OpportunityAnalysisSlice(false,
+                            onArticleStart = { _, _, fingerprint -> inFlight = fingerprint }))
+                    }.reason)
+                val reopened = NewsOpportunityService(store, analyzer, context)
+                var committed: Boolean? = null
+                assertEquals(OpportunityFailureReason.REQUEST_UNCERTAIN,
+                    assertFailsWith<NewsOpportunityAnalysisException> {
+                        reopened.analyze(slice = OpportunityAnalysisSlice(true,
+                            inFlightFingerprint = checkNotNull(inFlight), onReconcile = { committed = it }))
+                    }.reason)
+                assertEquals(false, committed)
+                assertEquals(1, sends)
+                assertEquals(1, reopened.state.value.readCount)
+            }
+        }
+    }
+
     @Test
     fun congestedGateDefersInsteadOfReportingANetworkFailure() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->

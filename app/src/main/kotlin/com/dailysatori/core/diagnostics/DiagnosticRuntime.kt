@@ -22,6 +22,8 @@ import java.io.File
 import okhttp3.OkHttpClient
 
 object DiagnosticRuntime {
+    private val networkAvailability = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
+    internal val validatedNetwork: kotlinx.coroutines.flow.StateFlow<Boolean?> = networkAvailability
     lateinit var store: DiagnosticStore
         private set
     @Volatile var exitInfoCoverage: String = "not-read"
@@ -105,9 +107,22 @@ object DiagnosticRuntime {
 
     private fun installNetwork(context: Context) {
         runCatching {
-            context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+            val initiallyValidated = manager.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ?: false
+            networkAvailability.value = initiallyValidated
+            manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 private var previousType: String? = null
+                private var wasValidated = initiallyValidated
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if (!wasValidated && validated) {
+                        val foreground = (context.applicationContext as? com.dailysatori.DailySatoriApplication)
+                            ?.isInForeground == true
+                        runCatching { com.dailysatori.core.worker.AsyncTaskHealthScheduler(context).request(foreground) }
+                    }
+                    wasValidated = validated
+                    networkAvailability.value = validated
                     val type = when {
                         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
                         capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
@@ -116,7 +131,11 @@ object DiagnosticRuntime {
                     }
                     record(type)
                 }
-                override fun onLost(network: Network) { record("none") }
+                override fun onLost(network: Network) {
+                    wasValidated = false
+                    networkAvailability.value = false
+                    record("none")
+                }
                 private fun record(type: String) {
                     if (type == previousType) return
                     previousType = type

@@ -59,6 +59,22 @@ class UnifiedNewsRefreshQueueTest {
     }
 
     @Test
+    fun aFailedLegacyMidnightChainDoesNotRestartUnderTheCanonicalKey() = withShanghai {
+        withTasks { tasks ->
+            val legacy = seedMidnightPair(tasks, 1797436799999L)
+            assertTrue(tasks.claimForRun(legacy.taskId, "legacy", Long.MAX_VALUE))
+            tasks.finishFailure(legacy.taskId, "offline", "offline")
+            val scheduled = mutableListOf<Long>()
+
+            val again = enqueueUnifiedNewsRefresh(tasks, true, false, "due", 1797436800000L, schedule = scheduled::add)
+
+            assertFalse(again.created)
+            assertEquals(legacy.taskId, again.taskId)
+            assertTrue(scheduled.isEmpty(), "a terminal receipt does not re-kick its RSS predecessor")
+        }
+    }
+
+    @Test
     fun recoveryRetiresTheExtraPairWhenBothHistoricalMidnightKeysWereAlreadyQueued() = withShanghai {
         withTasks { tasks ->
             val earlier = seedMidnightPair(tasks, 1797436799999L)

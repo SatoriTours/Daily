@@ -90,7 +90,7 @@ class AsyncTaskScheduler(private val context: Context) {
             .filter { (!favoriteOwner || it.type != owner.type) && repo.canScheduleNow(it, now) }
         woken.forEach { enqueueWork(asyncTaskWakeUpWorkName(it.id, ownerIdentity), it) }
         // Some handlers insert follow-up tasks without scheduling them. Don't re-enqueue this release's targets.
-        if (recoverOthers) recoverAndEnqueueRunnable(woken.mapTo(hashSetOf()) { it.id })
+        if (recoverOthers) AsyncTaskHealthScheduler(context).request()
     }
 
     fun scheduleDatabaseRetry(taskId: Long) {
@@ -123,6 +123,18 @@ class AsyncTaskScheduler(private val context: Context) {
     }
 
     // Release wakes use a name independent of an older WorkManager attempt that's still finishing.
+    fun enqueueManualOpportunity(taskId: Long) {
+        val repo = GlobalContext.get().get<AsyncTaskRepository>()
+        val task = repo.getById(taskId) ?: return
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (task.type == "news_opportunity_analysis" && task.priority >= 10 && repo.canScheduleNow(task, now)) {
+            // A previous WorkSpec for the same task can still be finishing or waiting on its old delay.
+            enqueueWork(asyncTaskWakeUpWorkName(taskId, "manual-opportunity"), task)
+        } else {
+            enqueue(taskId)
+        }
+    }
+
     private fun enqueueWork(name: String, task: Async_task, delayMs: Long = 0): Operation =
         WorkManager.getInstance(context).enqueueUniqueWork(
             name,
@@ -215,14 +227,15 @@ class AsyncTaskScheduler(private val context: Context) {
         // Repair leases before any UI or worker can start new tasks. Enqueue on IO afterwards.
     }
 
-    fun recoverAndEnqueueRunnable() = recoverAndEnqueueRunnable(emptySet())
+    fun recoverAndEnqueueRunnable() = recoverAndEnqueueRunnable {}
 
-    private fun recoverAndEnqueueRunnable(alreadyWoken: Set<Long>) {
+    internal fun recoverAndEnqueueRunnable(repair: () -> Unit) {
         val repo = GlobalContext.get().get<AsyncTaskRepository>()
         val now = Clock.System.now().toEpochMilliseconds()
         repo.markExpiredRunningForRetry(now)
+        repair()
         repo.assistantHeads(now).forEach { task ->
-            if (task.id !in alreadyWoken && repo.canScheduleNow(task, now)) enqueueWork(asyncTaskWorkName(task.id), task)
+            if (repo.canScheduleNow(task, now)) enqueueWork(asyncTaskWorkName(task.id), task)
         }
         val serialTypes = hashSetOf<String>()
         repo.runnableTasks(now, Long.MAX_VALUE).forEach { task ->
@@ -230,7 +243,7 @@ class AsyncTaskScheduler(private val context: Context) {
             if (task.type == AsyncTaskType.external_favorite_sync.name) return@forEach
             enqueueNewsSyncDeadline(repo, task, now)
             if (isSerialAsyncTaskType(task.type) && !serialTypes.add(task.type)) return@forEach
-            if (task.id !in alreadyWoken && repo.canScheduleNow(task, now)) {
+            if (repo.canScheduleNow(task, now)) {
                 enqueueWork(asyncTaskWorkName(task.id), task)
             }
         }
@@ -307,7 +320,7 @@ class GenericAsyncTaskWorker(
             }
             is AsyncTaskRunOutcome.Blocked -> Result.success()
             AsyncTaskRunOutcome.Failed -> {
-                scheduler.notifyTerminal(taskId)
+                scheduler.notifyTerminal(taskId, recoverOthers = true)
                 if (inputData.getBoolean(KEY_CONTINUE_CHAIN_ON_FAILURE, false)) Result.success() else Result.failure()
             }
             AsyncTaskRunOutcome.RetryScheduled -> {
@@ -372,7 +385,7 @@ internal fun buildAsyncTaskWorkRequest(
                 GenericAsyncTaskWorker.KEY_CONTINUE_CHAIN_ON_FAILURE to continueChainOnFailure,
             ),
         )
-    if (taskType in NETWORK_TASK_TYPES) {
+    if (isNetworkAsyncTask(taskType)) {
         builder.setConstraints(
             Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -419,7 +432,11 @@ private fun asyncTaskNotificationText(taskType: String): String = when (taskType
     else -> "正在执行后台任务…"
 }
 
+internal fun isNetworkAsyncTask(type: String?) = type in NETWORK_TASK_TYPES
+
 private val NETWORK_TASK_TYPES = setOf(
+    "article_ai",
+    "news_opportunity_analysis",
     "assistant_turn",
     "article_cover_download",
     "sms_reminder_parse",

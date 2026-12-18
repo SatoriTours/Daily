@@ -20,6 +20,8 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.External_favorite_item
 import kotlinx.datetime.Clock
 
+private const val AI_SEND_UNCONFIRMED = "ai_request_unknown"
+
 class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
 
@@ -87,8 +89,8 @@ class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
                 draft.contentHash,
                 draft.aiInputHash,
                 ExternalItemSyncStatus.seen.name,
-                "",
-                "",
+                existing.last_error_code.takeIf { !changed && it == AI_SEND_UNCONFIRMED }.orEmpty(),
+                existing.last_error_message.takeIf { !changed && existing.last_error_code == AI_SEND_UNCONFIRMED }.orEmpty(),
                 now,
                 now,
                 existing.id,
@@ -132,6 +134,28 @@ class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
         if (current?.content_hash != item.content_hash || current?.ai_input_hash != item.ai_input_hash || current?.article_id != item.article_id ||
             current?.import_status != item.import_status
         ) false else save()
+    }
+
+    internal fun recordPaidAiSend(item: External_favorite_item): Boolean = saveAiResultIfUnchanged(item) {
+        val current = getBySourceExternalId(item.source_id, item.external_id) ?: return@saveAiResultIfUnchanged false
+        if (current.ai_status != item.ai_status || current.last_error_code == AI_SEND_UNCONFIRMED) return@saveAiResultIfUnchanged false
+        markAiState(item.id, ExternalItemAiStatus.failed.name, AI_SEND_UNCONFIRMED, "AI 请求结果未确认，未自动重发")
+        true
+    }
+
+    internal fun stillHasUnconfirmedAiSend(item: External_favorite_item): Boolean =
+        getBySourceExternalId(item.source_id, item.external_id)?.let {
+            it.id == item.id && it.ai_input_hash == item.ai_input_hash && it.content_hash == item.content_hash &&
+                it.last_error_code == AI_SEND_UNCONFIRMED
+        } == true
+
+    internal fun recordAiRejection(item: External_favorite_item, status: Int, message: String) {
+        saveAiResultIfUnchanged(item) {
+            val state = if (status == 429) ExternalItemAiStatus.pending else ExternalItemAiStatus.failed
+            q.updateExternalFavoriteItemAiState(state.name, "http_$status", message,
+                Clock.System.now().toEpochMilliseconds(), item.id)
+            true
+        }
     }
 
     fun cacheContentIfUnchanged(item: External_favorite_item, content: ExternalFavoriteSupplement, saveOriginal: () -> Boolean): Boolean =
@@ -251,6 +275,9 @@ class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
     }
 
     fun markAiState(itemId: Long, status: String, code: String = "", message: String = "") {
+        if (status == ExternalItemAiStatus.pending.name &&
+            q.isExternalFavoriteAiSendUnconfirmed(itemId).executeAsOne()
+        ) return
         q.updateExternalFavoriteItemAiState(
             status,
             code,

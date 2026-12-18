@@ -50,10 +50,12 @@ internal fun taskCenterTaskTitle(type: String, payload: String, sources: TaskCen
 }
 
 /** The compact source line a task detail shows under its name; null when the task has no source. */
+internal fun taskCenterFeedSourceId(payload: String): Long? = runCatching {
+    Json.parseToJsonElement(payload).jsonObject["sourceId"]?.jsonPrimitive?.longOrNull
+}.getOrNull()
+
 internal fun taskCenterTaskSource(type: String, payload: String, sources: TaskCenterSourceNames): String? {
-    val sourceId = runCatching {
-        Json.parseToJsonElement(payload).jsonObject["sourceId"]?.jsonPrimitive?.longOrNull
-    }.getOrNull()
+    val sourceId = taskCenterFeedSourceId(payload)
     return when (type) {
         AsyncTaskType.remote_article_sync.name -> sourceId?.let {
             sources.remote[it]?.takeIf(String::isNotBlank) ?: "新闻源 #$it"

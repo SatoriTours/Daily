@@ -34,6 +34,20 @@ class ExternalFavoriteSyncWorkerTest {
     }
 
     @Test
+    fun latestPlanUsesSuccessAndNeverReopensBlockedOrUnexpiredSources() {
+        val hour = 3_600_000L
+        val source = source(provider = "github", configJson = "{}").copy(sync_interval_minutes = 60)
+        assertTrue(externalFavoriteLatestDue(source, hour))
+        assertFalse(externalFavoriteLatestDue(source.copy(last_success_at = hour - 1), hour))
+        assertFalse(externalFavoriteLatestDue(source.copy(last_sync_started_at = hour - 1), hour))
+        assertFalse(externalFavoriteLatestDue(source.copy(enabled = 0), hour))
+        assertFalse(externalFavoriteLatestDue(source.copy(status = "paused"), hour))
+        assertFalse(externalFavoriteLatestDue(source.copy(status = "auth_required"), hour))
+        assertFalse(externalFavoriteLatestDue(source.copy(status = "rate_limited", rate_limit_reset_at = hour + 1), hour))
+        assertFalse(externalFavoriteLatestDue(xSource("{}"), 24 * hour))
+    }
+
+    @Test
     fun buildsUniqueWorkNamePerSourceAndMode() {
         assertEquals("external-favorite-sync-7-recent", externalFavoriteSyncWorkName(7, "recent"))
         assertEquals("external-favorite-sync-7-history", externalFavoriteSyncWorkName(7, "history"))

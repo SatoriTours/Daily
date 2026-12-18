@@ -35,6 +35,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import com.dailysatori.service.hotnews.HotNewsService
 
+const val UNIFIED_NEWS_EMPTY_MESSAGE = "当前时间窗口暂无足够可靠的新闻内容可总结"
+const val UNIFIED_NEWS_SYNC_NO_MATERIAL_MESSAGE = "远程来源未同步完成，当前时间窗口没有可用于生成的内容"
+
 class UnifiedNewsSummaryService(
     private val aiService: AiService,
     private val aiConfigService: AiConfigService,
@@ -52,8 +55,7 @@ class UnifiedNewsSummaryService(
     private val log = Logger.withTag("UnifiedNewsSummary")
 
     /**
-     * [persistGuard] is the execution-identity check: a superseded or cancelled run may finish its AI
-     * call, but its result must never be written over a newer window's summary.
+     * [persistGuard] fences the execution before AI admission, again before sending, and at writeback.
      */
     suspend fun generate(
         window: UnifiedNewsWindow,
@@ -63,6 +65,7 @@ class UnifiedNewsSummaryService(
         aiSummaryBudgetMs: Long = DEFAULT_AI_SUMMARY_BUDGET_MS,
         /** null: authoritative empty is allowed; otherwise an empty read is a sync failure. */
         retryIfSyncUnavailable: Boolean? = null,
+        keepSuccessfulOnNoMaterial: Boolean = false,
         onStage: (suspend (String) -> Unit)? = null,
     ): UnifiedNewsGenerationResult {
         // One monotonic budget for the whole call, started here so collection time is charged to it too.
@@ -78,15 +81,18 @@ class UnifiedNewsSummaryService(
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             log.w(e) { "Unified news source collection failed" }
-            return saveFailure(window, emptyList(), warnings, "新闻来源收集失败，请稍后重试", persistGuard = persistGuard)
+            return saveFailure(window, emptyList(), warnings, "新闻来源收集失败，请稍后重试",
+                persistGuard = persistGuard, keepSuccessful = keepSuccessfulOnNoMaterial)
         }
         val preparedSources = prepareUnifiedNewsSources(sources)
         if (preparedSources.isEmpty()) {
             return if (retryIfSyncUnavailable == null) {
-                persistEmpty(window, warnings, persistGuard)
+                persistEmpty(window, warnings, persistGuard, keepSuccessfulOnNoMaterial)
             } else {
-                saveFailure(window, emptyList(), warnings, "远程来源未同步完成，当前时间窗口没有可用于生成的内容",
-                    retryable = retryIfSyncUnavailable, persistGuard = persistGuard)
+                val failure = saveFailure(window, emptyList(), warnings, UNIFIED_NEWS_SYNC_NO_MATERIAL_MESSAGE,
+                    retryable = retryIfSyncUnavailable, persistGuard = persistGuard,
+                    keepSuccessful = keepSuccessfulOnNoMaterial)
+                if (failure.exit == null) failure.copy(exit = UnifiedNewsGenerationExit.NO_MATERIAL) else failure
             }
         }
         // Collection is done: the task can report its first stage before any AI wait begins.
@@ -98,6 +104,7 @@ class UnifiedNewsSummaryService(
         }
 
         notifyStage(onStage, UNIFIED_NEWS_STAGE_AI_WAITING)
+        if (persistGuard?.invoke() == false) return supersededResult()
         // What is left after collection, minus the margin kept for validation and persisting. This is a
         // budget for admission+request only: with the default 150s a queued request may get less than the
         // inner 120s request timeout, and that is an accepted, explainable outcome rather than silent truncation.
@@ -144,15 +151,19 @@ class UnifiedNewsSummaryService(
                         withAiCallDeadline(aiBudgetMs, admissionCapMs = AI_SUMMARY_ADMISSION_CAP_MS) {
                             withContext(AiRequestObserver(
                                 state = { state -> stages.trySend("ai_" + state) },
-                                beforeSend = { stages.trySend("ai_permit") },
+                                beforeSend = {
+                                    if (persistGuard?.invoke() == false) throw SupersededNewsCall()
+                                    stages.trySend("ai_permit")
+                                },
                             )) {
+                                if (persistGuard?.invoke() == false) throw SupersededNewsCall()
                                 aiService.summarize(
-                        content = buildUnifiedNewsPrompt(window, preparedSources),
-                        systemPrompt = "你是 Daily Satori 的新闻编辑，请输出可靠、克制且带引用的中文 Markdown 汇总。",
-                        apiAddress = config.api_address,
-                        apiToken = config.api_token,
-                        modelName = config.model_name,
-                        provider = config.provider,
+                                    content = buildUnifiedNewsPrompt(window, preparedSources),
+                                    systemPrompt = "你是 Daily Satori 的新闻编辑，请输出可靠、克制且带引用的中文 Markdown 汇总。",
+                                    apiAddress = config.api_address,
+                                    apiToken = config.api_token,
+                                    modelName = config.model_name,
+                                    provider = config.provider,
                                     purpose = AiPurpose.EXTERNAL_CONTENT,
                                 )
                             }
@@ -163,6 +174,9 @@ class UnifiedNewsSummaryService(
                     collector.join()
                 }
             }
+        } catch (_: SupersededNewsCall) {
+            currentCoroutineContext().ensureActive()
+            return supersededResult()
         } catch (timeout: TimeoutCancellationException) {
             // A known inner AI request timeout, not a system cancellation: only explain it while this run is
             // still active. A real parent/system cancellation rethrows from ensureActive().
@@ -170,6 +184,7 @@ class UnifiedNewsSummaryService(
             return saveFailure(window, preparedSources, warnings, "AI 生成超时，请稍后重试",
                 retryable = true, persistGuard = persistGuard)
         } catch (deferred: AiQueueWaitTimeout) {
+            if (persistGuard?.invoke() == false) return supersededResult()
             // Congestion sent nothing: report a deferral, never a failure, and keep any saved content.
             return UnifiedNewsGenerationResult(
                 success = false,
@@ -219,6 +234,7 @@ class UnifiedNewsSummaryService(
         persistGuard: (() -> Boolean)? = null,
         aiSummaryBudgetMs: Long = DEFAULT_AI_SUMMARY_BUDGET_MS,
         retryIfSyncUnavailable: Boolean? = null,
+        keepSuccessfulOnNoMaterial: Boolean = false,
         onStage: (suspend (String) -> Unit)? = null,
     ): UnifiedNewsGenerationResult {
         val window = dailyUnifiedNewsWindowFor(now, timeZone)
@@ -231,6 +247,7 @@ class UnifiedNewsSummaryService(
             aiSummaryBudgetMs = aiSummaryBudgetMs,
             onStage = onStage,
             retryIfSyncUnavailable = retryIfSyncUnavailable,
+            keepSuccessfulOnNoMaterial = keepSuccessfulOnNoMaterial,
         )
     }
 
@@ -314,8 +331,9 @@ class UnifiedNewsSummaryService(
         window: UnifiedNewsWindow,
         warnings: List<String>,
         persistGuard: (() -> Boolean)? = null,
+        keepSuccessful: Boolean,
     ): UnifiedNewsGenerationResult {
-        val message = "当前时间窗口暂无足够可靠的新闻内容可总结"
+        val message = UNIFIED_NEWS_EMPTY_MESSAGE
         val preserved = summaryRepo.preserveExistingContent(
             window = window,
             title = "暂无可总结新闻",
@@ -323,6 +341,7 @@ class UnifiedNewsSummaryService(
             message = message,
             sourceWarnings = warnings.distinct().joinToString("\n").ifBlank { null },
             leaseGuard = persistGuard,
+            keepSuccessful = keepSuccessful,
         ) ?: return supersededResult()
         if (preserved) return UnifiedNewsGenerationResult(true, UnifiedNewsSummaryStatus.EMPTY, message)
         summaryRepo.saveSummaryWithSources(
@@ -346,6 +365,7 @@ class UnifiedNewsSummaryService(
         message: String,
         retryable: Boolean? = null,
         persistGuard: (() -> Boolean)? = null,
+        keepSuccessful: Boolean = false,
     ): UnifiedNewsGenerationResult {
         val preserved = summaryRepo.preserveExistingContent(
             window = window,
@@ -354,6 +374,7 @@ class UnifiedNewsSummaryService(
             message = message,
             sourceWarnings = warnings.distinct().joinToString("\n").ifBlank { null },
             leaseGuard = persistGuard,
+            keepSuccessful = keepSuccessful,
         ) ?: return supersededResult()
         if (preserved) return UnifiedNewsGenerationResult(false, UnifiedNewsSummaryStatus.FAILED, message, retryable)
         summaryRepo.saveSummaryWithSources(
@@ -391,6 +412,8 @@ class UnifiedNewsSummaryService(
         return UnifiedNewsGenerationResult(true, UnifiedNewsSummaryStatus.SUCCESS)
     }
 
+    private class SupersededNewsCall : CancellationException("Unified news window superseded before send")
+
     private fun supersededResult(): UnifiedNewsGenerationResult {
         log.w { "Unified news result discarded: window superseded" }
         return UnifiedNewsGenerationResult(
@@ -398,6 +421,7 @@ class UnifiedNewsSummaryService(
             status = UnifiedNewsSummaryStatus.FAILED,
             message = "本次结果已被更新的新闻窗口取代，未写入",
             retryable = false,
+            exit = UnifiedNewsGenerationExit.SUPERSEDED,
         )
     }
 

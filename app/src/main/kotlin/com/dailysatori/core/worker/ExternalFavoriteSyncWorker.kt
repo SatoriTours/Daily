@@ -135,6 +135,10 @@ class ExternalFavoriteSyncScheduler(
             if (work.state.isFinished) return
             // Older periodic requests carried exactly the same input as one-time work.
             val periodic = work.periodicityInfo != null
+            if (periodic && source != null) {
+                val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
+                if (!canDeliverLatest(repo, source, now)) return
+            }
             enqueuePersisted(repo, sourceId, mode, automatic || periodic, workId.takeUnless { periodic }?.toString())
         }
     }
@@ -145,6 +149,7 @@ class ExternalFavoriteSyncScheduler(
         mode: String,
         automatic: Boolean,
         deliveryId: String? = null,
+        kick: Boolean = true,
     ): Long {
         val taskId = repo.enqueueUniqueFamily(
             type = AsyncTaskType.external_favorite_sync.name,
@@ -153,7 +158,7 @@ class ExternalFavoriteSyncScheduler(
             uniqueKeyPrefix = externalFavoriteSyncUniqueKeyPrefix(sourceId, automatic),
             deliveryId = deliveryId,
         )
-        if (repo.getById(taskId)?.status in setOf(AsyncTaskStatus.queued.name, AsyncTaskStatus.retrying.name)) wake()
+        if (kick && repo.getById(taskId)?.status in setOf(AsyncTaskStatus.queued.name, AsyncTaskStatus.retrying.name)) wake()
         return taskId
     }
 
@@ -174,8 +179,42 @@ class ExternalFavoriteSyncScheduler(
         val repository = asyncTaskRepo ?: return
         val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
         val (due, next) = repository.recoveryWakeups(AsyncTaskType.external_favorite_sync.name, now)
-        if (due) wake()
-        next?.let { wakeAfter((it - now).coerceAtLeast(1L)) }
+        val work = WorkManager.getInstance(context)
+        if (due) work.enqueueUniqueWork(EXTERNAL_FAVORITE_QUEUE_WORK_NAME, ExistingWorkPolicy.KEEP, buildExternalFavoriteQueueWorkRequest())
+        next?.let { deadline ->
+            work.enqueueUniqueWork("$EXTERNAL_FAVORITE_QUEUE_WORK_NAME-recovery-$deadline", ExistingWorkPolicy.KEEP,
+                buildExternalFavoriteQueueDelayWorkRequest((deadline - now).coerceAtLeast(1L)))
+        }
+    }
+
+    suspend fun recoverMissedLatest() = legacyIngress.withLock {
+        val repo = asyncTaskRepo ?: return@withLock
+        val sources = sourceRepo ?: return@withLock
+        val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
+        val work = WorkManager.getInstance(context)
+        var recovered = 0
+        for (source in sources.getEnabled().sortedBy { it.last_sync_started_at ?: it.created_at }) {
+            if (!canDeliverLatest(repo, source, now) ||
+                !work.canRecoverMissedPlan(externalFavoriteSyncWorkName(source.id, "periodic"), now)) continue
+            enqueuePersisted(repo, source.id, FavoriteSyncMode.recent.name, automatic = true, kick = false)
+            if (++recovered == 4) break
+        }
+    }
+
+    private fun canDeliverLatest(repo: AsyncTaskRepository, source: External_favorite_source, now: Long): Boolean =
+        externalFavoriteLatestDue(source, now) && !recentAutomaticStop(repo, source, now) &&
+            listOf(false, true).none { automatic ->
+                repo.activeFamily(AsyncTaskType.external_favorite_sync.name,
+                    externalFavoriteSyncUniqueKeyPrefix(source.id, automatic)) != null
+            }
+
+    private fun recentAutomaticStop(repo: AsyncTaskRepository, source: External_favorite_source, now: Long): Boolean {
+        val interval = TimeUnit.MINUTES.toMillis(externalFavoriteAutomaticIntervalMinutes(source.provider, source.sync_interval_minutes))
+        return listOf(FavoriteSyncMode.sync, FavoriteSyncMode.recent).any { mode ->
+            val task = repo.getLatestByUniqueKey(externalFavoriteSyncUniqueKey(source.id, mode.name, automatic = true))
+            task?.status in setOf("cancelled", "failed") &&
+                task?.finished_at?.let { now - it in 0 until interval } == true
+        }
     }
 
     suspend fun cancelSync(source: External_favorite_source) = legacyIngress.withLock {
@@ -501,6 +540,19 @@ internal fun externalFavoriteSyncMode(value: String?): FavoriteSyncMode? =
 
 internal fun externalFavoriteShouldSchedulePeriodic(enabled: Long, intervalMinutes: Long): Boolean =
     enabled == 1L && intervalMinutes > 0L
+
+internal fun externalFavoriteLatestDue(source: External_favorite_source, now: Long): Boolean {
+    if (!externalFavoriteShouldSchedulePeriodic(source.enabled, source.sync_interval_minutes) ||
+        source.removed_at != 0L || externalFavoriteSourceRequiresRss(source) ||
+        source.status in setOf("paused", "auth_required", "auth_check_required", "rss_required")
+    ) return false
+    val reset = source.rate_limit_reset_at
+    if (reset != null && reset > now || source.status == "rate_limited" && reset == null) return false
+    val interval = TimeUnit.MINUTES.toMillis(externalFavoriteAutomaticIntervalMinutes(source.provider, source.sync_interval_minutes))
+    val anchor = maxOf(source.last_success_at ?: source.created_at,
+        source.last_sync_started_at ?: 0L, source.last_sync_completed_at ?: 0L)
+    return now >= anchor && now - anchor >= interval
+}
 
 internal fun externalFavoriteSourceRequiresRss(source: External_favorite_source): Boolean =
     source.provider == ExternalFavoriteProvider.X.id && !source.usesXRssTransport()

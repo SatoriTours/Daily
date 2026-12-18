@@ -31,6 +31,36 @@ class ExternalFavoriteOrganizeTaskHandlerTest {
         }
     }
 
+    @Test fun aFavoriteRequestInterruptedAfterSendingIsNeverAutomaticallyReplayed() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val sources = ExternalFavoriteSourceRepository(db)
+            val items = ExternalFavoriteItemRepository(db)
+            val articles = ArticleRepository(db)
+            val configs = AIConfigRepository(db)
+            configs.insert("openai", "https://ai.example/v1", "mock-token", "mock-model", isDefault = 1)
+            val source = sources.save(provider = "x", displayName = "test", accountId = "fixture", accountName = "test", authJson = "{}")
+            items.upsertDraft(source, ExternalFavoriteItemDraft("x", "1", "https://x.com/a/status/1",
+                "收藏标题", "可核对的收藏正文", "fixture", null, null, "{}", contentHash = "hash", aiInputHash = "ai"))
+            ExternalFavoriteImporter(items, articles).importPendingForSource(source)
+            var sends = 0
+            io.ktor.client.HttpClient(io.ktor.client.engine.mock.MockEngine {
+                sends++
+                throw kotlinx.io.IOException("simulated disconnection after sending")
+            }).use { client ->
+                fun organizer() = ExternalFavoriteAiOrganizer(items, articles,
+                    com.dailysatori.service.ai.AiConfigService(configs), com.dailysatori.service.ai.AiService(client),
+                    retryDelayMs = 1L)
+                organizer().organizePendingForSource(source)
+                organizer().organizePendingForSource(source)
+                assertEquals(1, sends)
+                assertEquals("ai_request_unknown", items.getBySource(source).single().last_error_code)
+                assertTrue(items.retryableAiBySource(source, 4).isEmpty())
+            }
+        }
+    }
+
     @Test fun exhaustedBudgetDoesNotAutomaticallyStartAnotherPaidBatch() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
@@ -103,13 +133,19 @@ class ExternalFavoriteOrganizeTaskHandlerTest {
                 }
             }
             assertIs<AsyncTaskExecutionResult.Success>(handler.execute(taskId, """{"sourceId":$sourceId}""", "", reporter))
-            assertEquals(20, items.getBySource(sourceId).count { it.ai_status == "completed" })
-            assertEquals(1, items.pendingAiBySource(sourceId, 30).size)
-            assertEquals((0L..20L).toList() + 20L, progress)
-            val next = tasks.runnableTasksByType(handler.type, Long.MAX_VALUE, 10).first { it.id != taskId }
-            assertTrue(tasks.waitingForPredecessor(next.id))
-            assertTrue(next.payload_json.contains("_afterTaskId"))
-            handler.execute(next.id, """{"sourceId":$sourceId}""", "", reporter)
+            assertEquals(4, items.getBySource(sourceId).count { it.ai_status == "completed" })
+            assertEquals(17, items.pendingAiBySource(sourceId, 30).size)
+            assertEquals((0L..4L).toList() + 4L, progress)
+            var previous = taskId
+            repeat(5) {
+                val next = tasks.runnableTasksByType(handler.type, Long.MAX_VALUE, 20)
+                    .first { it.payload_json.contains("\"_afterTaskId\":$previous}") }
+                assertTrue(tasks.waitingForPredecessor(next.id))
+                check(tasks.claimForRun(previous, "fixture", Long.MAX_VALUE))
+                tasks.finishSuccess(previous, "")
+                handler.execute(next.id, """{"sourceId":$sourceId}""", "", reporter)
+                previous = next.id
+            }
             assertEquals(21, items.getBySource(sourceId).count { it.ai_status == "completed" })
         } finally {
             driver.close()

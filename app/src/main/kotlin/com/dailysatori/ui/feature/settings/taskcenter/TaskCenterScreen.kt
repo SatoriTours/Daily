@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -31,8 +32,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,6 +48,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dailysatori.R
 import com.dailysatori.data.repository.ArticleAiActivity
@@ -299,6 +305,7 @@ private fun TaskCenterTaskList(
     modifier: Modifier = Modifier,
 ) {
     val copy = taskCenterCopy()
+    val offline = com.dailysatori.core.diagnostics.DiagnosticRuntime.validatedNetwork.collectAsStateWithLifecycle().value == false
     val tab = when (state.tab) {
         TaskCenterTab.Current -> PerformanceScreen.TASK_CURRENT
         TaskCenterTab.Pending -> PerformanceScreen.TASK_PENDING
@@ -320,6 +327,7 @@ private fun TaskCenterTaskList(
             pendingTotal = state.pendingTotal,
             onSelect = viewModel::selectTab,
         )
+        if (state.tab == TaskCenterTab.Current) TaskCenterBackgroundStatus(viewModel, offline, copy)
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = Spacing.m, end = Spacing.s),
             verticalAlignment = Alignment.CenterVertically,
@@ -383,6 +391,7 @@ private fun TaskCenterTaskList(
                             is TaskCenterCurrentItem.Task -> TaskCenterTaskRow(
                                 task = item.item,
                                 title = taskCenterTaskTitle(item.item.type, item.item.payloadJson, state.sourceNames),
+                                offline = offline,
                                 onOpen = { viewModel.openTask(item.item.id) },
                             )
                         }
@@ -392,10 +401,12 @@ private fun TaskCenterTaskList(
                         when (item) {
                             is TaskCenterPendingItem.ArticleFailure -> TaskCenterArticleFailureRow(
                                 failure = item.item,
+                                occurrences = item.occurrences,
                                 onOpen = { onOpenArticle?.invoke(item.item.articleId) },
                             )
                             is TaskCenterPendingItem.Task -> TaskCenterTaskRow(
                                 task = item.item,
+                                occurrences = item.occurrences,
                                 title = taskCenterTaskTitle(item.item.type, item.item.payloadJson, state.sourceNames),
                                 onOpen = { viewModel.openTask(item.item.id) },
                             )
@@ -446,6 +457,99 @@ private fun TaskCenterTaskList(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TaskCenterBackgroundStatus(viewModel: TaskCenterViewModel, offline: Boolean, copy: TaskCenterCopy) {
+    val latest = viewModel.lastContentSuccess.collectAsStateWithLifecycle().value
+    val context = LocalContext.current
+    val activity = context.getSystemService(android.app.ActivityManager::class.java)
+    val restricted = android.os.Build.VERSION.SDK_INT >= 28 && activity?.isBackgroundRestricted == true
+    val owner = LocalLifecycleOwner.current
+    var refreshKey by remember { mutableStateOf(0) }
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refreshKey++ }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    val planFlow = remember(context, refreshKey) { observeTaskCenterBackgroundPlan(context) }
+    val plan by planFlow.collectAsStateWithLifecycle(initialValue = TaskCenterBackgroundPlanSnapshot())
+    var nowMs by remember { mutableStateOf(Clock.System.now().toEpochMilliseconds()) }
+    val model = taskCenterBackgroundModel(plan.plans, nowMs, offline, restricted)
+    val scheduledAt = (model.nextCheck as? TaskCenterNextCheck.Scheduled)?.atMs
+    LaunchedEffect(plan.plans, scheduledAt, offline, restricted) {
+        nowMs = Clock.System.now().toEpochMilliseconds()
+        if (scheduledAt != null) {
+            val wait = scheduledAt - nowMs + 1L
+            if (wait > 0L) {
+                delay(wait)
+                nowMs = Clock.System.now().toEpochMilliseconds()
+            }
+        }
+    }
+    val success = latest?.let {
+        stringResource(R.string.task_center_background_recent_success, taskCenterWhenText(it, copy))
+    } ?: stringResource(R.string.task_center_background_no_success)
+    val next = when (val check = model.nextCheck) {
+        TaskCenterNextCheck.Checking -> stringResource(R.string.task_center_background_checking)
+        is TaskCenterNextCheck.Scheduled -> stringResource(R.string.task_center_background_next_check, taskCenterWhenText(check.atMs, copy))
+        is TaskCenterNextCheck.Overdue -> stringResource(R.string.task_center_background_overdue, taskCenterWhenText(check.atMs, copy))
+        TaskCenterNextCheck.Unknown -> stringResource(R.string.task_center_background_unknown)
+    }
+    val reason = when (model.blocker) {
+        TaskCenterBackgroundBlocker.SystemRestricted -> stringResource(R.string.task_center_background_restricted)
+        TaskCenterBackgroundBlocker.Offline -> stringResource(R.string.task_center_background_offline)
+        null -> when (model.nextCheck) {
+            is TaskCenterNextCheck.Overdue -> stringResource(R.string.task_center_background_overdue_detail)
+            TaskCenterNextCheck.Unknown -> stringResource(R.string.task_center_background_unknown_detail)
+            else -> null
+        }
+    }
+    TaskCenterBackgroundStatusContent(
+        successText = success,
+        nextCheckText = next,
+        reason = reason,
+        detailText = stringResource(R.string.task_center_background_details),
+        errorReason = model.blocker != null,
+    )
+}
+
+@Composable
+internal fun TaskCenterBackgroundStatusContent(
+    successText: String,
+    nextCheckText: String,
+    reason: String?,
+    detailText: String,
+    errorReason: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(
+        modifier = modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClickLabel = detailText) { expanded = !expanded }
+            .padding(horizontal = Spacing.m, vertical = Spacing.xxs),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
+        Text(
+            listOf(successText, nextCheckText).joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        reason?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (errorReason) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            Text(
+                detailText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -684,6 +788,7 @@ internal fun TaskCenterArticleHistoryRow(
 internal fun TaskCenterArticleFailureRow(
     failure: ArticleAiFailureUi,
     onOpen: (() -> Unit)?,
+    occurrences: Int = 1,
 ) {
     val copy = taskCenterCopy()
     val title = failure.articleTitle ?: stringResource(R.string.task_center_article_failure_unknown, failure.articleId)
@@ -722,7 +827,8 @@ internal fun TaskCenterArticleFailureRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            taskCenterWhenText(failure.attemptedAtMs, copy),
+            if (occurrences > 1) stringResource(R.string.task_center_issue_repeated, occurrences,
+                taskCenterWhenText(failure.attemptedAtMs, copy)) else taskCenterWhenText(failure.attemptedAtMs, copy),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -732,11 +838,13 @@ internal fun TaskCenterArticleFailureRow(
 /** Blocked queue codes are internal; only the reasons a reader can act on are translated. */
 @Composable
 private fun taskCenterArticleAiBlockedReason(code: String): String = when {
+    code == "wake_unavailable" -> stringResource(R.string.task_center_article_ai_blocked_wake)
+    code == "user_cancelled" -> stringResource(R.string.task_center_article_ai_blocked_user)
     code == "configuration" -> stringResource(R.string.task_center_article_ai_blocked_config)
     code.startsWith("http_401") || code.startsWith("http_403") -> stringResource(R.string.task_center_article_ai_blocked_auth)
     code.startsWith("http_402") -> stringResource(R.string.task_center_article_ai_blocked_quota)
     code.startsWith("http_429") -> stringResource(R.string.task_center_article_ai_blocked_rate)
-    else -> code
+    else -> stringResource(R.string.task_center_article_failure_unknown_reason)
 }
 
 /** Real failure codes only; an unknown code is shown as is instead of being guessed. */
@@ -766,8 +874,13 @@ internal fun TaskCenterRowDivider() {
 }
 
 @Composable
-internal fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: () -> Unit) {
+internal fun TaskCenterTaskRow(
+    task: AsyncTaskListItem, title: String, onOpen: () -> Unit, offline: Boolean = false, occurrences: Int = 1,
+) {
     val copy = taskCenterCopy()
+    val waitsForNetwork = offline && com.dailysatori.core.worker.isNetworkAsyncTask(task.type) &&
+        task.status in setOf(AsyncTaskStatus.queued.name, AsyncTaskStatus.retrying.name) &&
+        (task.runAfterMs ?: 0L) <= Clock.System.now().toEpochMilliseconds()
     val row = taskCenterRowText(task, copy.strings)
     val progress = taskCenterProgress(task)
     Column(
@@ -788,10 +901,11 @@ internal fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: (
             TaskCenterStatusPill(
                 task.status,
                 yielded = taskCenterIsYield(task.status, task.lastErrorCode, task.lastErrorMessage),
+                waitingForNetwork = waitsForNetwork,
             )
             Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (row.headline.isNotBlank()) {
+        if (!waitsForNetwork && row.headline.isNotBlank()) {
             Text(row.headline, style = MaterialTheme.typography.bodyMedium)
         }
         if (row.detail.isNotBlank()) {
@@ -804,7 +918,8 @@ internal fun TaskCenterTaskRow(task: AsyncTaskListItem, title: String, onOpen: (
             )
         }
         Text(
-            taskCenterRowMetaText(
+            if (occurrences > 1) stringResource(R.string.task_center_issue_repeated, occurrences,
+                taskCenterWhenText(task.updatedAt, copy)) else taskCenterRowMetaText(
                 task,
                 row.retryAtMs,
                 taskCenterIsYield(task.status, task.lastErrorCode, task.lastErrorMessage),
@@ -856,9 +971,10 @@ internal fun taskCenterRowMetaText(
             add(String.format(copy.metaWaited, taskCenterDurationText(waited, copy.strings)))
         }
     } else {
-        add(String.format(copy.metaStarted, created))
+        add(String.format(copy.metaStarted, taskCenterWhenText(startedAt, copy)))
         val elapsedEnd = task.finishedAt ?: task.updatedAt
-        add(String.format(copy.metaElapsed, taskCenterDurationText((elapsedEnd - startedAt).coerceAtLeast(0L), copy.strings)))
+        val elapsed = elapsedEnd - task.createdAt
+        if (elapsed >= 0) add(String.format(copy.metaElapsed, taskCenterDurationText(elapsed, copy.strings)))
     }
     retryAtMs?.let {
         add(
@@ -976,10 +1092,14 @@ private fun TaskCenterMultiSelectDropdown(
 }
 
 @Composable
-internal fun TaskCenterStatusPill(status: String, yielded: Boolean = false) {
+internal fun TaskCenterStatusPill(status: String, yielded: Boolean = false, waitingForNetwork: Boolean = false) {
     val color = taskCenterStatusColor(status)
     Text(
-        if (yielded) stringResource(R.string.task_center_status_waiting_next) else asyncTaskStatusDisplayName(status),
+        when {
+            waitingForNetwork -> stringResource(R.string.task_center_status_waiting_network)
+            yielded -> stringResource(R.string.task_center_status_waiting_next)
+            else -> asyncTaskStatusDisplayName(status)
+        },
         style = MaterialTheme.typography.labelSmall,
         color = color,
         modifier = Modifier

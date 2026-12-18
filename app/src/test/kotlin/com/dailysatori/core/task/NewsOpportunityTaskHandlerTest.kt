@@ -18,6 +18,110 @@ import java.net.SocketException
 import kotlin.test.*
 
 class NewsOpportunityTaskHandlerTest {
+    @Test fun fortyArticlesResumeInSmallSlicesWithoutRepeatingCompletedRequests() {
+        var loads = 0
+        val analyzed = mutableListOf<String>()
+        withService(OpportunityAnalyzer { analyzed += it.article.key; null },
+            candidateSource = OpportunityCandidateSource { loads++; emptyList() },
+        ) { service ->
+            repeat(39) { i ->
+                service.markRead(ReadNewsArticle("article-$i", "新闻 $i", "正文 $i", source = "来源", readAt = i + 2L))
+            }
+            var checkpoint = ""
+            val reports = mutableListOf<Pair<Long, Long>>()
+            val reporter = object : AsyncTaskProgressReporter {
+                override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
+                    checkpoint = checkpointJson
+                    reports += current to total
+                }
+            }
+            val handler = NewsOpportunityTaskHandler(service)
+            repeat(13) {
+                val before = analyzed.size
+                assertIs<AsyncTaskExecutionResult.Yield>(handler.execute(1, "{}", checkpoint, reporter))
+                assertEquals(3, analyzed.size - before)
+                service.refresh() // Deliberately re-read the durable per-article checkpoints.
+            }
+            assertIs<AsyncTaskExecutionResult.Success>(handler.execute(1, "{}", checkpoint, reporter))
+            assertEquals(40, analyzed.size)
+            assertEquals(40, analyzed.distinct().size)
+            assertEquals(40L to 40L, reports.last())
+            assertTrue(reports.zipWithNext().all { (a, b) -> a.first <= b.first && a.second <= b.second })
+            assertEquals(1, loads, "resuming must not replace the saved candidate set")
+        }
+    }
+
+    @Test fun commitsBeforeLostProgressAreCountedOnResumeIncludingTheLastArticle() {
+        val analyzed = mutableListOf<String>()
+        withService(OpportunityAnalyzer { analyzed += it.article.key; null }) { service ->
+            repeat(39) { i ->
+                service.markRead(ReadNewsArticle("article-$i", "新闻 $i", "正文 $i", source = "来源", readAt = i + 2L))
+            }
+            var checkpoint = ""
+            val reports = mutableListOf<Pair<Long, Long>>()
+            val interruptions = mutableSetOf<Long>()
+            val reporter = object : AsyncTaskProgressReporter {
+                override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
+                    if (current in setOf(4L, 40L) && interruptions.add(current)) {
+                        assertEquals(40 - current.toInt(), service.state.value.pendingCount)
+                        throw CancellationException("result committed, progress write interrupted")
+                    }
+                    checkpoint = checkpointJson
+                    reports += current to total
+                }
+            }
+            val handler = NewsOpportunityTaskHandler(service)
+            var finished = false
+            for (turn in 1..20) {
+                val result = try {
+                    handler.execute(1, "{}", checkpoint, reporter)
+                } catch (_: CancellationException) {
+                    service.refresh()
+                    continue
+                }
+                if (result is AsyncTaskExecutionResult.Success) {
+                    finished = true
+                    break
+                }
+                assertIs<AsyncTaskExecutionResult.Yield>(result)
+            }
+            assertTrue(finished)
+            assertEquals(40L to 40L, reports.last())
+            assertEquals(setOf(4L, 40L), interruptions)
+            assertTrue(reports.zipWithNext().all { (a, b) -> a.first <= b.first && a.second <= b.second })
+            assertEquals(40, analyzed.size)
+            assertEquals(40, analyzed.distinct().size)
+        }
+    }
+
+    @Test fun aDeletedOrChangedCandidateDoesNotMakeItsOldReceiptCount() {
+        for (replacement in listOf(null, "修改后的正文")) {
+            val analyzed = mutableListOf<String>()
+            withService(OpportunityAnalyzer { analyzed += it.article.content; null }) { service ->
+                var checkpoint = ""
+                var interrupt = true
+                var completed = 0L
+                val reporter = object : AsyncTaskProgressReporter {
+                    override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
+                        if (interrupt && current == 1L) throw CancellationException("result committed, progress lost")
+                        completed = current
+                        checkpoint = checkpointJson
+                    }
+                }
+                val handler = NewsOpportunityTaskHandler(service)
+                assertFailsWith<CancellationException> { handler.execute(1, "{}", checkpoint, reporter) }
+                if (replacement == null) service.markUnread("one") else {
+                    service.markRead(ReadNewsArticle("one", "工具新闻", replacement, source = "来源", readAt = 1))
+                }
+                interrupt = false
+                service.refresh()
+                assertIs<AsyncTaskExecutionResult.Success>(handler.execute(1, "{}", checkpoint, reporter))
+                assertEquals(if (replacement == null) 0L else 1L, completed)
+                assertEquals(listOfNotNull("可核对的正文", replacement), analyzed)
+            }
+        }
+    }
+
     @Test fun closedAiConnectionRemainsRetryableAndKeepsPendingArticle() = withService(OpportunityAnalyzer {
         throw ClosedByteChannelException(SocketException("api_token=private"))
     }) { service ->

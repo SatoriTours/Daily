@@ -17,6 +17,7 @@ import com.dailysatori.service.remotenews.RemoteNewsApiSyncService
 import com.dailysatori.service.remotenews.XTimelineSyncService
 import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.service.unifiednews.UnifiedNewsSummaryStatus
+import com.dailysatori.service.unifiednews.UnifiedNewsGenerationExit
 import com.dailysatori.service.unifiednews.UnifiedNewsGenerationResult
 import com.dailysatori.service.unifiednews.UnifiedNewsSummaryService
 import com.dailysatori.service.unifiednews.UnifiedNewsTickDecision
@@ -88,7 +89,9 @@ class UnifiedNewsGenerateTaskHandler(
         }
         reporter.report(0, 2, "正在收集远程新闻", checkpointJson = """{"stage":"collecting"}""")
         val lease = reporter.executionLease
-        val persistGuard: () -> Boolean = { lease == null || leaseIsHeld(lease.taskId, lease.owner) }
+        val persistGuard: () -> Boolean = {
+            (lease == null || leaseIsHeld(lease.taskId, lease.owner)) && duplicateTickDecision(payload) == null
+        }
         // Every stage below is a real boundary the service reports; collection completing is the first one,
         // and the AI stages are only claimed once the service actually reached them.
         val beganNanos = System.nanoTime()
@@ -108,6 +111,7 @@ class UnifiedNewsGenerateTaskHandler(
                     force = force, ignoreSourceTimeFilter = ignoreSourceTimeFilter,
                     persistGuard = persistGuard, onStage = onStage, retryIfSyncUnavailable = retryIfSyncUnavailable,
                     now = Instant.fromEpochMilliseconds(nowMs()),
+                    keepSuccessfulOnNoMaterial = payload.mode == MODE_DUE,
                 )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -115,6 +119,11 @@ class UnifiedNewsGenerateTaskHandler(
             // A raw exception message must never reach the task log/export: classify it into safe constants.
             summaryStage("failed")
             return safeGenerationFailure(error)
+        }
+        if (result.exit == UnifiedNewsGenerationExit.SUPERSEDED) {
+            summaryStage("skipped_superseded")
+            reporter.report(2, 2, result.message.orEmpty(), checkpointJson = """{"stage":"skipped"}""")
+            return AsyncTaskExecutionResult.Success()
         }
         if (result.deferred) {
             // Congestion deferred the whole generation: keep the message visible, retry soon, spend no attempt.
@@ -125,7 +134,6 @@ class UnifiedNewsGenerateTaskHandler(
         summaryStage(when {
             result.success && result.status == UnifiedNewsSummaryStatus.SUCCESS -> if (persisted) "persisted" else "already_present"
             result.success && result.status == UnifiedNewsSummaryStatus.EMPTY -> "empty"
-            result.message?.contains("已被更新的新闻窗口取代") == true -> "skipped_superseded"
             else -> "failed"
         })
         reporter.report(1, 2, result.message ?: "正在生成新闻汇总", checkpointJson = """{"stage":"generated"}""")
@@ -133,14 +141,16 @@ class UnifiedNewsGenerateTaskHandler(
         if (result.success) {
             articleQueue?.enqueueLatest()
             reporter.report(2, 2, result.message ?: "远程新闻已更新", checkpointJson = """{"stage":"completed"}""")
-            return AsyncTaskExecutionResult.Success()
+            val resultJson = if (result.status == UnifiedNewsSummaryStatus.EMPTY) NEWS_EMPTY_RECEIPT else ""
+            return AsyncTaskExecutionResult.Success(resultJson)
         }
 
         val message = result.message ?: "远程新闻获取失败"
+        val code = if (result.exit == UnifiedNewsGenerationExit.NO_MATERIAL) NEWS_NO_MATERIAL_CODE else "remote_news_fetch_failed"
         return if (shouldRetryUnifiedNews(result)) {
-            AsyncTaskExecutionResult.RetryableFailure("remote_news_fetch_failed", message)
+            AsyncTaskExecutionResult.RetryableFailure(code, message)
         } else {
-            AsyncTaskExecutionResult.PermanentFailure("remote_news_fetch_failed", message)
+            AsyncTaskExecutionResult.PermanentFailure(code, message)
         }
     }
 

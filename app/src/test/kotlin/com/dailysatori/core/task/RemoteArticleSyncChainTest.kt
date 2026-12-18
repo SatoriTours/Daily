@@ -10,7 +10,10 @@ import com.dailysatori.data.repository.RemoteFeedSyncStateRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.data.repository.UnifiedNewsSummaryRepository
 import com.dailysatori.service.ai.AiConfigService
+import com.dailysatori.service.ai.AiPurpose
+import com.dailysatori.service.ai.AiRequestCoordinator
 import com.dailysatori.service.ai.AiService
+import com.dailysatori.service.asynctask.AsyncTaskExecutionLease
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
 import com.dailysatori.service.asynctask.AsyncTaskHandlerRegistry
 import com.dailysatori.service.asynctask.AsyncTaskRunOutcome
@@ -48,6 +51,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Clock
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -341,6 +347,26 @@ class RemoteArticleSyncChainTest {
     }
 
     @Test
+    fun terminalRssFailureReleasesGenerationUsingTodaysLocalMaterial() =
+        verifyNewsGeneration(0, "succeeded", "success", feedStatus = HttpStatusCode.NotFound, prepare = ::runFailedRssSync)
+
+    @Test
+    fun terminalRssFailureWithoutMaterialDoesNotReplaceASuccessfulSummary() =
+        verifyNewsGeneration(4, "failed", "success", seedSummary = true, feedStatus = HttpStatusCode.NotFound,
+            prepare = ::runFailedRssSync)
+
+    private suspend fun runFailedRssSync(
+        _db: DailySatoriDatabase,
+        tasks: AsyncTaskRepository,
+        sync: Long,
+        handler: RemoteArticleSyncTaskHandler,
+    ) {
+        val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(handler)))
+        assertIs<AsyncTaskRunOutcome.Failed>(runner.run(sync))
+        assertEquals("failed", tasks.getById(sync)?.status)
+    }
+
+    @Test
     fun aParkedSyncCanGenerateOnceFromAnEligibleLocalSnapshot() = verifyNewsGeneration(1, "succeeded", "success")
 
     @Test
@@ -418,13 +444,15 @@ class RemoteArticleSyncChainTest {
         snapshotAgeDays: Int,
         expectedTaskStatus: String,
         expectedSummaryStatus: String,
+        seedSummary: Boolean = false,
+        feedStatus: HttpStatusCode = HttpStatusCode.OK,
         prepare: suspend (DailySatoriDatabase, AsyncTaskRepository, Long, RemoteArticleSyncTaskHandler) -> Unit =
             { _, tasks, sync, _ ->
                 assertTrue(tasks.claimForRun(sync, "sync", Long.MAX_VALUE))
                 tasks.markRetry(sync, "offline", "offline", Long.MAX_VALUE)
             },
     ) =
-        withChain({ respond(feed(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/rss+xml")) }) { syncHandler, articles, _, driver ->
+        withChain({ respond(feed(0), feedStatus, headersOf(HttpHeaders.ContentType, "application/rss+xml")) }) { syncHandler, articles, _, driver ->
             val db = DailySatoriDatabase(driver)
             val tasks = AsyncTaskRepository(db)
             val sources = RemoteNewsSourceRepository(db)
@@ -432,6 +460,9 @@ class RemoteArticleSyncChainTest {
             val summaries = UnifiedNewsSummaryRepository(db)
             val now = Clock.System.now()
             val window = dailyUnifiedNewsWindowFor(now)
+            val previous = if (seedSummary) summaries.upsertSummary(
+                window, "已生成", "# 已有成功总结", "success", null, null, window.startMs - 1,
+            ) else null
             val article = RemoteArticle(
                 id = 101, title = "开源工具发布新版本", url = "https://news.example.com/release",
                 content = "开源工具的新版本改善了本地文档的整理与归档，并新增了 Markdown 导出功能。".repeat(4),
@@ -439,7 +470,8 @@ class RemoteArticleSyncChainTest {
             val syncService = RemoteArticleSyncService(articles, mappings)
             val sourceId = sources.getAll().single().id
             syncService.syncSourceArticles(
-                sourceId, "2020-01-01", listOf(article), window.startMs - snapshotAgeDays * 86_400_000L,
+                sourceId, if (snapshotAgeDays == 0) window.summaryDate else "2020-01-01",
+                listOf(article), window.startMs - snapshotAgeDays * 86_400_000L,
                 owner = syncService.ownerFor(sourceId),
             )
             val configs = AIConfigRepository(db)
@@ -464,9 +496,138 @@ class RemoteArticleSyncChainTest {
                 runner.run(refresh.taskId) // replayed WorkSpec must not send another request
 
                 assertEquals(expectedTaskStatus, tasks.getById(refresh.taskId)?.status, tasks.getById(refresh.taskId)?.last_error_message)
-                assertEquals(if (expectedSummaryStatus == "success") 1 else 0, requests)
+                assertEquals(if (expectedSummaryStatus == "success" && !seedSummary) 1 else 0, requests)
                 val summary = assertNotNull(summaries.getByWindow(window.summaryDate, "daily"))
                 assertEquals(expectedSummaryStatus, summary.status)
+                if (seedSummary) assertEquals(previous, summary)
+            }
+        }
+
+    @Test
+    fun recoveredMidnightChainSyncsAgainThenGeneratesFromNewMaterial() {
+        var feedRequests = 0
+        val contents = "新版增加本地阅读资料整理和 Markdown 导出能力。".repeat(8)
+        withChain({
+            if (++feedRequests == 1) respond("not found", HttpStatusCode.NotFound)
+            else respond("""<rss version="2.0"><channel><title>测试源</title><item><title>开源工具新版</title><link>https://news.example.com/tool</link><description>$contents</description></item></channel></rss>""",
+                headers = headersOf(HttpHeaders.ContentType, "application/rss+xml"))
+        }) { syncHandler, articles, _, driver ->
+            val db = DailySatoriDatabase(driver)
+            val tasks = AsyncTaskRepository(db)
+            val sources = RemoteNewsSourceRepository(db)
+            val summaries = UnifiedNewsSummaryRepository(db)
+            val mappings = RemoteArticleSyncRepository(db)
+            val configs = AIConfigRepository(db)
+            val zone = TimeZone.currentSystemDefault()
+            val midnight = dailyUnifiedNewsWindowFor(Clock.System.now(), zone).startMs
+            var now = midnight + 60_000
+            configs.insert("openai", "https://ai.example/v1", "test-token", "test-model", isDefault = 1)
+            var sends = 0
+            HttpClient(MockEngine {
+                sends++
+                respond("""{"choices":[{"message":{"content":"## 今日要点\n- 开源工具支持 Markdown 导出。[R1]"},"finish_reason":"stop"}]}""")
+            }).use { http ->
+                val service = UnifiedNewsSummaryService(AiService(http), AiConfigService(configs), articles, sources, mappings, summaries)
+                val generation = UnifiedNewsGenerateTaskHandler(service, nowMs = { now }, taskRepo = tasks, leaseIsHeld = tasks::hasRunningLease)
+                val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(syncHandler, generation)))
+                val original = enqueueUnifiedNewsRefresh(tasks, true, false, "due", midnight, schedule = {})
+                assertIs<AsyncTaskRunOutcome.Failed>(runner.run(assertNotNull(original.predecessorId)))
+                assertIs<AsyncTaskRunOutcome.Failed>(runner.run(original.taskId))
+                assertEquals(NEWS_NO_MATERIAL_CODE, tasks.getById(original.taskId)?.last_error_code)
+                assertEquals(0, sends)
+                driver.execute(null, "UPDATE async_task SET finished_at = ? WHERE id = ?", 2) {
+                    bindLong(0, now)
+                    bindLong(1, original.taskId)
+                }
+                now = midnight + (7 * 60 + 47) * 60_000L
+                val attempt = unifiedNewsDueAttempt(tasks, midnight, now, zone)
+                assertTrue(attempt.startNew && attempt.recovery)
+                val recovery = enqueueUnifiedNewsRefresh(tasks, true, false, "due", midnight, recovery = attempt.recovery, schedule = {})
+                assertNotEquals(original.predecessorId, recovery.predecessorId)
+                assertIs<AsyncTaskRunOutcome.Succeeded>(runner.run(assertNotNull(recovery.predecessorId)))
+                assertIs<AsyncTaskRunOutcome.Succeeded>(runner.run(recovery.taskId))
+                assertEquals(1, sends)
+                assertEquals("success", summaries.getLatestSuccessful()?.status)
+            }
+        }
+    }
+
+    @Test
+    fun crossingTheWindowDuringCollectionSendsNoAiRequest() = verifyOldWindowDoesNotSend("collected")
+
+    @Test
+    fun crossingTheWindowWhileWaitingForAiPermitSendsNoAiRequest() = verifyOldWindowDoesNotSend("ai_queued")
+
+    @Test
+    fun aRevokedLeaseWhileWaitingForAiPermitSendsNoAiRequest() =
+        verifyOldWindowDoesNotSend("ai_queued", revokeLease = true)
+
+    private fun verifyOldWindowDoesNotSend(crossAtStage: String, revokeLease: Boolean = false) =
+        withChain({ respond(feed(0), HttpStatusCode.OK) }) { _, articles, _, driver ->
+            val db = DailySatoriDatabase(driver)
+            val tasks = AsyncTaskRepository(db)
+            val sources = RemoteNewsSourceRepository(db)
+            val mappings = RemoteArticleSyncRepository(db)
+            val summaries = UnifiedNewsSummaryRepository(db)
+            val configs = AIConfigRepository(db)
+            val zone = TimeZone.currentSystemDefault()
+            fun at(time: String) = LocalDateTime.parse("2026-12-18T" + time).toInstant(zone)
+            var now = at("20:59:00")
+            val window = dailyUnifiedNewsWindowFor(now)
+            val source = sources.getAll().single()
+            val sync = RemoteArticleSyncService(articles, mappings)
+            sync.syncSourceArticles(source.id, window.summaryDate, listOf(RemoteArticle(
+                id = 41, title = "开源工具发布新版本", url = "https://news.example.com/tool",
+                content = "新版本改善了阅读资料的本地文档整理，并新增 Markdown 导出功能。".repeat(5),
+            )), now.toEpochMilliseconds(), owner = sync.ownerFor(source.id))
+            configs.insert("openai", "https://ai.example/v1", "test-token", "test-model", isDefault = 1)
+            val gate = AiRequestCoordinator(backgroundIntervalMs = 0)
+            var requests = 0
+            HttpClient(MockEngine {
+                requests++
+                respond("""{"choices":[{"message":{"content":"工具新增了导出功能。[R1]"},"finish_reason":"stop"}]}""")
+            }).use { http ->
+                val service = UnifiedNewsSummaryService(AiService(http, gate), AiConfigService(configs), articles, sources, mappings, summaries)
+                val realHandler = UnifiedNewsGenerateTaskHandler(service, nowMs = { now.toEpochMilliseconds() },
+                    leaseIsHeld = tasks::hasRunningLease, taskRepo = tasks)
+                val task = enqueueUnifiedNewsRefresh(tasks, true, false, "due", at("18:00:00").toEpochMilliseconds(), schedule = {})
+                check(tasks.claimForRun(task.taskId, "summary", Long.MAX_VALUE))
+                val release = CompletableDeferred<Unit>()
+                var holders = 0
+                val bothHeld = CompletableDeferred<Unit>()
+                if (crossAtStage == "ai_queued") {
+                    repeat(2) {
+                        launch {
+                            gate.withRequest("https://ai.example/v1", AiPurpose.INTERACTIVE) {
+                                if (++holders == 2) bothHeld.complete(Unit)
+                                release.await()
+                            }
+                        }
+                    }
+                    withTimeout(2_000) { bothHeld.await() }
+                }
+                var crossed = false
+                val reporter = object : AsyncTaskProgressReporter {
+                    override val executionLease = AsyncTaskExecutionLease(task.taskId, "summary")
+                    override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {
+                        if (checkpointJson.contains("\"stage\":\"$crossAtStage\"")) {
+                            crossed = true
+                            if (revokeLease) tasks.cancel(task.taskId) else now = at("21:00:00")
+                            release.complete(Unit)
+                        }
+                    }
+                }
+                val result = try {
+                    withTimeout(4_000) {
+                        realHandler.execute(task.taskId, assertNotNull(tasks.getById(task.taskId)).payload_json, "", reporter)
+                    }
+                } finally {
+                    release.complete(Unit)
+                }
+                assertTrue(crossed, "test must reach $crossAtStage")
+                assertEquals(0, requests, "the real HTTP engine must not see an expired or unowned request")
+                assertIs<AsyncTaskExecutionResult.Success>(result)
+                assertNull(summaries.getByWindow(window.summaryDate, "daily"))
             }
         }
 

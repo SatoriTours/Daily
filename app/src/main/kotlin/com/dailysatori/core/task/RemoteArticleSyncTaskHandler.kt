@@ -57,6 +57,7 @@ class RemoteArticleSyncTaskHandler(
     private val apiSyncService: RemoteNewsApiSyncService? = null,
     /** The personal X timeline: its own endpoint and its own credential, never the generic news API. */
     private val xTimelineSyncService: com.dailysatori.service.remotenews.XTimelineSyncService? = null,
+    private val onRssSuccess: ((Remote_news_source, Long) -> Unit)? = null,
 ) : AsyncTaskHandler {
     override val type: String = TYPE
 
@@ -126,7 +127,7 @@ class RemoteArticleSyncTaskHandler(
                 suspend fun reportProgress() = progressLock.withLock {
                     reportArticleProgress(reporter, source.id, completed, total, cumulative)
                 }
-                val fetched = fetchSource(source, sourceDate, now, reporter.executionLease) { progress ->
+                val fetched = fetchSource(source, sourceDate, now, reporter.executionLease, payload.mode != MODE_AUTO_REFRESH) { progress ->
                     // Gap promotion passes one article at a time. Count across the entire source, not each call.
                     if (progress.processed == 1) priorBatches = cumulative
                     cumulative = RemoteArticleSyncProgress(
@@ -139,6 +140,16 @@ class RemoteArticleSyncTaskHandler(
                     if (cumulative.processed == 1 || cumulative.processed % ARTICLE_PROGRESS_STEP == 0) reportProgress()
                 }
                 if (cumulative.processed > 1 && cumulative.processed % ARTICLE_PROGRESS_STEP != 0) reportProgress()
+                if (source.transport == com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS &&
+                    fetched.successful > 0 && fetched.failures.isEmpty() && payload.mode != MODE_HISTORY
+                ) {
+                    val completedAt = clock.now().toEpochMilliseconds()
+                    val lease = reporter.executionLease
+                    onRssSuccess?.let { record ->
+                        if (lease == null) record(source, completedAt)
+                        else taskRepo?.withRunningLease(lease.taskId, lease.owner) { record(source, completedAt) }
+                    }
+                }
                 fetched
             }
             val value = (shared as? NewsSourceFetchShare.Owned)?.value
@@ -352,6 +363,7 @@ class RemoteArticleSyncTaskHandler(
         sourceDate: String,
         now: Long,
         lease: AsyncTaskExecutionLease?,
+        allowHistory: Boolean,
         onArticleProgress: suspend (RemoteArticleSyncProgress) -> Unit,
     ): SourceFetch {
         // Every transport keeps the configuration and task lease from this run, never a newer claimant.
@@ -369,7 +381,7 @@ class RemoteArticleSyncTaskHandler(
             return fetchXTimelineSource(source, sourceDate, now, owner)
         }
         if (RemoteNewsApiSyncService.isApiTransport(source.transport)) return fetchApiSource(source, sourceDate, now, owner, onArticleProgress)
-        return fetchFeedSource(source, sourceDate, now, owner, onArticleProgress)
+        return fetchFeedSource(source, sourceDate, now, owner, allowHistory, onArticleProgress)
     }
 
     /** The authorized user's own following timeline; no generic news API and no bookmark credential. */
@@ -445,6 +457,7 @@ class RemoteArticleSyncTaskHandler(
         sourceDate: String,
         now: Long,
         owner: SyncOwnership,
+        allowHistory: Boolean,
         onArticleProgress: suspend (RemoteArticleSyncProgress) -> Unit,
     ): SourceFetch = when (val config = remoteNewsService.configOrFailure(
         source.activeNewsConfig().baseUrl,
@@ -462,6 +475,7 @@ class RemoteArticleSyncTaskHandler(
                 // A source that was just added imports its chosen range; an existing source keeps its
                 // articles until the user explicitly starts a history backfill.
                 historyPolicy = RemoteFeedHistoryPolicy.strategyOf(source.history_policy),
+                allowHistory = allowHistory,
                 onArticleProgress = onArticleProgress,
             )
             syncStage("sync_done", source.id)
@@ -498,6 +512,7 @@ class RemoteArticleSyncTaskHandler(
         private const val ARTICLE_PROGRESS_STEP = 16
         private const val SCHEDULED_SOURCE_SLOTS = 3
         const val TYPE = "remote_article_sync"
+        const val MODE_AUTO_REFRESH = "auto_refresh"
 
         /** One source-scoped bounded history round; it continues itself until the walk finishes. */
         const val MODE_HISTORY = "history"

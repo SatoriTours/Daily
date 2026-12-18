@@ -17,6 +17,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -85,6 +86,25 @@ class UnifiedNewsTickExecutionTest {
     }
 
     @Test
+    fun anInFlightTickCannotPersistAfterTheNextWindowBecomesDue() = withTasks { tasks ->
+        val tick = localEpochMillis(hour = 8, minute = 0)
+        val task = enqueueUnifiedNewsRefresh(tasks, true, false, "due", tick, schedule = {})
+        var now = at0830
+        val handler = UnifiedNewsGenerateTaskHandler(
+            nowMs = { now },
+            generateDaily = { _, _, guard, _ ->
+                val canPersist = requireNotNull(guard)
+                assertTrue(canPersist())
+                now = at1335
+                assertFalse(canPersist(), "the clock moved to a new due window before any worker revoked the lease")
+                UnifiedNewsGenerationResult(true, UnifiedNewsSummaryStatus.SUCCESS)
+            },
+        )
+
+        execute(handler, task.taskId, tasks)
+    }
+
+    @Test
     fun manualRefreshOwnsItsTaskAndKeepsForceSemantics() = withTasks { tasks ->
         val tick = latestDueUnifiedNewsWindow(Instant.fromEpochMilliseconds(at1335)).endMs
         val automatic = enqueueUnifiedNewsRefresh(tasks, true, false, "due", tick, schedule = {})
@@ -119,11 +139,12 @@ class UnifiedNewsTickExecutionTest {
         execute(handler, first.taskId, tasks)
         assertEquals(1, generation.calls, "a covered tick must not regenerate")
 
-        // Even a fresh task row for the same tick is stopped by the handler guard.
+        // A late scheduled wakeup must not recreate the completed chain.
         assertTrue(tasks.claimForRun(first.taskId, "test", Long.MAX_VALUE))
         tasks.finishSuccess(first.taskId, "")
         val again = enqueueUnifiedNewsRefresh(tasks, true, false, "due", tick, schedule = {})
-        assertTrue(again.created, "a finished tick row may be re-created for retry")
+        assertFalse(again.created)
+        assertEquals(first.taskId, again.taskId)
         execute(handler, again.taskId, tasks)
         assertEquals(1, generation.calls)
     }

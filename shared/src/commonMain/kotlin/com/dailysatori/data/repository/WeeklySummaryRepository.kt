@@ -67,8 +67,11 @@ class WeeklySummaryRepository(private val db: DailySatoriDatabase) {
         }
     }
 
-    fun claimGeneration(id: Long, staleAfterMs: Long = 30 * 60 * 1000L): Boolean = db.transactionWithResult {
+    fun claimGeneration(
+        id: Long, staleAfterMs: Long = 30 * 60 * 1000L, pendingOnly: Boolean = false,
+    ): Boolean = db.transactionWithResult {
         val current = q.selectWeeklySummaries().executeAsList().firstOrNull { it.id == id } ?: return@transactionWithResult false
+        if (pendingOnly && current.status != "pending") return@transactionWithResult false
         val now = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
         if (current.status == "generating" && current.updated_at > now - staleAfterMs) {
             return@transactionWithResult false

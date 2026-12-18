@@ -41,6 +41,15 @@ class BackupServiceTest {
         } finally { DiagnosticLog.diagnostics = previous }
     }
 
+    @Test fun catchUpAndPeriodicCannotWriteTwoArchivesWithinTheSameSuccessWindow() = runBlocking {
+        val fixture = backupFixture()
+        fixture.files.seedFile(fixture.files.databasePathValue, "database")
+        assertTrue(fixture.service.isScheduledBackupDue())
+        assertEquals(BackupOutcome.COMPLETED, fixture.service.backupIfConfigured(onlyWhenDue = true))
+        assertFalse(fixture.service.isScheduledBackupDue())
+        assertEquals(BackupOutcome.NOT_DUE, fixture.service.backupIfConfigured(onlyWhenDue = true))
+    }
+
     @Test fun scheduledBackupWithoutConfigurationSkipsWithoutRecordingSuccess() = runBlocking {
         val fixtures = listOf(backupFixture(password = null), backupFixture().also { it.settings.remove(SettingKeys.backupDir) })
         for (fixture in fixtures) {

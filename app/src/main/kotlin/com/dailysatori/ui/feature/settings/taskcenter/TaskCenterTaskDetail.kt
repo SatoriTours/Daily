@@ -194,7 +194,7 @@ internal fun TaskCenterTaskDetail(
         }
         if (showDiagnostics) {
             item(key = "task-timing") {
-                Column(Modifier.padding(horizontal = Spacing.m)) { TaskCenterTimingRows(task) }
+                Column(Modifier.padding(horizontal = Spacing.m)) { TaskCenterTimingRows(task, taskCenterRecordedExecutionMs(rounds)) }
             }
             item(key = "task-payload") {
                 Column(Modifier.padding(horizontal = Spacing.m)) {
@@ -472,12 +472,12 @@ private fun TaskCenterNavRow(title: String, hint: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun TaskCenterTimingRows(task: Async_task) {
+private fun TaskCenterTimingRows(task: Async_task, recordedExecutionMs: Long?) {
     val copy = taskCenterCopy()
     val strings = copy.strings
     val finishedAt = task.finished_at
-    val queued = (task.started_at ?: task.updated_at) - task.created_at
-    val elapsed = (finishedAt ?: task.updated_at) - (task.started_at ?: task.created_at)
+    val queued = (task.started_at ?: finishedAt)?.minus(task.created_at)?.takeIf { it >= 0 }
+    val elapsed = (finishedAt ?: task.updated_at) - task.created_at
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -492,12 +492,14 @@ private fun TaskCenterTimingRows(task: Async_task) {
                 copy.detailNotFinished
             },
         )
-        TaskCenterKeyValueRow(copy.detailQueueTime, if (queued >= 0) taskCenterDurationText(queued, strings) else strings.unknown)
+        TaskCenterKeyValueRow(copy.detailQueueTime, queued?.let { taskCenterDurationText(it, strings) } ?: strings.unknown)
         // updated_at is the last progress write, not "now": the label must not imply live elapsed time.
         TaskCenterKeyValueRow(
             if (task.finished_at == null) copy.detailRunningProgress else copy.detailTotalTime,
             if (elapsed >= 0) taskCenterDurationText(elapsed, strings) else strings.unknown,
         )
+        TaskCenterKeyValueRow(stringResource(R.string.task_center_detail_recorded_execution),
+            recordedExecutionMs?.let { taskCenterDurationText(it, strings) } ?: strings.unknown)
         TaskCenterKeyValueRow(copy.detailLastUpdate, taskCenterWhenText(task.updated_at, copy))
     }
 }

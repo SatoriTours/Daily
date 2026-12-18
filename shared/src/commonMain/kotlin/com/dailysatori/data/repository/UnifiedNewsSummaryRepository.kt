@@ -15,6 +15,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.withContext
 
 /** Keep the invalidation listener after a failed read. Retry only when the database notifies again. */
 internal fun <T : Any> Query<T>.observeNewsRows(): Flow<Result<List<T>>> = asFlow().map { query ->
@@ -26,6 +28,13 @@ internal fun <T : Any> Query<T>.observeNewsRows(): Flow<Result<List<T>>> = asFlo
         Result.failure(e)
     }
 }.flowOn(Dispatchers.IO)
+
+data class HomeHeadlineSnapshot(
+    val readable: Unified_news_summary?,
+    val visible: Unified_news_summary?,
+    val sources: List<Unified_news_source>,
+    val sourceUnavailable: Boolean = false,
+)
 
 class UnifiedNewsSummaryRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
@@ -39,6 +48,42 @@ class UnifiedNewsSummaryRepository(private val db: DailySatoriDatabase) {
 
     fun observeHomeHeadline(): Flow<List<Unified_news_summary>> =
         q.selectHomeHeadline(whitespace).asFlow().mapToList(Dispatchers.IO)
+
+    /** Summary and source changes are refresh signals only; the read transaction owns the pair. */
+    fun observeHomeHeadlineSignals(): Flow<Unit> = merge(
+        q.selectHomeHeadline(whitespace).asFlow().mapToList(Dispatchers.IO).map {},
+        q.selectHomeHeadlineSources(whitespace).asFlow().mapToList(Dispatchers.IO).map {},
+    )
+
+    suspend fun readHomeHeadlineSnapshot(retained: Unified_news_summary?): Result<HomeHeadlineSnapshot?> =
+        withContext(Dispatchers.IO) {
+            try {
+                Result.success(db.transactionWithResult {
+                    val readable = q.selectHomeHeadline(whitespace).executeAsOneOrNull()
+                    val visible = readable ?: retained?.takeIf { previous ->
+                        q.selectUnifiedNewsSummaryByWindow(previous.summary_date, previous.window_key)
+                            .executeAsOneOrNull()?.id == previous.id
+                    } ?: return@transactionWithResult null
+                    val sources = try {
+                        Result.success(q.selectUnifiedNewsSources(visible.id).executeAsList())
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    }
+                    HomeHeadlineSnapshot(
+                        readable = readable,
+                        visible = visible,
+                        sources = sources.getOrElse { emptyList() },
+                        sourceUnavailable = sources.isFailure,
+                    )
+                })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
 
     fun observeSources(id: Long) = q.selectUnifiedNewsSources(id).observeNewsRows()
 
@@ -85,10 +130,12 @@ class UnifiedNewsSummaryRepository(private val db: DailySatoriDatabase) {
         message: String,
         sourceWarnings: String?,
         leaseGuard: (() -> Boolean)? = null,
+        keepSuccessful: Boolean = false,
     ): Boolean? = q.transactionWithResult {
         if (leaseGuard?.invoke() == false) return@transactionWithResult null
         val existing = getByWindow(window.summaryDate, window.key.value)
         if (existing == null || existing.content.isBlank()) return@transactionWithResult false
+        if (keepSuccessful && existing.status == "success") return@transactionWithResult true
         upsertSummary(
             window = window,
             title = title,

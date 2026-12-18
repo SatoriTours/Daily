@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.work.Constraints
 import com.dailysatori.core.startup.StartupWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.workDataOf
+import kotlinx.coroutines.flow.first
+import com.dailysatori.service.weekly.latestDueWeeklySummaryRange
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -39,6 +44,22 @@ class WeeklySummaryScheduler(private val context: Context) {
         )
     }
 
+    internal suspend fun recoverMissed(service: WeeklySummaryService) {
+        val now = Clock.System.now()
+        val range = latestDueWeeklySummaryRange(now)
+        if (!service.shouldRunScheduled(range)) return
+        val work = WorkManager.getInstance(context)
+        if (!work.canRecoverMissedPlan(WORK_NAME, now.toEpochMilliseconds())) return
+        val catchUpName = "$WORK_NAME-missed-${range.first}"
+        if (work.getWorkInfosForUniqueWorkFlow(catchUpName).first().isNotEmpty()) return
+        work.enqueueUniqueWork(catchUpName, ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<WeeklySummaryWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true).build())
+                .setInputData(workDataOf(CATCHUP_WEEK_START to range.first))
+                .build())
+    }
+
     private companion object {
         const val WORK_NAME = "weekly-summary"
     }
@@ -50,14 +71,17 @@ class WeeklySummaryWorker(
 ) : StartupWorker(appContext, params) {
     override suspend fun doReadyWork(): Result {
         val service = GlobalContext.get().get<WeeklySummaryService>()
-        val range = service.getLastCompletedWeekRange() ?: return Result.success()
-        return if (service.generateWeeklySummary(range.first, range.second)) {
-            Result.success()
-        } else {
-            Result.retry()
-        }
+        if (GlobalContext.get().get<com.dailysatori.data.repository.SettingRepository>()
+                .get("transfer.background_hold") == "true") return Result.success()
+        val range = latestDueWeeklySummaryRange()
+        val intended = inputData.getLong(CATCHUP_WEEK_START, -1)
+        if (intended >= 0 && intended != range.first) return Result.success()
+        // An attempted weekly AI call has no per-request checkpoint; never silently replay it.
+        return if (service.checkAndGenerate(range)) Result.success() else Result.failure()
     }
 }
+
+private const val CATCHUP_WEEK_START = "catchup_week_start"
 
 internal fun nextWeeklySummaryDelayMs(
     now: kotlinx.datetime.Instant = Clock.System.now(),

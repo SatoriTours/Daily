@@ -14,6 +14,24 @@ import kotlinx.datetime.Clock
 import kotlin.test.*
 
 class HotNewsSubscriptionTest {
+    @Test fun freshSuccessfulBoardIsShownWithoutAnotherFetch() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+            store.configure(HotNewsPlatform.V2EX, true, "https://feed.example/v2ex")
+            store.save(HotNewsBoard(HotNewsPlatform.V2EX, listOf(HotNewsItem(
+                "1", HotNewsPlatform.V2EX, 1, "缓存标题", "https://www.v2ex.com/t/1",
+            )), fetchedAt = Clock.System.now().toEpochMilliseconds() - 20 * 60_000L))
+            var requests = 0
+            HttpClient(MockEngine { requests++; respond("offline", HttpStatusCode.ServiceUnavailable) }).use { http ->
+                val service = HotNewsService(HotNewsClient(http), store, { it })
+                assertEquals("缓存标题", service.boards.value.first { it.platform == HotNewsPlatform.V2EX }.items.single().originalTitle)
+                service.refresh(HotNewsPlatform.V2EX)
+                assertEquals(0, requests, "a twenty-minute-old successful board is still fresh in the foreground")
+            }
+        }
+    }
+
     @Test fun unconfiguredXAndXiaohongshuFeedsHaveNoDirectFallback() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)

@@ -95,8 +95,9 @@ class MySpaceViewModel(
 
     private fun enqueueAnalysis(automatic: Boolean) {
         val id = tasks.enqueue(NewsOpportunityTaskHandler.TYPE, "{\"automatic\":$automatic}",
-            uniqueKey = NewsOpportunityTaskHandler.TYPE, maxAttempts = NewsOpportunityTaskHandler.MAX_ATTEMPTS)
-        scheduler.enqueue(id)
+            uniqueKey = NewsOpportunityTaskHandler.TYPE, maxAttempts = NewsOpportunityTaskHandler.MAX_ATTEMPTS,
+            priority = if (automatic) 0 else 10)
+        if (automatic) scheduler.enqueue(id) else scheduler.enqueueManualOpportunity(id)
     }
     private suspend fun scheduleAutomaticAnalysis() = refreshRecommendationsIfReady(thoughts.state.value, service) {
         enqueueAnalysis(automatic = true)

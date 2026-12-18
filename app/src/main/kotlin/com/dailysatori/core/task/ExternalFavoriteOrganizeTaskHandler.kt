@@ -20,6 +20,7 @@ class ExternalFavoriteOrganizeTaskHandler(
     private val sources: ExternalFavoriteSourceRepository,
     private val scheduler: ExternalFavoriteSyncScheduler,
     private val httpLogger: FavoriteSyncHttpLogger,
+    private val leaseIsHeld: (Long, String) -> Boolean = { _, _ -> true },
 ) : AsyncTaskHandler {
     override val type = "external_favorite_organize"
 
@@ -36,10 +37,11 @@ class ExternalFavoriteOrganizeTaskHandler(
         if (source.enabled == 0L) return AsyncTaskExecutionResult.PermanentFailure("source_disabled", "收藏来源已停用")
         var failed = 0
         var deferred = 0
-        reporter.report(0, 0, "收藏已保存，准备 AI 整理（每批最多 20 条，单条最多 90 秒）")
+        reporter.report(0, 0, "收藏已保存，准备 AI 整理（每批最多 4 条，单条最多 90 秒）")
         val processed = try { organizer.organizePendingForSource(
-            payload.sourceId, limit = 20,
+            payload.sourceId, limit = 4,
             httpLogger = httpLogger, taskId = taskId,
+            verifyLease = { reporter.executionLease?.let { leaseIsHeld(it.taskId, it.owner) } != false },
         ) { progress ->
             failed = progress.failed
             deferred = progress.deferred
@@ -48,6 +50,7 @@ class ExternalFavoriteOrganizeTaskHandler(
                 checkpointJson = """{"processed":${progress.processed},"failed":$failed,"deferred":$deferred,"itemId":${progress.itemId}}""",
             )
         } } catch (http: com.dailysatori.service.ai.AiHttpFailure) {
+            if (http.status == 402) return AsyncTaskExecutionResult.PermanentFailure("favorite_ai_quota", http.message.orEmpty())
             return remoteArticleProcessingFailure(http)
         }
         val hasMore = items.pendingAiBySource(payload.sourceId, 1).isNotEmpty()
@@ -55,6 +58,7 @@ class ExternalFavoriteOrganizeTaskHandler(
         if (hasMore && !paused) scheduler.enqueueOrganization(payload.sourceId, afterTaskId = taskId)
         val suffix = if (paused) "，正文抓取已暂缓，等待下次同步或手动重试" else if (hasMore) "，剩余内容已安排下一批" else ""
         reporter.report(processed.toLong(), processed.toLong(), "本批整理结束：成功 ${processed - failed - deferred} 条，失败 $failed 条，暂缓 $deferred 条$suffix")
+        if (failed > 0) return AsyncTaskExecutionResult.PermanentFailure("favorite_ai_items_failed", "有 $failed 条收藏整理待确认，已保留原文")
         return AsyncTaskExecutionResult.Success("""{"processed":$processed,"failed":$failed,"deferred":$deferred}""")
     }
 }

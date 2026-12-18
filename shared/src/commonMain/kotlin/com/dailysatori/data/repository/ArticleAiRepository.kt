@@ -211,8 +211,39 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     fun blocked() = settings.get(BLOCKED).orEmpty()
     fun block(code: String) = settings.upsert(BLOCKED, code)
     fun recover() = q.interruptArticleAiJobs()
-    fun pick(now: Long) = q.pickArticleAiJob(if (historyEnabled()) 1 else 0, now).executeAsOneOrNull()
-    fun nextTime() = q.articleAiNextTime(if (historyEnabled()) 1 else 0).executeAsOne().MIN
+    fun pick(now: Long, allowHistory: Boolean = true) =
+        q.pickArticleAiJob(if (allowHistory && historyEnabled()) 1 else 0, now).executeAsOneOrNull()
+
+    fun nextTime(allowHistory: Boolean = true) =
+        q.articleAiNextTime(if (allowHistory && historyEnabled()) 1 else 0).executeAsOne().MIN
+
+    internal fun historicalAttemptsSince(dayStart: Long) =
+        q.articleAiHistoricalAttemptsSince(dayStart).executeAsOne()
+
+    internal fun isolateOldAutomatic(now: Long) = q.isolateOldAutomaticArticleAiJobs(now - 24 * 60 * 60_000L)
+
+    internal fun isolateRepairBacklog() = q.isolateLargeAutomaticArticleAiBacklog()
+
+    internal fun rateLimitedUntil(): Long = settings.get(RATE_LIMIT_UNTIL)?.toLongOrNull() ?: 0L
+
+    internal fun deferForRateLimit(until: Long) =
+        settings.upsert(RATE_LIMIT_UNTIL, maxOf(rateLimitedUntil(), until).toString())
+
+    internal fun repairCandidates(now: Long) = q.articleAiRepairCandidates(now, now - 24 * 60 * 60_000L).executeAsList()
+    internal fun repairJob(id: Long) = q.articleAiJobForRepair(id).executeAsOneOrNull()
+    internal fun repairJobFor(wakeId: Long): Long? =
+        settings.get(REPAIR_WAKE)?.takeIf { it.substringBefore(':').toLongOrNull() == wakeId }
+            ?.substringAfter(':')?.toLongOrNull()
+
+    internal fun wakeRepairCoolingDown(now: Long) =
+        settings.get(REPAIR_AT)?.toLongOrNull()?.let { now - it < 6 * 60 * 60_000L } == true
+
+    internal fun recordWakeRepair(wakeId: Long, jobId: Long, now: Long) {
+        settings.upsert(REPAIR_AT, now.toString())
+        settings.upsert(REPAIR_WAKE, "$wakeId:$jobId")
+    }
+
+    internal fun clearWakeRepair() = settings.upsert(REPAIR_WAKE, "")
 
     /**
      * One real business snapshot. [retainedQueued] is every queued job still kept on disk;
@@ -458,6 +489,9 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     }
 
     companion object {
+        private const val REPAIR_WAKE = "article_ai_wake_repair_owner"
+        private const val REPAIR_AT = "article_ai_wake_repair_at"
+        private const val RATE_LIMIT_UNTIL = "article_ai_rate_limit_until"
         const val HISTORY_PRIORITY = 1L
         const val NEW = 2L
         const val MANUAL = 3L

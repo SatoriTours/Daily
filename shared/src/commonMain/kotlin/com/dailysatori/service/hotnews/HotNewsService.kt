@@ -80,7 +80,13 @@ class HotNewsService(
         store.remove(platform)
     }
 
-    suspend fun refresh(platform: HotNewsPlatform? = null, force: Boolean = false) {
+    suspend fun refresh(platform: HotNewsPlatform? = null, force: Boolean = false) =
+        refreshConfigured(platform, force, freshForMs = null)
+
+    /** Maintenance only warms the reading cache; it never starts paid translations or official X calls. */
+    suspend fun refreshStale(freshForMs: Long) = refreshConfigured(null, false, freshForMs)
+
+    private suspend fun refreshConfigured(platform: HotNewsPlatform?, force: Boolean, freshForMs: Long?) {
         // Only added platforms that the user left enabled are fetched; a platform that was never
         // added has no configuration entry at all and is therefore skipped by construction.
         val platforms = (platform?.let(::listOf) ?: preferences.value.addedPlatforms(HotNewsPlatform.entries))
@@ -91,7 +97,9 @@ class HotNewsService(
                     DiagnosticLog.diagnostics.operation(DiagnosticSource.AI,
                         fields = mapOf("operation" to "hot_news_refresh", "hotNewsPlatform" to source.key,
                             "aiPurpose" to "external_content"),
-                        isFailure = { _: Unit -> board(source).error != null }) { refreshBoard(source, force) }
+                        isFailure = { _: Unit -> board(source).error != null }) {
+                        refreshBoard(source, force, freshForMs = freshForMs)
+                    }
                 }
             } }.awaitAll()
         }
@@ -109,10 +117,13 @@ class HotNewsService(
         }
     }
 
-    private suspend fun refreshBoard(platform: HotNewsPlatform, force: Boolean, translationsOnly: Boolean = false) {
+    private suspend fun refreshBoard(
+        platform: HotNewsPlatform, force: Boolean, translationsOnly: Boolean = false, freshForMs: Long? = null,
+    ) {
         val config = preferences.value.source(platform)
         if (!config.enabled) return
         val official = config.usesOfficialRanking(platform)
+        if (freshForMs != null && official && platform == HotNewsPlatform.X) return
         if (!translationsOnly && !official && config.feedUrl.isBlank()) {
             // Missing configuration is a fact, not a cache hit. Keep items/fetchedAt untouched and do
             // not let a fresh/translated legacy cache hide FEED_NOT_CONFIGURED. A translation-only
@@ -123,9 +134,9 @@ class HotNewsService(
             return
         }
         val previous = board(platform)
-        val ttl = if (platform == HotNewsPlatform.GITHUB) 60 * 60_000L else 15 * 60_000L
-        val hasCache = previous.items.isNotEmpty() || (platform == HotNewsPlatform.X && previous.fetchedAt > 0)
-        val fresh = hasCache && now() - previous.fetchedAt in 0 until ttl
+        val ttl = freshForMs ?: if (platform == HotNewsPlatform.GITHUB) 60 * 60_000L else 30 * 60_000L
+        val fresh = previous.fetchedAt > 0 && now() - previous.fetchedAt in 0 until ttl
+        if (freshForMs != null && (fresh || !store.reserveMaintenanceFetch(platform, config.version, now()))) return
         val xFetchFailed = platform == HotNewsPlatform.X && previous.error in setOf(HotNewsError.FETCH_FAILED,
             HotNewsError.X_AUTH_REQUIRED, HotNewsError.X_ACCESS_DENIED, HotNewsError.X_QUOTA_EXCEEDED, HotNewsError.X_RATE_LIMITED)
         if (!translationsOnly && !force && fresh && xFetchFailed) return
@@ -157,7 +168,7 @@ class HotNewsService(
             commit(platform, config) { update(platform) { it.copy(items = merged, fetchedAt = fetchedAt) } }
             logHotNewsProgress(platform, "cache", mapOf("cacheUsed" to useCache.toString(),
                 "count" to merged.size.toString(), "pendingCount" to merged.count(::needsTranslation).toString()))
-            translateBoard(platform, config)
+            if (freshForMs == null) translateBoard(platform, config)
             commit(platform, config) { store.save(board(platform)) }
         } catch (e: CancellationException) { throw e }
         catch (error: Exception) {

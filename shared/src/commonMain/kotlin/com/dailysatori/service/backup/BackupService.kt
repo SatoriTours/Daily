@@ -59,7 +59,7 @@ fun backupPasswordHint(name: String): String? {
     return Regex("""_hint_([^./]{3})\.zip\.enc$""").find(name)?.groupValues?.get(1)
 }
 
-enum class BackupOutcome { COMPLETED, NOT_CONFIGURED, FAILED }
+enum class BackupOutcome { COMPLETED, NOT_CONFIGURED, NOT_DUE, FAILED }
 
 class BackupService internal constructor(
     private val files: BackupFiles,
@@ -247,22 +247,30 @@ class BackupService internal constructor(
     /** A scheduled run needs no retry until the user supplies both settings.
      * Skipping does not publish an archive or advance lastBackupTime.
      */
-    suspend fun backupIfConfigured(): BackupOutcome = runBackup()
+    suspend fun backupIfConfigured(onlyWhenDue: Boolean = false): BackupOutcome = runBackup(onlyWhenDue)
+
+    fun isScheduledBackupDue(now: Long = clock.now().toEpochMilliseconds()): Boolean =
+        selectedBackupDir() != null && currentBackupPassword() != null && !hasRecentBackup(now)
+
+    private fun hasRecentBackup(now: Long): Boolean =
+        settings.get(SettingKeys.lastBackupTime)?.toLongOrNull()?.let { now - it in 0 until 24 * 60 * 60_000L } == true
 
     suspend fun backupNow(): Boolean = runBackup() == BackupOutcome.COMPLETED
 
-    private suspend fun runBackup() = DiagnosticLog.diagnostics.operation(
-        DiagnosticSource.BACKUP, isFailure = { it == BackupOutcome.FAILED }, isSkipped = { it == BackupOutcome.NOT_CONFIGURED },
-    ) { backupRecorded() }
+    private suspend fun runBackup(onlyWhenDue: Boolean = false) = DiagnosticLog.diagnostics.operation(
+        DiagnosticSource.BACKUP, isFailure = { it == BackupOutcome.FAILED },
+        isSkipped = { it == BackupOutcome.NOT_CONFIGURED || it == BackupOutcome.NOT_DUE },
+    ) { backupRecorded(onlyWhenDue) }
 
-    private suspend fun backupRecorded(): BackupOutcome {
+    private suspend fun backupRecorded(onlyWhenDue: Boolean): BackupOutcome {
         if (!operationMutex.tryLock()) return BackupOutcome.FAILED
-        _missingAttachments.value = emptyList()
-        _isBackingUp.value = true
-        _progress.value = 0.0
         var tempDirToClean: String? = null
         var cleanupSucceeded = true
         val result = try {
+            if (onlyWhenDue && hasRecentBackup(clock.now().toEpochMilliseconds())) return BackupOutcome.NOT_DUE
+            _missingAttachments.value = emptyList()
+            _isBackingUp.value = true
+            _progress.value = 0.0
             val backupDir = selectedBackupDir() ?: return failBackup("请先选择备份目录", BackupOutcome.NOT_CONFIGURED)
             val password = currentBackupPassword() ?: return failBackup("请先设置备份密码", BackupOutcome.NOT_CONFIGURED)
             if (!files.exists(files.getDatabasePath())) return failBackup("数据库文件不存在，无法创建完整备份")

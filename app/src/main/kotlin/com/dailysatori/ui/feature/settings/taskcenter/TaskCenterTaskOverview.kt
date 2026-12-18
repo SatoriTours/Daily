@@ -40,6 +40,20 @@ internal fun taskCenterLifecycleRounds(events: List<TaskCenterLifecycleEvent>): 
     }
 }
 
+/** Sum only rounds with logged start and end events; a truncated or old log is not guessed. */
+internal fun taskCenterRecordedExecutionMs(rounds: List<TaskCenterLifecycleRound>): Long? {
+    val terminal = setOf(TaskCenterLifecycleEventKind.Succeeded, TaskCenterLifecycleEventKind.Failed,
+        TaskCenterLifecycleEventKind.Retry, TaskCenterLifecycleEventKind.Yielded, TaskCenterLifecycleEventKind.Cancelled,
+        TaskCenterLifecycleEventKind.Interrupted)
+    val measured = rounds.mapNotNull { round ->
+        val start = round.events.firstOrNull()?.takeIf { it.kind == TaskCenterLifecycleEventKind.Started }?.atMs
+            ?: return@mapNotNull null
+        val end = round.events.lastOrNull { it.kind in terminal }?.atMs ?: return@mapNotNull null
+        (end - start).takeIf { it >= 0 }
+    }
+    return measured.takeIf { it.isNotEmpty() }?.sum()
+}
+
 /** Real outcome counters that only exist for AI organization tasks; every other type returns null. */
 internal data class TaskCenterOutcomeCounts(val succeeded: Long, val failed: Long, val deferred: Long)
 

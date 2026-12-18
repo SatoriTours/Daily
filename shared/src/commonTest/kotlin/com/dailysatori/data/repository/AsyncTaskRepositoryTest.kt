@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -106,6 +107,68 @@ class AsyncTaskRepositoryTest {
         runBlocking {
             assertEquals(setOf(unrelated, fresh), repository.observeTasksNeedingAttention(0).first().map { it.id }.toSet())
         }
+    }
+
+    @Test
+    fun replacedAndAutomaticNoMaterialTasksRemainInHistoryOnly() = withRepository { repository ->
+        fun fail(key: String, code: String): Long {
+            val id = repository.enqueue("remote_news_fetch", "{}", key)
+            check(repository.claimForRun(id, "failure", Long.MAX_VALUE))
+            repository.finishFailure(id, code, code)
+            return id
+        }
+        val replaced = fail("due:old", "superseded_window")
+        val noMaterial = fail("due:current", "remote_news_no_material")
+        val actionable = fail("due:configuration", "configuration")
+        runBlocking {
+            assertEquals(listOf(actionable), repository.observeTasksNeedingAttention(0).first().map { it.id })
+        }
+        assertEquals("failed", repository.getById(replaced)?.status)
+        assertEquals("failed", repository.getById(noMaterial)?.status)
+    }
+
+    @Test
+    fun explicitOpportunityRequestPromotesTheSameQueuedAutomaticTask() = withRepository { repo ->
+        val type = "news_opportunity_analysis"
+        val automatic = repo.enqueue(type, """{"automatic":true}""", type)
+        check(repo.claimForRun(automatic, "fixture", Long.MAX_VALUE))
+        repo.updateProgress(automatic, 3, 40, "saved", """{"completed":3}""")
+        repo.markRetry(automatic, "", "", Long.MAX_VALUE, consumeAttempt = false)
+        val manual = repo.enqueue(type, """{"automatic":false}""", type, priority = 10)
+        val task = requireNotNull(repo.getById(manual))
+        assertEquals(automatic, manual)
+        assertEquals(10L, task.priority)
+        assertEquals("""{"automatic":false}""", task.payload_json)
+        assertEquals("""{"completed":3}""", task.checkpoint_json)
+        assertNull(task.run_after_ms)
+    }
+
+    @Test
+    fun opportunityPromotionNeverMovesBusinessRetryAfterOrChangesRunningPayload() = withRepository { repo ->
+        val type = "news_opportunity_analysis"
+        val id = repo.enqueue(type, """{"automatic":true}""", type)
+        check(repo.claimForRun(id, "fixture", Long.MAX_VALUE))
+        assertEquals(id, repo.enqueue(type, """{"automatic":false}""", type, priority = 10))
+        assertEquals("""{"automatic":true}""", repo.getById(id)?.payload_json)
+        repo.markRetry(id, "rate_limited", "retry-after", Long.MAX_VALUE)
+        assertEquals(id, repo.enqueue(type, """{"automatic":false}""", type, priority = 10))
+        assertEquals("rate_limited", repo.getById(id)?.last_error_code)
+        assertEquals(Long.MAX_VALUE, repo.getById(id)?.run_after_ms)
+        val promoted = requireNotNull(repo.getById(id))
+        val duplicateManual = repo.enqueue(type, """{"automatic":false}""", type, priority = 10)
+        val afterManual = requireNotNull(repo.getById(id))
+        val duplicateAutomatic = repo.enqueue(type, """{"automatic":true}""", type)
+        val afterAutomatic = requireNotNull(repo.getById(id))
+        assertEquals(id, duplicateManual)
+        assertEquals(id, duplicateAutomatic)
+        assertEquals(promoted, afterManual)
+        assertEquals(promoted, afterAutomatic)
+        assertEquals(id, repo.enqueueUniqueFamily(type, """{"automatic":true}""", type, type))
+        assertEquals(promoted, repo.getById(id))
+        repo.cancel(id)
+        val new = repo.enqueue(type, """{"automatic":false}""", type, priority = 10)
+        assertNotEquals(new, id)
+        assertEquals("cancelled", repo.getById(id)?.status)
     }
 
     @Test
@@ -614,6 +677,26 @@ class AsyncTaskRepositoryTest {
             "a different news source must not wait for another source",
         )
         assertEquals(listOf(first, second), repository.runningTasksOfType("remote_article_sync", 10).map { it.id }.sorted())
+    }
+
+    @Test
+    fun historyPruningKeepsAutomaticNewsReceiptsButNotManualNewsHistory() = withRepository { repository ->
+        fun finish(key: String): Long {
+            val id = repository.enqueue("remote_news_fetch", "{}", key)
+            check(repository.claimForRun(id, "test", Long.MAX_VALUE))
+            repository.finishFailure(id, "remote_news_no_material", "no material")
+            return id
+        }
+        val original = finish("remote_news_fetch:due:1797436800000:news")
+        val recovery = finish("remote_news_fetch:due:1797436800000:recovery")
+        val manual = finish("remote_news_fetch:manual:news")
+        val newer = repository.enqueue("save_article", "{}")
+        check(repository.claimForRun(newer, "test", Long.MAX_VALUE))
+        repository.finishSuccess(newer, "")
+
+        assertEquals(listOf(manual), repository.pruneOldTasks(1))
+        assertEquals("failed", repository.getById(original)?.status)
+        assertEquals("failed", repository.getById(recovery)?.status)
     }
 
     @Test

@@ -111,6 +111,16 @@ class HotNewsStore(private val settings: SettingRepository) {
     }?.takeIf { it.platform == platform }
         ?.copy(refreshing = false)
 
+    internal fun reserveMaintenanceFetch(platform: HotNewsPlatform, version: Long, now: Long): Boolean {
+        val key = "hot_list_maintenance:${platform.key}"
+        val last = settings.get(key)
+        if (last?.substringBefore(':')?.toLongOrNull() == version &&
+            last.substringAfter(':').toLongOrNull()?.let { now - it in 0 until 15 * 60_000L } == true
+        ) return false
+        settings.upsert(key, "$version:$now")
+        return true
+    }
+
     fun save(board: HotNewsBoard) {
         settings.upsert("hot_news.v1:${board.platform.key}", json.encodeToString(board.copy(refreshing = false)))
     }

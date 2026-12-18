@@ -80,29 +80,32 @@ class ExternalFavoriteAiOrganizer(
         includeFailed: Boolean = false,
         httpLogger: FavoriteSyncHttpLogger = NoopFavoriteSyncHttpLogger,
         taskId: Long? = null,
+        verifyLease: () -> Boolean = { true },
         onProgress: suspend (ExternalFavoriteAiProgress) -> Unit = {},
     ): Int {
         val items = if (includeFailed) itemRepo.retryableAiBySource(sourceId, limit) else itemRepo.pendingAiBySource(sourceId, limit)
-        return organizeItems(items, httpLogger, taskId, onProgress)
+        return organizeItems(items, httpLogger, taskId, verifyLease, onProgress)
     }
 
     private suspend fun organizeItems(
         items: List<External_favorite_item>,
         httpLogger: FavoriteSyncHttpLogger = NoopFavoriteSyncHttpLogger,
         taskId: Long? = null,
+        verifyLease: () -> Boolean = { true },
         onProgress: suspend (ExternalFavoriteAiProgress) -> Unit = {},
     ): Int = withXContentFetchSession(
         items.filter { it.provider == ExternalFavoriteProvider.X.id }.map { it.source_id }.distinct()
             .map { xOfficialContentRequestLimit(sourceRepo?.getById(it)?.config_json.orEmpty()) }.minOrNull()
             ?: DEFAULT_X_OFFICIAL_CONTENT_LIMIT, httpLogger, taskId,
     ) {
-        organizeItemsInSession(items, httpLogger, taskId, onProgress)
+        organizeItemsInSession(items, httpLogger, taskId, verifyLease, onProgress)
     }
 
     private suspend fun organizeItemsInSession(
         items: List<External_favorite_item>,
         httpLogger: FavoriteSyncHttpLogger,
         taskId: Long?,
+        verifyLease: () -> Boolean,
         onProgress: suspend (ExternalFavoriteAiProgress) -> Unit,
     ): Int {
         var processed = 0
@@ -122,7 +125,7 @@ class ExternalFavoriteAiOrganizer(
             }
         }
 
-        analyzeWorkItems(work, httpLogger, taskId) { result ->
+        analyzeWorkItems(work, httpLogger, taskId, verifyLease) { result ->
             progressLock.withLock {
                 if (!itemRepo.saveAiResultIfUnchanged(result.item) { saveResult(result) }) {
                     if (result.error is XContentDeferredException) deferred += 1 else failed += 1
@@ -145,6 +148,7 @@ class ExternalFavoriteAiOrganizer(
             return true
         }
         if (result.error != null || input == null || analysis == null) {
+            if (result.error is FavoriteSendNoLongerOwned || itemRepo.stillHasUnconfirmedAiSend(item)) return false
             val deferred = result.error as? XContentDeferredException
             itemRepo.markAiState(item.id, if (deferred == null) ExternalItemAiStatus.failed.name else ExternalItemAiStatus.pending.name,
                 deferred?.reason ?: "ai_failed", result.error?.message.orEmpty().ifBlank { "External favorite AI organization failed." })
@@ -166,6 +170,7 @@ class ExternalFavoriteAiOrganizer(
         work: List<ExternalFavoriteAiWork>,
         httpLogger: FavoriteSyncHttpLogger,
         taskId: Long?,
+        verifyLease: () -> Boolean,
         onResult: suspend (ExternalFavoriteAiResult) -> Unit,
     ): Unit = coroutineScope {
         val concurrency = maxConcurrentAnalysis.coerceAtLeast(1)
@@ -173,7 +178,7 @@ class ExternalFavoriteAiOrganizer(
         work.map { entry ->
             async {
                 semaphore.withPermit {
-                    onResult(analyzeItemWithTimeout(entry, httpLogger, taskId))
+                    onResult(analyzeItemWithTimeout(entry, httpLogger, taskId, verifyLease))
                 }
             }
         }.awaitAll()
@@ -187,12 +192,16 @@ class ExternalFavoriteAiOrganizer(
      */
     private class ExternalFavoriteAiCall(val requestId: String, val attempt: Int = 1) {
         var requestLogged = false
+        var sends = 0
     }
+
+    private class FavoriteSendNoLongerOwned : IllegalStateException("Favorite AI request no longer owns the item")
 
     private suspend fun analyzeItemWithTimeout(
         entry: ExternalFavoriteAiWork,
         httpLogger: FavoriteSyncHttpLogger,
         taskId: Long?,
+        verifyLease: () -> Boolean,
     ): ExternalFavoriteAiResult {
         // One logical AI call per favorite: the request and its single outcome line share this id.
         val call = ExternalFavoriteAiCall(requestId = com.dailysatori.service.diagnostics.DiagnosticLog.newId())
@@ -202,7 +211,7 @@ class ExternalFavoriteAiOrganizer(
                     // One absolute budget for the whole item (content work, prompt build, every AI call):
                     // the gate defers deterministically before this timeout can expire.
                     com.dailysatori.service.ai.withAiCallDeadline(itemTimeoutMs) {
-                        analyzeItem(entry, httpLogger, taskId, call)
+                        analyzeItem(entry, httpLogger, taskId, call, verifyLease)
                     }
                 } ?: run {
                     val timeout = IllegalStateException("单条收藏整理超时，已跳过，可稍后重试")
@@ -222,7 +231,10 @@ class ExternalFavoriteAiOrganizer(
                 // Real provider status when known; 599 only for failures that have no HTTP status at all.
                 val realStatus = (error as? com.dailysatori.service.ai.AiHttpFailure)?.status
                 logAiFailure(httpLogger, taskId, entry.item, error, call, statusCode = realStatus ?: 599)
-                if (realStatus in setOf(400, 401, 403, 404, 429)) throw error
+                if (realStatus != null && realStatus in setOf(400, 401, 402, 403, 404, 429)) {
+                    if (call.sends <= 1) itemRepo.recordAiRejection(entry.item, realStatus, error.message.orEmpty())
+                    throw error
+                }
                 ExternalFavoriteAiResult(entry.item, entry.article, null, null, error)
             }
         }
@@ -233,6 +245,7 @@ class ExternalFavoriteAiOrganizer(
         httpLogger: FavoriteSyncHttpLogger,
         taskId: Long?,
         call: ExternalFavoriteAiCall,
+        verifyLease: () -> Boolean,
     ): ExternalFavoriteAiResult {
         val item = entry.item
         val input = item.toAiInput().withSupplementIfNeeded(item, httpLogger, taskId)
@@ -243,9 +256,22 @@ class ExternalFavoriteAiOrganizer(
         val analysis = retryTransientFailure(
             maxAttempts = AI_MAX_ATTEMPTS,
             initialDelayMs = retryDelayMs,
-            shouldRetry = ::isRetryableExternalFavoriteAiFailure,
+            shouldRetry = { error -> call.sends == 0 && error !is FavoriteSendNoLongerOwned &&
+                isRetryableExternalFavoriteAiFailure(error) },
         ) {
-            val generated = generateAnalysis?.invoke(input) ?: generateWithAi(input, entry.article.id)
+            val observer = com.dailysatori.service.ai.AiRequestObserver(state = {}, beforeSend = {
+                if (!verifyLease()) throw CancellationException("Favorite task lease lost")
+                if (sourceRepo?.getById(item.source_id)?.enabled == 0L) throw FavoriteSendNoLongerOwned()
+                if (call.sends == 0) {
+                    if (!itemRepo.recordPaidAiSend(item)) throw FavoriteSendNoLongerOwned()
+                } else if (!itemRepo.stillHasUnconfirmedAiSend(item)) {
+                    throw FavoriteSendNoLongerOwned()
+                }
+                call.sends++
+            })
+            val generated = generateAnalysis?.invoke(input) ?: kotlinx.coroutines.withContext(observer) {
+                generateWithAi(input, entry.article.id)
+            }
             if (githubAnalysisNeedsChineseRetry(input, generated)) {
                 throw IllegalStateException("GitHub 收藏整理未生成有效中文内容")
             }

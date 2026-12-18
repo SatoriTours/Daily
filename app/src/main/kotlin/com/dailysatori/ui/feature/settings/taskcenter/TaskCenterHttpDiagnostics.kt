@@ -701,7 +701,7 @@ internal fun taskCenterDurationText(millis: Long?, strings: TaskCenterStrings): 
     return "${hours}h ${remainingMinutes}m"
 }
 
-internal enum class TaskCenterLifecycleEventKind { Started, Progress, Succeeded, Failed, Retry, Cancelled, Interrupted, Unknown }
+internal enum class TaskCenterLifecycleEventKind { Started, Progress, Succeeded, Failed, Retry, Yielded, Cancelled, Interrupted, Unknown }
 
 internal data class TaskCenterLifecycleEvent(
     val atMs: Long?,
@@ -727,6 +727,7 @@ internal fun taskCenterLifecycleEvents(log: String, strings: TaskCenterStrings):
                 event.startsWith("succeeded") -> TaskCenterLifecycleEventKind.Succeeded
                 event.startsWith("failed") -> TaskCenterLifecycleEventKind.Failed
                 event.startsWith("retry") -> TaskCenterLifecycleEventKind.Retry
+                event.startsWith("yielded") -> TaskCenterLifecycleEventKind.Yielded
                 event.startsWith("cancelled") -> TaskCenterLifecycleEventKind.Cancelled
                 event.startsWith("interrupted") -> TaskCenterLifecycleEventKind.Interrupted
                 else -> TaskCenterLifecycleEventKind.Unknown
@@ -743,6 +744,7 @@ internal fun taskCenterLifecycleEvents(log: String, strings: TaskCenterStrings):
                         append(String.format(strings.evRetryAt, taskCenterTimestampText(it, strings)))
                     }
                 }
+                TaskCenterLifecycleEventKind.Yielded -> strings.yieldedWaiting
                 TaskCenterLifecycleEventKind.Cancelled -> strings.evCancelled
                 TaskCenterLifecycleEventKind.Interrupted -> strings.evInterrupted
                 TaskCenterLifecycleEventKind.Unknown -> strings.evUnknown
