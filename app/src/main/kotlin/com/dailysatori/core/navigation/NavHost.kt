@@ -130,7 +130,9 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onChat = { openAssistant(AssistantOpenRequest()) },
                 onIdeaTopics = { navController.navigate(IdeaTopicListRoute) },
                 onIdeaTopic = { navController.navigate(IdeaTopicDetailRoute(it)) },
-                onLedger = { navController.navigate(LedgerRoute) },
+                onLedger = { navController.navigate(LedgerRoute()) },
+                onPendingLedger = { navController.navigate(LedgerRoute(pending = true)) },
+                onTaskFailures = { navController.navigate(TaskCenterRoute(recentFailures = true)) },
                 onOpenHotNewsSettings = { platformKey -> navController.navigate(HotNewsSettingsRoute(platform = platformKey)) },
                 onOpenXFavoritesRss = { sourceId -> navController.navigate(XFavoritesRssSettingsRoute(sourceId)) },
                 initialHotNewsPlatform = homeRoute.hotNewsPlatform,
@@ -212,7 +214,11 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 },
             )
         }
-        measuredDestination<LedgerRoute>(performance) { com.dailysatori.ui.feature.ledger.LedgerScreen(onBack = { navController.popBackStack() }) }
+        measuredDestination<LedgerRoute>(performance) { entry ->
+            com.dailysatori.ui.feature.ledger.LedgerScreen(
+                onBack = { navController.popBackStack() }, initialPending = entry.toRoute<LedgerRoute>().pending,
+            )
+        }
         measuredDestination<LedgerEntryRoute>(performance) { entry ->
             com.dailysatori.ui.feature.ledger.LedgerEntryScreen(entry.toRoute<LedgerEntryRoute>().entryId,
                 onBack = { navController.popBackStack() })

@@ -1239,6 +1239,74 @@ speech_test.audio	测试失败：请选择不超过 1 MB、包含清晰人声的
 speech_test.timeout	测试失败：30 秒内未完成转写。请检查网络和服务商状态后重试。
 speech_test.network	测试失败：无法读取音频或连接服务。请检查文件访问权限、网络和代理设置后重试。
 speech_test.rejected	测试失败：服务拒绝请求或未返回有效转写文字。请检查音频格式、模型权限及服务商配置后重试。
+settings_home.capabilities	AI 与工具
+settings_home.data	数据与隐私
+settings_home.application	应用与支持
+settings_home.intake	自动记账与待办
+settings_home.sources	新闻与收藏来源
+settings_home.model	文字模型
+settings_home.speech	语音转写
+settings_home.tools	外部工具
+settings_home.backup	备份与恢复
+settings_home.logs	诊断与日志
+settings_home.version	版本更新
+settings_home.privacy	本机存储与外部数据使用
+settings_home.sms	短信
+settings_home.notification	通知
+settings_home.sms_both	短信记账和待办
+settings_home.sms_todo	短信待办
+settings_home.sms_ledger	短信记账
+settings_home.notification_both	通知记账和待办
+settings_home.notification_todo	通知待办
+settings_home.notification_ledger	通知记账
+settings_home.off	已关闭
+settings_home.on	已开启
+settings_home.access_needed	需授权
+settings_home.no_uses	尚未选择用途
+settings_home.no_apps	未选择来源应用
+settings_home.tag_count	%2$d 个 · 自动打标%1$s
+settings_home.source_count	新闻 %1$d · 收藏 %2$d
+settings_home.skill_count	技能 %1$d · 提示词插件 %2$d
+settings_home.server_count	MCP · %d 个服务已启用
+settings_home.local	局域网访问
+settings_home.unconfigured	尚未配置
+settings_home.not_backed_up	尚未完成备份
+settings_home.last_backup	上次备份 · %s
+settings_home.backup_error	备份失败，点此查看
+settings_home.backing_up	备份中…
+settings_home.recent_logs	本机近 30 分钟
+settings_home.grant	去设置
+settings_home.add	添加
+settings_home.notify_missing	通知未授权
+settings_home.time_missing	准时提醒未授权
+settings_home.channel_missing	部分提醒渠道已关闭
+settings_home.permission_count	%d 项权限需处理
+settings_home.allow	已允许
+settings_home.denied	未允许
+settings_home.read_sms	读取短信
+settings_home.read_notifications	读取应用通知
+settings_home.notify	发送提醒通知
+settings_home.timing	准时提醒
+settings_home.sound	声音
+settings_home.vibrate	振动
+settings_home.silent	静音
+settings_home.running	运行中
+settings_home.life_count	%d 条
+settings_home.idea_count	%d 个
+settings_home.expense	本月支出
+settings_home.pending	%d 笔待确认
+settings_home.loading	加载中…
+settings_home.unavailable	暂时无法读取
+settings_home.bad_config	请检查配置
+settings_home.open_failed	无法打开系统设置
+settings_home.optional	未启用
+settings_home.channel	提醒通知渠道
+settings_design.transfer	一键换机
+settings_design.transfer_hint	同一 Wi-Fi 下扫码迁移
+settings_design.permissions	权限管理
+settings_design.permissions_hint	提醒、短信与通知读取
+settings_design.add_source	添加来源
+settings_design.add_source_hint	新闻与外部收藏
 settings_design.hot_news	核心平台
 settings_design.hot_news_hint	核心平台与热点源
 settings_design.news_hint	配置远程新闻服务

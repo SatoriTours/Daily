@@ -111,6 +111,17 @@ class ContentSourcesSettingsViewModel(
         }
     }
 
+    // Count a linked subscription only once, just as the management list does.
+    internal suspend fun homeCounts(): Pair<Int, Int> = withContext(ioDispatcher) {
+        val sources = registry.load()
+        val favorites = sources.count {
+            it.kind == ContentSourceKind.X_FAVORITES || it.kind == ContentSourceKind.GITHUB_STARS
+        }
+        val platforms = hotNewsService?.preferences?.value ?: HotNewsSourcePreferences()
+        val added = platforms.addedPlatforms(HotNewsPlatform.entries).size
+        (sources.size - favorites + added) to favorites
+    }
+
     fun showNotice(key: String, arg: String? = null, intArg: Int? = null) {
         if (key.isBlank()) return
         _state.update {

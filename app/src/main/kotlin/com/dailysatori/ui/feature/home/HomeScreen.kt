@@ -161,6 +161,8 @@ fun HomeScreen(
     onIdeaTopics: () -> Unit = {},
     onIdeaTopic: (String) -> Unit = {},
     onLedger: () -> Unit = {},
+    onPendingLedger: () -> Unit = onLedger,
+    onTaskFailures: () -> Unit = onTasks,
     onOpenHotNewsSettings: (String?) -> Unit = {},
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     initialHotNewsPlatform: String? = null,
@@ -266,6 +268,8 @@ fun HomeScreen(
                                 onTasks = onTasks,
                                 onIdeaTopics = onIdeaTopics,
                                 onLedger = onLedger,
+                                onPendingLedger = onPendingLedger,
+                                onTaskFailures = onTaskFailures,
                             )
                             else -> UnifiedNewsScreen(settingsViewModel = settingsViewModel, onArticleClick = onArticleClick, onMyClick = onProfileClick,
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,

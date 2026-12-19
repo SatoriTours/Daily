@@ -5,29 +5,40 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
 import java.io.File
+import com.dailysatori.service.phone.PhoneOptions
+import com.dailysatori.ui.feature.settings.reminder.ReminderDeliveryAccess
 import com.dailysatori.service.i18n.I18nService
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.dailysatori.data.repository.SettingRepository
 import com.dailysatori.shared.db.DailySatoriDatabase
 
 class SettingsCatalogTest {
-    @Test fun homeHasElevenNavigableEntriesAndTwoDirectActionsInFourGroups() {
-        assertEquals(13, settingsHomeEntries.size)
-        assertEquals(4, settingsHomeEntries.map { it.group }.distinct().size)
-        val navigable = settingsHomeEntries.filter { it.action == null }
-        assertEquals(11, navigable.size)
-        assertEquals(11, navigable.map { it.destination.page }.distinct().size)
+    @Test fun homeHasSixteenDistinctRowsAndFiveContextualActions() {
+        assertEquals(listOf(4, 5, 4, 3), settingsHomeEntries.groupBy { it.group }.values.map { it.size })
+        assertEquals(16, settingsHomeEntries.map { it.title }.distinct().size)
+        assertEquals(16, settingsHomeEntries.map { it.destination }.distinct().size)
+        assertEquals(5, settingsHomeEntries.count { it.action != null })
+        val application = settingsHomeEntries.takeLast(3)
+        assertEquals(listOf(SettingsAction.CHECK_UPDATE, SettingsAction.EXPORT_LOGS, null),
+            application.map { it.action })
     }
 
-    @Test fun applicationGroupOffersDirectUpdateAndLogExportActions() {
-        val application = settingsHomeEntries.filter { it.group == "settings_design.application" }
-        assertEquals(
-            listOf("settings_design.check_update", "settings_design.export_logs",
-                "settings_design.updates", "settings_design.diagnostics"),
-            application.map { it.title },
-        )
-        assertEquals(listOf(SettingsAction.CHECK_UPDATE, SettingsAction.EXPORT_LOGS, null, null),
-            application.map { it.action })
+    @Test fun optionalIntakeDoesNotPromptForUnusedPermissions() {
+        val summary = HomeSummary(smsGranted = false, notificationGranted = false, smsEnabled = true)
+        val rows = permissionRows(summary, ReminderDeliveryAccess(true, true))
+        assertEquals(listOf("read_sms"), rows.filter { it.status == "denied" }.map { it.key })
+        assertEquals("optional", rows.single { it.key == "read_notifications" }.status)
+    }
+
+    @Test fun shortcutsFindTheirOwnTargets() {
+        fun first(query: String) = searchSettings(query) { it }.first().destination
+        assertEquals(SettingsDestination(SettingsPage.BACKUP_SETTINGS, "transfer"), first("换手机"))
+        assertEquals(SettingsDestination(SettingsPage.BACKUP_RESTORE), first("还原"))
+        assertEquals(SettingsDestination(SettingsPage.AUTHORIZATION, "notification"), first("微信"))
+        assertEquals(SettingsPage.SPEECH, first("转文字").page)
+        assertEquals(SettingsPage.WEB_SERVICE, first("Token").page)
+        assertEquals(SettingsPage.AUTHORIZATION, first("自动记账").page)
+        assertEquals(SettingsDestination(SettingsPage.CONTENT_SOURCES, "add"), first("添加来源"))
     }
 
     @Test fun searchFindsDirectUpdateAndLogExportActions() {
@@ -80,6 +91,40 @@ class SettingsCatalogTest {
             .any { it.destination.page == SettingsPage.SPEECH })
     }
 
+    @Test fun intakeReportsOnlyTheEnabledUsesForEachSource() {
+        val both = PhoneOptions(enabled = true, todos = true, ledger = true)
+        assertEquals(null, both.copy(enabled = false).purposeKey("sms"))
+        assertEquals("sms_both", both.purposeKey("sms"))
+        assertEquals("sms_todo", both.copy(ledger = false).purposeKey("sms"))
+        assertEquals("notification_ledger", both.copy(todos = false).purposeKey("notification"))
+        assertEquals("no_uses", both.copy(todos = false, ledger = false).purposeKey("sms"))
+    }
+
+    @Test fun notificationAccessIsResolvedBeforeTimingAndChannelIssues() {
+        val access = ReminderDeliveryAccess(false, false, setOf("quiet"))
+        assertEquals("notify_missing", access.problem())
+        assertEquals("time_missing", access.copy(notificationsAllowed = true).problem())
+        assertEquals("channel_missing", ReminderDeliveryAccess(true, true, setOf("quiet")).problem())
+        assertEquals(null, ReminderDeliveryAccess(true, true).problem())
+    }
+
+    @Test fun startupBundlesContainTheSameHomeLabelsAsYaml() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            val i18n = I18nService(SettingRepository(DailySatoriDatabase(driver)))
+            for (lang in listOf("zh", "en")) {
+                val dir = File("src/main/assets/i18n")
+                i18n.loadTranslation(lang, dir.resolve("$lang.yaml").readText())
+                i18n.init(lang)
+                val keys = settingsHomeEntries.flatMap { listOf(it.homeTitle(), it.description) }.distinct()
+                val expected = keys.associateWith { i18n.t(it) }
+                i18n.loadTranslationBundle(lang, dir.resolve("$lang.txt").readText())
+                assertEquals(expected, keys.associateWith { i18n.t(it) })
+                keys.forEach { assertFalse(it == i18n.t(it), "Missing label $it") }
+                assertTrue(i18n.t("settings_home.tag_count", "x", 24).contains("24"))
+            }
+        }
+    }
+
     @Test fun settingsTranslationsParseAndMatchPackagedResources() {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             val service = I18nService(SettingRepository(DailySatoriDatabase(driver)))
@@ -90,7 +135,7 @@ class SettingsCatalogTest {
                     .lineSequence().takeWhile { it.isBlank() || it.startsWith(" ") }.joinToString("\n")
                 service.loadTranslation(lang, asset)
                 service.init(lang)
-                listOf("settings_design", "news_sources", "models").flatMap { root ->
+                listOf("settings_design", "settings_home", "news_sources", "models").flatMap { root ->
                     val translated = section(asset, root)
                     assertTrue(translated.isNotBlank())
                     assertEquals(translated, section(shared, root))

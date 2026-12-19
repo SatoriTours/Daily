@@ -54,14 +54,14 @@ class MySpacePresentationTest {
         assertEquals(com.dailysatori.ui.feature.reminder.ReminderDueState.OVERDUE, preview.first().dueState)
     }
 
-    @Test fun reminderPreviewPrioritizesTodayPendingOverFutureAndLimitsToTwo() {
-        val entries = listOf(reminder("future", LocalDate(2027, 1, 3)),
+    @Test fun reminderPreviewPrioritizesTodayPendingOverFutureAndLimitsToThree() {
+        val entries = listOf(reminder("future", LocalDate(2026, 10, 6)),
             reminder("tomorrow", LocalDate(2026, 10, 5)),
             reminder("today", status = ReminderStatus.NOTIFIED),
             reminder("done", status = ReminderStatus.COMPLETED))
         val preview = myUpcomingReminders(entries, today)
-        assertEquals(listOf("today", "tomorrow"), preview.map { it.id })
-        assertEquals(listOf(0, 1), preview.map { it.daysUntil })
+        assertEquals(listOf("today", "tomorrow", "future"), preview.map { it.id })
+        assertEquals(listOf(0, 1, 2), preview.map { it.daysUntil })
         assertEquals(listOf("tomorrow", "future"),
             myUpcomingReminders(entries.map { if (it.id == "today") it.copy(status = ReminderStatus.COMPLETED) else it }, today).map { it.id })
     }

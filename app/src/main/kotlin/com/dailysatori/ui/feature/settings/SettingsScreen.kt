@@ -15,10 +15,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.koin.androidx.compose.koinViewModel
+import com.dailysatori.ui.feature.settings.reminder.ReminderSettingsViewModel
+import com.dailysatori.ui.feature.settings.backup.BackupSettingsViewModel
+import com.dailysatori.ui.feature.settings.backup.DeviceTransferScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -92,7 +97,8 @@ fun SettingsScreen(
 
     val diagnostics = rememberDiagnosticExportAccess()
     val pages = currentPage.groupPages()
-    val group = currentPage.groupTitleKey()?.let { title ->
+    val mainState = rememberSaveableStateHolder()
+    val group = currentPage.groupTitleKey()?.takeUnless { section == "transfer" }?.let { title ->
         SettingsGroupNavigation(i18n.t(title), pages.map { i18n.t(it.tabKey()) }, pages.indexOf(currentPage)) {
             navigate(SettingsDestination(pages[it]))
         }
@@ -102,12 +108,15 @@ fun SettingsScreen(
         val parent = com.dailysatori.core.diagnostics.LocalUiVisit.current
         MeasuredUi(tab ?: parent) {
         when (currentPage) {
-            SettingsPage.MAIN -> SettingsMainPage(state, scrollState, navigate, onBack, viewModel, diagnostics)
+            SettingsPage.MAIN -> mainState.SaveableStateProvider("home") {
+                SettingsMainPage(state, scrollState, navigate, onBack, viewModel, diagnostics)
+            }
             SettingsPage.AI_CONFIG, SettingsPage.SPEECH -> AiConfigScreen(onBack = childBack)
             SettingsPage.DIARY_TAGS -> com.dailysatori.ui.feature.diary.DiaryTagSettingsScreen(onBack = childBack)
             SettingsPage.MCP_SERVER -> McpServerScreen(onBack = childBack)
             SettingsPage.PLUGIN_CENTER -> PluginCenterScreen(onBack = childBack)
-            SettingsPage.BACKUP_SETTINGS -> BackupSettingsScreen(onBack = childBack,
+            SettingsPage.BACKUP_SETTINGS -> if (section == "transfer") DeviceTransferScreen(childBack)
+            else BackupSettingsScreen(onBack = childBack,
                 onRestore = { navigate(SettingsDestination(SettingsPage.BACKUP_RESTORE)) })
             SettingsPage.BACKUP_RESTORE -> BackupRestoreScreen(onBack = childBack)
             SettingsPage.SKILLS -> SkillSettingsScreen(onBack = childBack)
@@ -119,6 +128,7 @@ fun SettingsScreen(
                 com.dailysatori.ui.feature.phone.AuthorizationScreen(onBack = childBack, initialSection = section)
             SettingsPage.CONTENT_SOURCES -> ContentSourcesSettingsScreen(
                 onBack = childBack,
+                startAdding = section == "add",
                 onOpenArticleAiTasks = onOpenArticleAiTasks,
                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                 onOpenExternalSource = onOpenExternalSource,
@@ -146,7 +156,36 @@ private fun SettingsMainPage(
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     BackHandler(enabled = searching) { searching = false; query = "" }
-    val results = searchSettings(query) { i18n.t(it) }
+    val results = remember(query, i18n) { searchSettings(query) { i18n.t(it) } }
+    val reminders = koinViewModel<ReminderSettingsViewModel>()
+    val reminder by reminders.state.collectAsStateWithLifecycle()
+    val access = reminder.deliveryAccess
+    val backups = koinViewModel<BackupSettingsViewModel>()
+    val backup by backups.state.collectAsStateWithLifecycle()
+    val summary = rememberHomeSummary(reminders, backup.isBackingUp, i18n)
+    val context = LocalContext.current
+    var permissions by rememberSaveable { mutableStateOf(false) }
+    val openReminderAccess = {
+        try {
+            when {
+                !access.notificationsAllowed -> reminders.openNotificationSettings()
+                !access.exactAlarmsAllowed -> reminders.openExactAlarmSettings()
+                else -> access.disabledChannelIds.firstOrNull()?.let(reminders::openChannelSettings)
+            }
+        } catch (error: RuntimeException) {
+            if (error !is android.content.ActivityNotFoundException && error !is SecurityException) throw error
+            Toast.makeText(context, i18n.t("settings_home.open_failed"), Toast.LENGTH_SHORT).show()
+        }
+        Unit
+    }
+    if (permissions) PermissionSummarySheet(summary, access, i18n, { permissions = false }) {
+        permissions = false
+        onNavigate(it)
+    }
+    val home = SettingsHomeState(state, summary, reminder, backup, diagnostics, i18n)
+    val groups = if (searching && query.isNotBlank()) {
+        mapOf("settings_design.results" to results)
+    } else settingsHomeEntries.groupBy { it.group }
     AppScaffold(
         title = stringResource(R.string.personal_settings_title),
         onBack = onBack,
@@ -157,90 +196,51 @@ private fun SettingsMainPage(
         pageActions = listOf(PageAction(i18n.t(if (searching) "settings_design.close_search" else "settings_design.search"),
             if (searching) Icons.Default.Close else Icons.Default.Search) { searching = !searching; query = "" }),
     ) { modifier ->
-        Column(modifier.fillMaxSize().performanceContent()) {
-            Column(
-                Modifier.weight(1f).verticalScroll(if (searching) rememberScrollState() else scrollState)
-                    .padding(horizontal = Spacing.m),
-                verticalArrangement = Arrangement.spacedBy(Spacing.l),
-            ) {
-                Spacer(Modifier.height(Spacing.xs))
-                if (searching && query.isNotBlank()) {
-                    if (results.isEmpty()) Text(i18n.t("settings_design.no_results"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else SettingsSectionCard(i18n.t("settings_design.results")) {
-                        results.forEachIndexed { index, item ->
-                            SettingsHomeEntryRow(item, state, diagnostics, index < results.lastIndex,
-                                { onNavigate(item.destination) }, { viewModel.checkUpdate() }, i18n.t(item.group))
+        Column(
+            modifier.fillMaxSize().performanceContent()
+                .verticalScroll(if (searching) rememberScrollState() else scrollState)
+                .padding(horizontal = Spacing.m, vertical = Spacing.s),
+            verticalArrangement = Arrangement.spacedBy(Spacing.l),
+        ) {
+            groups.forEach { (group, entries) ->
+                if (entries.isEmpty()) Text(i18n.t("settings_design.no_results"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else SettingsSectionCard(i18n.t(homeGroupTitle(group))) {
+                    entries.forEachIndexed { index, item ->
+                        val open = {
+                            if (item.destination.section == "access") permissions = true
+                            else onNavigate(item.destination)
                         }
-                    }
-                } else settingsHomeEntries.groupBy { it.group }.forEach { (group, entries) ->
-                    SettingsSectionCard(i18n.t(group)) {
-                        entries.forEachIndexed { index, item ->
-                            SettingsHomeEntryRow(item, state, diagnostics, index < entries.lastIndex,
-                                { onNavigate(item.destination) }, { viewModel.checkUpdate() })
+                        SettingsHomeEntryRow(item, home, index < entries.lastIndex, open) {
+                            when (item.action) {
+                                SettingsAction.CHECK_UPDATE -> viewModel.checkUpdate()
+                                SettingsAction.EXPORT_LOGS -> diagnostics.prepare(false)
+                                SettingsAction.ADD_SOURCE -> onNavigate(SettingsDestination(SettingsPage.CONTENT_SOURCES, "add"))
+                                SettingsAction.REMINDER_ACCESS -> openReminderAccess()
+                                SettingsAction.BACKUP -> backups.startBackup()
+                                null -> open()
+                            }
                         }
                     }
                 }
-                Spacer(Modifier.height(Spacing.l))
             }
+            Spacer(Modifier.height(Spacing.s))
         }
     }
 }
 
-@Composable
-private fun SettingsHomeEntryRow(
-    item: SettingsEntry,
-    state: SettingsState,
-    diagnostics: DiagnosticExportAccess,
-    showDivider: Boolean,
-    onNavigate: () -> Unit,
-    onCheckUpdate: () -> Unit,
-    subtitleOverride: String? = null,
-) {
-    val i18n: I18nService = koinInject()
-    val checking = state.isCheckingUpdate
-    when (item.action) {
-        SettingsAction.CHECK_UPDATE -> SettingsRow(
-            icon = settingsEntryIcon(item.destination.page),
-            title = i18n.t(item.title),
-            subtitle = i18n.t("settings_design.current_version", state.currentVersion as Any),
-            value = if (checking) i18n.t("settings_design.checking_update") else null,
-            onClick = onCheckUpdate,
-            enabled = !checking && !state.isDownloadingUpdate,
-            trailing = if (checking) {
-                { CircularProgressIndicator(Modifier.size(IconSize.s), strokeWidth = BorderWidth.m) }
-            } else null,
-            showDivider = showDivider,
-        )
-        SettingsAction.EXPORT_LOGS -> SettingsRow(
-            icon = settingsEntryIcon(item.destination.page),
-            title = i18n.t(item.title),
-            subtitle = exportLogSubtitle(diagnostics, i18n),
-            value = if (diagnostics.export.phase == DiagnosticExportPhase.SAVED) diagnostics.info.savedName else null,
-            onClick = { diagnostics.prepare(false) },
-            enabled = !diagnostics.export.phase.isBusy(),
-            trailing = if (diagnostics.export.phase.isBusy()) {
-                { CircularProgressIndicator(Modifier.size(IconSize.s), strokeWidth = BorderWidth.m) }
-            } else null,
-            showDivider = showDivider,
-        )
-        null -> SettingsRow(
-            icon = settingsEntryIcon(item.destination.page),
-            title = i18n.t(item.title),
-            subtitle = subtitleOverride ?: "",
-            onClick = onNavigate,
-            value = if (item.destination.page == SettingsPage.UPDATES) state.currentVersion else i18n.t(item.description),
-            showDivider = showDivider,
-        )
-    }
+private fun homeGroupTitle(key: String) = when (key) {
+    "settings_design.capabilities" -> "settings_home.capabilities"
+    "settings_design.data" -> "settings_home.data"
+    "settings_design.application" -> "settings_home.application"
+    else -> key
 }
 
-private fun DiagnosticExportPhase.isBusy(): Boolean =
+internal fun DiagnosticExportPhase.isBusy(): Boolean =
     this == DiagnosticExportPhase.PREPARING ||
         this == DiagnosticExportPhase.AWAITING_DESTINATION ||
         this == DiagnosticExportPhase.SAVING
 
-private fun exportLogSubtitle(diagnostics: DiagnosticExportAccess, i18n: I18nService): String {
+internal fun exportLogSubtitle(diagnostics: DiagnosticExportAccess, i18n: I18nService): String {
     diagnostics.info.messageKey?.let { return i18n.t(it) }
     return when (diagnostics.export.phase) {
         DiagnosticExportPhase.PREPARING -> i18n.t("diagnostics.preparing")
@@ -249,22 +249,8 @@ private fun exportLogSubtitle(diagnostics: DiagnosticExportAccess, i18n: I18nSer
         DiagnosticExportPhase.SAVED -> i18n.t("diagnostics.saved")
         DiagnosticExportPhase.FAILED ->
             i18n.t(if (diagnostics.export.residualFile) "diagnostics.failedResidual" else "diagnostics.failed")
-        DiagnosticExportPhase.IDLE -> i18n.t("settings_design.export_logs_hint")
+        DiagnosticExportPhase.IDLE -> i18n.t("settings_home.recent_logs")
     }
-}
-
-private fun settingsEntryIcon(page: SettingsPage) = when (page) {
-    SettingsPage.REMINDERS -> Icons.Default.Notifications
-    SettingsPage.PHONE_ASSISTANT, SettingsPage.SMS_REMINDERS -> Icons.Default.Sms
-    SettingsPage.DIARY_TAGS -> Icons.Default.Label
-    SettingsPage.AI_CONFIG, SettingsPage.SPEECH -> Icons.Default.AutoAwesome
-    SettingsPage.SKILLS, SettingsPage.PLUGIN_CENTER -> Icons.Default.Extension
-    SettingsPage.MCP_SERVER, SettingsPage.WEB_SERVICE -> Icons.Default.Hub
-    SettingsPage.CONTENT_SOURCES -> Icons.Default.Article
-    SettingsPage.BACKUP_SETTINGS, SettingsPage.BACKUP_RESTORE -> Icons.Default.CloudSync
-    SettingsPage.PRIVACY -> Icons.Outlined.PrivacyTip
-    SettingsPage.UPDATES -> Icons.Default.SystemUpdate
-    else -> Icons.Default.BugReport
 }
 
 @Composable

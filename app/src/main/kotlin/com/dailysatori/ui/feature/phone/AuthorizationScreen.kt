@@ -66,7 +66,7 @@ fun AuthorizationScreen(onBack: () -> Unit, initialSection: String? = null,
     }
     val grant = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); Unit }
         BackHandler(onBack = onBack)
-        SettingsScaffold(title = i18n.t("auth.title"), onBack = onBack) { modifier ->
+        SettingsScaffold(title = i18n.t(if (initialSection == null) "settings_home.intake" else "auth.title"), onBack = onBack) { modifier ->
             LazyColumn(modifier.fillMaxSize(), state = rememberLazyListState(
                 initialFirstVisibleItemIndex = when (initialSection) { "sms" -> 1; "notification" -> 2; else -> 0 }),
                 contentPadding = PaddingValues(Spacing.m), verticalArrangement = Arrangement.spacedBy(Spacing.l)) {

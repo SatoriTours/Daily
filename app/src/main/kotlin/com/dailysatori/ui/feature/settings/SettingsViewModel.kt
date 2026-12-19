@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.NetworkInterface
 import java.security.SecureRandom
 
@@ -80,12 +81,15 @@ class SettingsViewModel(
 
     private fun loadWebServiceInfo() {
         viewModelScope.launch(Dispatchers.IO) {
-            val token = settingRepo.get("web_server_token") ?: ""
-            val port = webServerService.getPort()
-            val address = if (webServerService.isRunning() && port > 0) {
-                getDeviceIp()?.let { "http://$it:$port" } ?: "http://localhost:$port"
-            } else ""
-            _state.update { it.copy(webServerToken = token, webServerAddress = address) }
+            webServerOperation.withLock {
+                val token = settingRepo.get("web_server_token") ?: ""
+                val port = webServerService.getPort()
+                val running = webServerService.isRunning()
+                val address = if (running && port > 0) {
+                    getDeviceIp()?.let { "http://$it:$port" } ?: "http://localhost:$port"
+                } else ""
+                _state.update { it.copy(webServerRunning = running, webServerToken = token, webServerAddress = address) }
+            }
         }
     }
 

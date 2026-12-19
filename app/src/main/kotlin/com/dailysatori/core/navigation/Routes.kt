@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 /** Home, optionally opened on the hot-list tab of one platform so a ranking is one tap away. */
 @Serializable data class HomeRoute(val hotNewsPlatform: String? = null)
 @Serializable data object LifeArchiveRoute
-@Serializable data object LedgerRoute
+@Serializable data class LedgerRoute(val pending: Boolean = false)
 @Serializable data class LedgerEntryRoute(val entryId: String)
 @Serializable data class PhoneHistoryRoute(val messageId: String? = null)
 @Serializable data object ProfileRoute

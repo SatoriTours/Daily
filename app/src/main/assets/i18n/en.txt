@@ -1239,6 +1239,74 @@ speech_test.audio	Test failed: Choose clear speech audio up to 1 MB in WAV, MP3,
 speech_test.timeout	Test failed: Transcription did not complete within 30 seconds. Check the network and provider status before retrying.
 speech_test.network	Test failed: Unable to read the audio or connect to the service. Check file access, network and proxy settings.
 speech_test.rejected	Test failed: The service rejected the request or returned no valid transcript. Check the audio format, model permissions and provider settings.
+settings_home.capabilities	AI and tools
+settings_home.data	Data and privacy
+settings_home.application	App and support
+settings_home.intake	Automatic expenses and tasks
+settings_home.sources	News and favorite sources
+settings_home.model	Text model
+settings_home.speech	Transcription
+settings_home.tools	External tools
+settings_home.backup	Backup and restore
+settings_home.logs	Diagnostics and logs
+settings_home.version	App update
+settings_home.privacy	Local storage and external services
+settings_home.sms	SMS
+settings_home.notification	Notifications
+settings_home.sms_both	SMS expenses and tasks
+settings_home.sms_todo	SMS tasks
+settings_home.sms_ledger	SMS expenses
+settings_home.notification_both	Notification expenses and tasks
+settings_home.notification_todo	Notification tasks
+settings_home.notification_ledger	Notification expenses
+settings_home.off	Off
+settings_home.on	On
+settings_home.access_needed	Permission needed
+settings_home.no_uses	No uses selected
+settings_home.no_apps	No source apps selected
+settings_home.tag_count	%2$d tags · Auto-tagging %1$s
+settings_home.source_count	News %1$d · Favorites %2$d
+settings_home.skill_count	Skills %1$d · Plugins %2$d
+settings_home.server_count	MCP · %d enabled
+settings_home.local	Local network
+settings_home.unconfigured	Not configured
+settings_home.not_backed_up	No completed backup
+settings_home.last_backup	Last backup · %s
+settings_home.backup_error	Backup failed. Open for details
+settings_home.backing_up	Backing up…
+settings_home.recent_logs	Local · Last 30 min
+settings_home.grant	Review
+settings_home.add	Add
+settings_home.notify_missing	Notifications are blocked
+settings_home.time_missing	Exact alarms are blocked
+settings_home.channel_missing	Some reminder channels are off
+settings_home.permission_count	%d permissions need attention
+settings_home.allow	Allowed
+settings_home.denied	Not allowed
+settings_home.read_sms	Read SMS
+settings_home.read_notifications	Read app notifications
+settings_home.notify	Send reminders
+settings_home.timing	Exact alarms
+settings_home.sound	Sound
+settings_home.vibrate	Vibration
+settings_home.silent	Silent
+settings_home.running	Running
+settings_home.life_count	%d records
+settings_home.idea_count	%d ideas
+settings_home.expense	Spent this month
+settings_home.pending	%d pending
+settings_home.loading	Loading…
+settings_home.unavailable	Unavailable
+settings_home.bad_config	Check configuration
+settings_home.open_failed	Could not open system settings
+settings_home.optional	Not enabled
+settings_home.channel	Reminder channels
+settings_design.transfer	Transfer to a new phone
+settings_design.transfer_hint	Scan a QR code on the same Wi-Fi network
+settings_design.permissions	Permissions
+settings_design.permissions_hint	Reminders, SMS and notification access
+settings_design.add_source	Add source
+settings_design.add_source_hint	News and external favorites
 settings_design.hot_news	Core platforms
 settings_design.hot_news_hint	Core platforms & trending
 settings_design.news_hint	Configure remote news services

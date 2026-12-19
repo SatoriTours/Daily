@@ -142,21 +142,26 @@ fun ContentSourcesSettingsScreen(
     /** Opens the read-only ranking of one added platform, which is not the same page as its settings. */
     onOpenHotNewsRanking: ((String) -> Unit)? = null,
     initialPlatformKey: String? = null,
+    startAdding: Boolean = false,
     initialPlatformAdding: Boolean = false,
     initialPlatformOfficial: Boolean = false,
     viewModel: ContentSourcesSettingsViewModel = koinViewModel(),
 ) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
     val lifecycleOwner = LocalLifecycleOwner.current
-    var destination by rememberSaveable { mutableStateOf(ContentSourceDestination.LIST) }
+    var destination by rememberSaveable {
+        mutableStateOf(if (startAdding) ContentSourceDestination.ADD_SOURCE else ContentSourceDestination.LIST)
+    }
     var consumedInitialPlatformKey by rememberSaveable { mutableStateOf<String?>(null) }
     var platformEditorKey by rememberSaveable { mutableStateOf<String?>(null) }
     var platformEditorAdding by rememberSaveable { mutableStateOf(false) }
     var platformEditorOfficial by rememberSaveable { mutableStateOf(false) }
 
     val returnToList: () -> Unit = {
-        destination = ContentSourceDestination.LIST
-        viewModel.load()
+        if (startAdding) onBack() else {
+            destination = ContentSourceDestination.LIST
+            viewModel.load()
+        }
     }
     val openPlatformEditor: (String, Boolean, Boolean) -> Unit = { key, adding, official ->
         platformEditorKey = key

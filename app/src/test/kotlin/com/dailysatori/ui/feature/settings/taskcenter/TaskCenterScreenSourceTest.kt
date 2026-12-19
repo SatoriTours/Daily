@@ -50,15 +50,16 @@ class TaskCenterScreenSourceTest {
     }
 
     @Test
-    fun mySpaceKeepsTaskEntryAndShowsProgressWithoutABadge() {
+    fun mySpacePrioritizesActionableFailuresAndKeepsProgress() {
         val navigation = File("src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt").readText()
         val mySpace = File("src/main/kotlin/com/dailysatori/ui/feature/myspace/MySpaceScreen.kt").readText()
-        assertTrue(mySpace.contains("MyQuickActions(profileState, onAddReminder, onChat, onFavorites, onTasks)"))
+        assertTrue(mySpace.contains("if (profileState.taskAttentionCount > 0) onTaskFailures else onTasks"))
         assertFalse(mySpace.contains("management_failed_tasks"))
         val quickActions = mySpace.substringAfter("private fun MyQuickActions(").substringBefore("private fun MySectionCard(")
         assertTrue(quickActions.contains("activeTaskCount = state.activeTaskCount"))
         assertTrue(quickActions.contains("if (activeTaskCount > 0) Text(i18n.t(\"attention.task_active\""))
-        assertFalse(quickActions.contains("Badge("))
+        assertTrue(quickActions.contains("Badge("))
+        assertTrue(navigation.contains("onTaskFailures = { navController.navigate(TaskCenterRoute(recentFailures = true)) }"))
         assertTrue(navigation.contains("onTasks = { navController.navigate(TaskCenterRoute()) }"))
         assertTrue(navigation.contains("recentFailures = entry.toRoute<TaskCenterRoute>().recentFailures"))
     }

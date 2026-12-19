@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,11 +40,14 @@ import org.koin.compose.koinInject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LedgerScreen(onBack: () -> Unit, viewModel: LedgerViewModel = koinViewModel()) {
+fun LedgerScreen(onBack: () -> Unit, viewModel: LedgerViewModel = koinViewModel(), initialPending: Boolean = false) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val navigation = com.dailysatori.core.navigation.LocalPhoneNavigation.current
     val i18n: I18nService = koinInject()
-    var pendingOpen by remember { mutableStateOf(false) }
+    var pendingOpen by rememberSaveable { mutableStateOf(initialPending) }
+    LaunchedEffect(state.loaded, state.pending.size) {
+        if (state.loaded && state.pending.isEmpty()) pendingOpen = false
+    }
     var editing by remember { mutableStateOf<LedgerEntry?>(null) }
     val detail = editing ?: state.entry
     SettingsScaffold(title = i18n.t("ledger.title"), onBack = onBack) { modifier ->
@@ -94,7 +98,7 @@ fun LedgerScreen(onBack: () -> Unit, viewModel: LedgerViewModel = koinViewModel(
             }
         }
     }
-    if (pendingOpen) PendingSheet(state, viewModel, onDismiss = { pendingOpen = false }, onEdit = { pendingOpen = false; editing = it })
+    if (pendingOpen && state.pending.isNotEmpty()) PendingSheet(state, viewModel, onDismiss = { pendingOpen = false }, onEdit = { pendingOpen = false; editing = it })
     detail?.let { entry ->
         LedgerDetailSheet(entry, state.busy,
             onDismiss = { editing = null; viewModel.closeEntry() },
