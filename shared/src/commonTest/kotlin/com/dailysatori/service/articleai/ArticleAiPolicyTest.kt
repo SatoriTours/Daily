@@ -1,5 +1,6 @@
 package com.dailysatori.service.articleai
 
+import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 private val READABLE_PREVIEW = """
@@ -56,7 +57,7 @@ class ArticleAiPolicyTest {
         assertEquals(ArticleLanguage.FOREIGN, preview.language)
         assertTrue(preview.hash.isNotBlank() && preview.units > 0)
         assertTrue(preview.manualProcessable())
-        assertNull(preview.automatic(hasSummary = false))
+        assertEquals(ArticleAiMode.TRANSLATION, preview.automatic(hasSummary = false))
         assertFalse(analyzeArticleBody(" ", ArticleBodyKind.PREVIEW, analyzeIncomplete = true).manualProcessable())
     }
 
@@ -73,8 +74,8 @@ class ArticleAiPolicyTest {
         assertEquals(ArticleAiMode.TRANSLATION, preview.automatic(hasSummary = false))
         val teaser = analyzeArticleBody("A short preview paragraph in English.", ArticleBodyKind.PREVIEW,
             analyzeIncomplete = true)
-        assertNull(teaser.automatic(hasSummary = false))
-        assertNull(analyzeArticleBody("A release note with two sentences. Still far too little prose.",
+        assertEquals(ArticleAiMode.TRANSLATION, teaser.automatic(hasSummary = false))
+        assertEquals(ArticleAiMode.TRANSLATION, analyzeArticleBody("A release note with two sentences. Still far too little prose.",
             ArticleBodyKind.PREVIEW, analyzeIncomplete = true).automatic(false))
         assertNull(analyzeArticleBody(READABLE_PREVIEW, ArticleBodyKind.UNVERIFIED, analyzeIncomplete = true)
             .automatic(false))
@@ -110,5 +111,41 @@ class ArticleAiPolicyTest {
         assertTrue(input.partial && input.body.endsWith("。"))
         assertTrue(input.estimatedTokens <= 12_000 && body.startsWith(input.body))
         assertNull(articleAiInput("甲".repeat(5000), ArticleAiMode.BOTH, ArticleModelLimits(8_192, 4_096)))
+    }
+
+    @Test fun numberedArticlePacksOnlyWholeParagraphs() {
+        val paragraphs = (1..14).map {
+            "${it.toString().padStart(2, '0')}. The library opens Friday. Admission to the new gallery is free."
+        }
+        val title = "Library News"
+        val limits = ArticleModelLimits(8_192, 450)
+        val inputs = assertNotNull(articleReadingInputs(paragraphs.joinToString("\n\n"), ArticleAiMode.TRANSLATION, limits, title))
+            .map { it.second }
+        assertEquals(paragraphs.take(2).joinToString("\n\n"), inputs.first().body, "the third paragraph starts the next request")
+        assertEquals(paragraphs, inputs.flatMap { it.body.split("\n\n") })
+        assertEquals(listOf(title), inputs.mapNotNull { it.title })
+        assertTrue(inputs.all { !it.partial && it.maxOutput <= limits.output })
+    }
+
+    @Test fun oversizedParagraphRejoinsWithoutAnInventedParagraphBreak() = runBlocking<Unit> {
+        val body = "07. " + (1..9).joinToString("  ") { "Sentence $it stays in this paragraph." } +
+            "\n \nThe closing paragraph stays separate."
+        val limits = ArticleModelLimits(8_192, 274)
+        assertNull(articleAiInput("07. " + "one sentence without a safe cut ".repeat(4), ArticleAiMode.TRANSLATION, limits))
+        val inputs = assertNotNull(articleReadingInputs(body, ArticleAiMode.TRANSLATION, limits))
+        assertTrue(inputs.size > 2)
+        assertTrue(inputs.none { it.second.body == "07." })
+        val result = requestFullArticleReading(limits, inputs) { _, part ->
+            ArticleAiOutput(null, part.body.replace("Sentence", "句子"), ArticleAiUsage())
+        }
+        assertEquals(body.replace("Sentence", "句子"), result.translation)
+    }
+
+    @Test fun internalBlankLinesInAFenceAreNotParagraphCuts() {
+        val lead = "The library reopens Friday and will remain open all weekend."
+        val fence = "~~~text\nThis line looks like a sentence.\n\nAnother complete sentence.\n~~~"
+        val limits = ArticleModelLimits(8_192, 290)
+        val inputs = assertNotNull(articleReadingInputs("$lead\n\n$fence\n\nClosing remarks.", ArticleAiMode.TRANSLATION, limits))
+        assertEquals(listOf(lead, fence, "Closing remarks."), inputs.map { it.second.body })
     }
 }

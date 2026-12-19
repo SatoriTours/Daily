@@ -1666,6 +1666,10 @@ news_sources.feed_required	Configure an RSS URL in platform settings first.
 news_sources.all_disabled	No feeds are enabled. Enable them in Content sources.
 news_sources.subscription	RSS feed · Feed order
 article_ai.processing	Processing
+article_ai.translate	Translate article
+article_ai.nothing_to_translate	No content to translate
+article_ai.open_configuration	AI settings
+article_ai.open_queue	Task center
 article_ai.queue_paused	Article AI paused
 article_ai.paused_configuration	Article AI not configured
 article_ai.paused_auth	AI authentication failed

@@ -1666,6 +1666,10 @@ news_sources.feed_required	请先在平台设置中配置 RSS 地址。
 news_sources.all_disabled	尚未启用平台 RSS。
 news_sources.subscription	RSS 订阅 · 按订阅顺序
 article_ai.processing	处理中
+article_ai.translate	翻译文章
+article_ai.nothing_to_translate	没有可翻译的内容
+article_ai.open_configuration	AI 设置
+article_ai.open_queue	任务中心
 article_ai.queue_paused	文章 AI 已暂停
 article_ai.paused_configuration	未配置文章 AI
 article_ai.paused_auth	AI 鉴权失败

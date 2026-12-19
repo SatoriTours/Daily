@@ -18,7 +18,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class ArticleAiQueueLiveTest {
-    @Test fun configuredQueueCompletesOneSyntheticArticle() = withArticleAiFixture {
+    @Test fun configuredQueueTranslatesPublisherMetadataAndAStandaloneWord() = withArticleAiFixture {
         assumeTrue(System.getenv("DAILY_AI_LIVE_TEST") == "1")
         val file = File("../.local/ai-test.json")
         require(file.isFile) { "缺少本地 AI 测试配置" }
@@ -31,13 +31,21 @@ class ArticleAiQueueLiveTest {
         HttpClient(OkHttp).use { client ->
             val remote = ConfiguredArticleAiRemote(AiConfigService(configs), AiService(client))
             val actual = ArticleAiQueue(repo, articles, tasks, remote, {})
-            val body = "开源工具发布新版，支持 Markdown 导出和离线全文检索，保留原始标签和阅读日期。".repeat(6)
-            val id = save("article-ai-live-fixture", body, title = "离线阅读工具更新")
-            actual.manual(id, ArticleAiMode.SUMMARY, redo = true)
+            val id = save("article-ai-live-fixture", "", summary = "Readers can borrow books this Friday.",
+                title = "City Library Reopens Friday")
+            actual.onNewBody(articles.getById(id)!!, listFirst = true)
             val wake = pendingWakeIds().single()
             val runner = AsyncTaskRunner(tasks, AsyncTaskHandlerRegistry(listOf(actual)))
             assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(wake))
-            assertTrue(view(id).summary?.isNotBlank() == true)
+            assertTrue(view(id).translatedTitle?.isNotBlank() == true)
+            assertTrue(view(id).excerptTranslation?.isNotBlank() == true)
+            assertEquals(null, view(id).translation)
+
+            val titleOnly = save("article-ai-live-title-only", "", title = "Earthquake")
+            actual.onNewBody(articles.getById(titleOnly)!!, listFirst = true)
+            assertEquals(AsyncTaskRunOutcome.Succeeded, runner.run(pendingWakeIds().single()))
+            assertTrue(view(titleOnly).translatedTitle?.contains("地震") == true)
+            assertEquals(null, view(titleOnly).translation)
         }
     }
 }

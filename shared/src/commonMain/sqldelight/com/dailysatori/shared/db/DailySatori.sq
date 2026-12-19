@@ -568,6 +568,7 @@ CREATE TABLE remote_feed_staged_article (
     content TEXT,
     body_kind TEXT NOT NULL DEFAULT 'UNVERIFIED',
     summary_language TEXT,
+    source_description TEXT,
     published_at TEXT,
     bytes INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
@@ -2830,9 +2831,9 @@ WHERE remote_source_id = ? AND generation = ? AND remote_article_id = ?;
 upsertStagedRemoteArticle:
 INSERT INTO remote_feed_staged_article (
     remote_source_id, generation, remote_article_id, page_url, sequence, stale,
-    title, url, summary, content, body_kind, summary_language, published_at, bytes, created_at
+    title, url, summary, content, body_kind, summary_language, source_description, published_at, bytes, created_at
 )
-VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(remote_source_id, generation, remote_article_id) DO UPDATE SET
     page_url = excluded.page_url,
     sequence = excluded.sequence,
@@ -2843,6 +2844,7 @@ ON CONFLICT(remote_source_id, generation, remote_article_id) DO UPDATE SET
     content = COALESCE(excluded.content, remote_feed_staged_article.content),
     body_kind = excluded.body_kind,
     summary_language = excluded.summary_language,
+    source_description = excluded.source_description,
     published_at = COALESCE(excluded.published_at, remote_feed_staged_article.published_at),
     bytes = excluded.bytes;
 

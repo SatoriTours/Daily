@@ -148,7 +148,7 @@ class RemoteArticleSyncServiceTest {
     }
 
     @Test
-    fun substantiveForeignPreviewIsQueuedAutomaticallyButShortTeaserIsNot() {
+    fun substantiveForeignPreviewAndShortTeaserBothReachTheAutomaticQueue() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         DailySatoriDatabase.Schema.create(driver)
         val db = DailySatoriDatabase(driver)
@@ -170,13 +170,12 @@ class RemoteArticleSyncServiceTest {
 
         runBlocking { service.syncOwned(sourceId, "2026-11-28", listOf(preview, teaser), now, enqueueAi = true) }
 
-        val previewId = syncRepo.findByRemoteIdentity(sourceId, 1)?.article_id
-        assertEquals(listOf(previewId), queued)
+        assertEquals((1L..2L).map { syncRepo.findByRemoteIdentity(sourceId, it)?.article_id }, queued)
         driver.close()
     }
 
     @Test
-    fun readableForeignPreviewWithShortBodyIsQueuedButSingleSentenceTeaserIsNot() {
+    fun singleSentenceDoesNotDisqualifyAnOtherwiseUsablePreview() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         DailySatoriDatabase.Schema.create(driver)
         val db = DailySatoriDatabase(driver)
@@ -197,7 +196,7 @@ class RemoteArticleSyncServiceTest {
 
         runBlocking { service.syncOwned(sourceId, "2026-11-28", listOf(preview, teaser), now, enqueueAi = true) }
 
-        assertEquals(listOfNotNull(syncRepo.findByRemoteIdentity(sourceId, 1)?.article_id), queued)
+        assertEquals((1L..2L).map { syncRepo.findByRemoteIdentity(sourceId, it)?.article_id }, queued)
         driver.close()
     }
 

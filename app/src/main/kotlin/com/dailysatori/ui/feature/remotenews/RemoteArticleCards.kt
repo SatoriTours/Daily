@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.dailysatori.service.remotenews.RemoteArticle
+import com.dailysatori.service.articleai.cleanNewsExcerpt
 import com.dailysatori.ui.component.news.MagazineNewsCard
 import com.dailysatori.ui.component.news.cleanNewsIntroText
 
@@ -22,9 +23,9 @@ fun RemoteArticleSummaryCard(article: RemoteArticle, isFavorite: Boolean = false
 }
 
 private fun remoteArticleIntroText(article: RemoteArticle): String? = listOfNotNull(
-    article.summary?.cleanNewsIntroText(),
+    cleanNewsExcerpt(article.summary?.take(4_000), article.title),
     article.viewpoints.firstOrNull { it.isNotBlank() }?.cleanNewsIntroText(),
-    article.content?.cleanNewsIntroText(),
+    cleanNewsExcerpt(article.content?.take(4_000), article.title),
     article.feedName?.cleanNewsIntroText(),
     article.domain?.cleanNewsIntroText(),
 ).firstOrNull { it.isNotBlank() }

@@ -81,7 +81,8 @@ class ArticleDetailLayoutTest {
         val remote = File("src/main/kotlin/com/dailysatori/ui/feature/remotenews/RemoteArticleDetailScreen.kt").readText()
         val readingAction = """PageAction\(i18n\.t\("article_ai\.smart_reading"\), SmartReadingIcon"""
         assertTrue(Regex(readingAction).containsMatchIn(actions), "本地详情提供有无障碍名称的文星图标")
-        assertTrue(Regex(readingAction).containsMatchIn(remote), "同步详情使用相同图标")
+        assertTrue(actions.contains("PageAction(i18n.t(\"article_ai.translate\")"))
+        assertTrue(remote.contains("PageAction(i18n.t(\"article_ai.translate\")"), "同步详情使用明确的翻译文字")
         val overflow = source.functionBody("ArticleDetailOverflow")
         assertTrue(overflow.contains("MoreActionsIcon"))
         assertTrue(overflow.contains("MarkNewsReadMenuItem("))

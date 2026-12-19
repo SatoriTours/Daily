@@ -1847,6 +1847,10 @@ news_sources:
   all_disabled: "No feeds are enabled. Enable them in Content sources."
   subscription: "RSS feed · Feed order"
 article_ai:
+  translate: "Translate article"
+  nothing_to_translate: "No content to translate"
+  open_configuration: "AI settings"
+  open_queue: "Task center"
   reading_busy: "The AI service is busy. Saved reading content is kept."
   fetch_failed: "Could not fetch the original again. Saved content is still available. Try fetching again later."
   retranslation_failed: "Retranslation failed. The previous translation is still available."

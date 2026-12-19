@@ -7,6 +7,23 @@ import com.dailysatori.service.articleai.ArticleLanguage
 import kotlin.test.*
 
 class ArticleAiReadingTest {
+    @Test fun markdownAnchorsDoNotCutCompoundBlocksOrLoseReferences() {
+        val paragraphs = listOf(
+            "a hard break  \nfollowed by a soft\nline break",
+            "~~~kotlin\nval a = 1\n\nval b = 2\n~~~",
+            "3. first item\n\n   second paragraph of the same item\n4. next item",
+            "> first quote paragraph\n>\n> second quote paragraph",
+            "| A | B |\n| --- | --- |\n| C | D |",
+            "![Garden](https://example.invalid/garden.png)",
+            "[Source][report]\n\n[report]: https://example.invalid/report",
+        )
+        val markdown = paragraphs.joinToString("\n\n")
+        val blocks = articleReaderBlocks(markdown)
+        assertEquals(markdown, blocks.parts.joinToString(""))
+        assertEquals(paragraphs, blocks.parts.map(String::trimEnd))
+        assertEquals("[report]: https://example.invalid/report\n\n", blocks.references)
+    }
+
     @Test fun pauseReasonsAreActionableAndUnexpectedCodesUseANeutralLabel() {
         assertEquals("paused_configuration", articleAiPauseKey("configuration"))
         assertEquals("paused_auth", articleAiPauseKey("http_401"))
@@ -30,15 +47,13 @@ class ArticleAiReadingTest {
         assertNotNull(savedReadingRetry("paused_configuration", process, retranslate)).invoke()
         assertEquals(listOf("fill missing", "replace translation", "fill missing"), events)
 
-        val failed = ArticleAiView(ArticleBodyKind.BODY, ArticleLanguage.FOREIGN, 20, null, null,
-            false, false, false, "failed", ArticleAiMode.TRANSLATION, null, "", shortBody = true)
-        assertNotNull(remoteReadingRetry(failed, false, process, retranslate)).invoke()
-        assertNotNull(remoteReadingRetry(failed.copy(translation = "已有译文"), false, process, retranslate)).invoke()
-        assertNull(remoteReadingRetry(failed.copy(blocked = "configuration"), false, process, retranslate))
-        assertNull(remoteReadingRetry(failed.copy(jobState = "running"), false, process, retranslate))
-        assertNull(remoteReadingRetry(failed, true, process, retranslate))
-        assertEquals(listOf("fill missing", "replace translation", "fill missing", "fill missing", "replace translation"),
-            events)
+    }
+
+    @Test fun introductionTranslationDoesNotStandInForFullBodyTranslation() {
+        val introduction = ArticleAiView(ArticleBodyKind.MISSING, ArticleLanguage.UNCERTAIN, 0, null, null,
+            false, false, false, "succeeded", ArticleAiMode.TRANSLATION, null, "", excerptTranslation = "中文简介")
+        assertEquals("中文简介", introduction.sheetTranslation())
+        assertNull(introduction.copy(kind = ArticleBodyKind.BODY).sheetTranslation())
     }
 
     @Test fun missingTranslatedTitleUsesTheCurrentTranslateButton() {

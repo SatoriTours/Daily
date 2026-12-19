@@ -144,6 +144,7 @@ private fun RemoteArticle.matchesUnifiedNewsRemoteArticleSearch(keyword: String)
         title,
         summary,
         content,
+        originalListText,
         url,
         feedName,
         domain,

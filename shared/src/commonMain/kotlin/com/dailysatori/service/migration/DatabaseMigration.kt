@@ -204,6 +204,7 @@ class DatabaseMigration(
         if (currentVersion < 66) migrateV65ToV66()
         if (currentVersion < 67) migrateV66ToV67()
         if (currentVersion < 68) migrateV67ToV68()
+        if (currentVersion < 69) migrateV68ToV69()
         DatabaseSchemaInventory.validate(driver, tables = tables)
         afterValidate(driver)
 
@@ -1413,6 +1414,14 @@ class DatabaseMigration(
     private fun migrateV66ToV67() = installDerivedStructures("assistant_feature_", "V66 -> V67")
 
     private fun migrateV67ToV68() = installDerivedStructures("assistant_vector_", "V67 -> V68")
+
+    private fun migrateV68ToV69() {
+        try {
+            addColumnIfMissing("remote_feed_staged_article", "source_description", "TEXT")
+        } catch (error: Exception) {
+            log.e(error) { "V68 -> V69: remote feed source description" }
+        }
+    }
 
     private fun installDerivedStructures(prefix: String, migration: String) {
         // Keep new and restored databases on the exact same DDL. No content scan during migration.

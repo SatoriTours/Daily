@@ -60,17 +60,15 @@ import com.dailysatori.ui.feature.article.ArticleReadingTitle
 import com.dailysatori.ui.feature.article.ReadingNote
 import com.dailysatori.ui.feature.article.copyArticleUrl
 import com.dailysatori.ui.feature.article.hasPartialTranslation
-import com.dailysatori.ui.theme.SmartReadingIcon
-import com.dailysatori.ui.theme.IconSize
+import com.dailysatori.ui.feature.article.sheetTranslation
 import com.dailysatori.ui.component.scaffold.AppScaffold
 import com.dailysatori.ui.feature.article.articleCoverMaxHeightDp
 import com.dailysatori.ui.feature.article.rememberArticleCoverNestedScrollConnection
 import com.dailysatori.ui.feature.article.openArticleUrl
 import com.dailysatori.ui.feature.article.ArticleAiReader
-import com.dailysatori.ui.feature.article.canRequestReading
-import com.dailysatori.service.articleai.ArticleAiMode
+import com.dailysatori.ui.feature.article.remoteTranslationAction
+import com.dailysatori.ui.feature.article.hasCompleteTranslationForAction
 import com.dailysatori.service.ideatopic.articleIdeaCaptureInput
-import com.dailysatori.ui.feature.article.remoteReadingRetry
 import com.dailysatori.ui.feature.ideatopic.IdeaTopicCaptureSheet
 import androidx.compose.material.icons.filled.Translate
 import com.dailysatori.ui.feature.article.ArticleAiReaderViewModel
@@ -104,6 +102,7 @@ fun RemoteArticleDetailScreen(
     localArticleId: Long? = null,
     sourceName: String? = null,
     onTopic: ((String) -> Unit)? = null,
+    onRecoverArticleAi: ((String) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     var showOriginalSheet by remember { mutableStateOf(false) }
@@ -112,11 +111,10 @@ fun RemoteArticleDetailScreen(
     val aiViewModel: ArticleAiReaderViewModel? = if (localArticleId != null)
         koinViewModel(key = "ai-reader:$localArticleId") { parametersOf(localArticleId) } else null
     val ai = aiViewModel?.view?.collectAsStateWithLifecycle()?.value
-    val busy = ai?.jobState in setOf("queued", "running")
     val i18n = koinInject<I18nService>()
-    val processSavedBody: () -> Unit = { aiViewModel?.request() }
-    val retranslate: (() -> Unit)? = if (!busy && ai?.translation != null && !ai.original.isNullOrBlank() && ai.blocked.isEmpty())
-        ({ aiViewModel.request(ArticleAiMode.TRANSLATION, redo = true) }) else null
+    val processSavedBody = remoteTranslationAction(ai, aiViewModel, onRecoverArticleAi)
+    val retranslate = remoteTranslationAction(ai, aiViewModel, onRecoverArticleAi, forceRedo = true)
+        .takeIf { ai?.hasCompleteTranslationForAction() == true }
 
     BackHandler(onBack = onBack)
 
@@ -124,8 +122,8 @@ fun RemoteArticleDetailScreen(
         title = "",
         onBack = onBack,
         pageActions = listOfNotNull(
-            if (localArticleId != null) PageAction(i18n.t("article_ai.smart_reading"), SmartReadingIcon, iconSize = IconSize.l,
-                enabled = !busy && ai?.canRequestReading() == true && ai.blocked.isEmpty(),
+            if (localArticleId != null) PageAction(i18n.t("article_ai.translate"),
+                enabled = ai != null,
                 alwaysVisible = true, onClick = processSavedBody) else null,
             RemoteArticleDetailActions(
                 article = article, sourceIdentity = sourceIdentity, localArticleId = localArticleId,
@@ -138,14 +136,16 @@ fun RemoteArticleDetailScreen(
             ArticleAiReader(ai, remoteArticleDisplayTitle(article),
                 if (article.content.isNullOrBlank()) remoteArticleDetailPageContent(0, article.summary, article.viewpoints, null)
                 else remoteArticleOriginalPageContent(article.content, listOfNotNull(article.coverUrl)),
-                modifier, onRetry = remoteReadingRetry(ai, busy, processSavedBody, retranslate))
+                modifier, onRetry = processSavedBody.takeIf { ai.jobState == "failed" },
+                onRecover = onRecoverArticleAi)
         } else Column(modifier = modifier.fillMaxSize()) {
             RemoteArticleDetailPager(article, coverHeightDp, { coverHeightDp = it }, density)
         }
     }
     if (showOriginalSheet) {
         val source = listOfNotNull(sourceName, article.feedName, article.domain).filter(String::isNotBlank).joinToString(" · ").ifBlank { sourceIdentity }
-        RemoteArticleOriginalBottomSheet(article, source, ai?.translation, ai?.hasPartialTranslation() == true) { showOriginalSheet = false }
+        RemoteArticleOriginalBottomSheet(article, source, ai?.original, ai?.sheetTranslation(),
+            ai?.hasPartialTranslation() == true) { showOriginalSheet = false }
     }
     if (showCaptureSheet) RemoteArticleIdeaCaptureSheet(article, localArticleId, ai?.original, ai?.summary, onTopic) { showCaptureSheet = false }
 }
@@ -327,6 +327,7 @@ private fun RemoteArticleDetailBody(article: RemoteArticle) {
 private fun RemoteArticleOriginalBottomSheet(
     article: RemoteArticle,
     source: String?,
+    readerOriginal: String?,
     translation: String? = null,
     partialTranslation: Boolean = false,
     onDismiss: () -> Unit,
@@ -334,8 +335,8 @@ private fun RemoteArticleOriginalBottomSheet(
     val context = LocalContext.current
     val i18n = koinInject<I18nService>()
     val clipboardMonitor = koinInject<ClipboardMonitorService>()
-    val original = remember(article.content, article.coverUrl) {
-        remoteArticleOriginalPageContent(article.content, listOfNotNull(article.coverUrl))
+    val original = remember(article, readerOriginal) {
+        remoteArticleOriginalPageContent(readerOriginal ?: remoteArticleSourceText(article), listOfNotNull(article.coverUrl))
     }
     var showTranslation by remember(article.id, article.url) { mutableStateOf(false) }
     val readableTranslation = remember(translation, article) {
@@ -384,6 +385,9 @@ private fun RemoteArticleOriginalBottomSheet(
         }
     }
 }
+
+internal fun remoteArticleSourceText(article: RemoteArticle): String? =
+    listOf(article.content, article.summary, article.description, article.title).firstOrNull { !it.isNullOrBlank() }
 
 internal fun remoteArticleDetailPageContent(
     page: Int,

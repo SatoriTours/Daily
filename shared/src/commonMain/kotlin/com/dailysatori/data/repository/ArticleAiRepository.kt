@@ -23,9 +23,11 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         val old = q.getArticleAiSource(article.id).executeAsOneOrNull()
         val candidate = analyzeArticleBody(remote.content, remote.bodyKind, analyzeIncomplete = true)
         // A recurring feed preview or error does not invalidate a previously verified full version.
-        if (old?.body_kind == ArticleBodyKind.BODY.name && candidate.kind != ArticleBodyKind.BODY &&
-            analyzeArticleBody(article.reusableOriginalBody()).hash == old.body_hash) return
-        val body = analyzeArticleBody(article.reusableOriginalBody(), remote.bodyKind, analyzeIncomplete = true)
+        val original = article.reusableOriginalBody()
+        val body = if (old?.body_kind == ArticleBodyKind.BODY.name && candidate.kind != ArticleBodyKind.BODY)
+            analyzeArticleBody(original).takeIf { it.hash == old.body_hash }
+                ?: analyzeArticleBody(original, remote.bodyKind, analyzeIncomplete = true)
+        else analyzeArticleBody(original, remote.bodyKind, analyzeIncomplete = true)
         // Only a summary with explicit provenance is reused, and the text still has to hold up as a
         // summary of this body. An ordinary description or lead never reaches this point as a summary.
         val origin = when (remote.summarySource) {
@@ -37,7 +39,8 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
             else -> PublisherSummaryOrigin.EXPLICIT_FIELD
         }
         val summary = usablePublisherSummary(
-            remote.summary, body.markdown, article.title, origin, publisherSummaryMaxChars(origin),
+            cleanNewsExcerpt(remote.summary, article.title), body.markdown, article.title, origin,
+            publisherSummaryMaxChars(origin),
         )
         q.putArticleAiSource(article.id, body.hash, body.kind.name, summary ?: upstream(article.id, body.hash),
             cacheCount(body.hash, article.id))
@@ -47,14 +50,20 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         q.getArticleAiSource(articleId).executeAsOneOrNull()?.body_kind == ArticleBodyKind.BODY.name
 
     fun input(article: Article): ArticleBody =
-        input(article.id, article.reusableOriginalBody(), article.original_markdown_content)
+        input(article.id, article.title, article.reusableOriginalBody(), article.original_markdown_content)
 
     /** The same analysis for a caller that holds only the stored snapshot of one article row. */
-    private fun input(id: Long, original: String?, storedOriginal: String?): ArticleBody {
+    private fun input(id: Long, title: String?, original: String?, storedOriginal: String?): ArticleBody {
         val source = q.getArticleAiSource(id).executeAsOneOrNull()
         val kind = source?.body_kind?.let(ArticleBodyKind::valueOf) ?: legacyKind(original, storedOriginal)
-        return analyzeArticleBody(original, kind, analyzeIncomplete = true)
+        val raw = analyzeArticleBody(original, kind, analyzeIncomplete = true)
+        if (raw.kind != ArticleBodyKind.PREVIEW) return raw
+        // Keep the cache identity of older previews while excluding presentation noise from the paid input.
+        return analyzeArticleBody(cleanNewsExcerpt(raw.markdown, title), kind, analyzeIncomplete = true).copy(hash = raw.hash)
     }
+
+    internal fun titleKey(title: String?, body: ArticleBody) =
+        articleTitleKey(title, standalone = !body.manualProcessable())
 
     fun originalVersion(article: Article): String = article.reusableOriginalBody().orEmpty()
 
@@ -76,24 +85,88 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         return source.takeIf { usable }?.upstream_summary
     }
 
+    internal fun listInput(article: Article, body: ArticleBody): ArticleBody =
+        listInput(article.id, article.title, article.original_markdown_content, body)
+
+    private fun listInput(id: Long, title: String?, snapshot: String?, body: ArticleBody): ArticleBody {
+        val excerptSource = upstream(id, body.hash) ?: articleSourceExcerpt(snapshot)?.takeIf {
+            it.length <= PUBLISHER_SUMMARY_INLINE_MAX_CHARS && !body.markdown.contains(it, ignoreCase = true)
+        }
+        val text = cleanNewsExcerpt(excerptSource, title)
+        val excerpt = analyzeArticleBody(text, ArticleBodyKind.SOURCE_SUMMARY, analyzeIncomplete = true)
+        // A source summary may be the entire preview; do not translate those paragraphs twice.
+        val foreign = excerpt.markdown.takeIf {
+            excerpt.language == ArticleLanguage.FOREIGN &&
+                (body.markdown.length > PUBLISHER_SUMMARY_INLINE_MAX_CHARS * 2 ||
+                    it != cleanNewsExcerpt(body.markdown, title))
+        }.orEmpty()
+        return excerpt.copy(markdown = foreign, hash = LIST_PREFIX + excerpt.hash.takeIf { foreign.isNotEmpty() }.orEmpty())
+    }
+
+    internal fun enqueueList(
+        article: Article, priority: Long, listFirst: Boolean, redo: Boolean,
+    ): Long? {
+        val body = input(article)
+        val list = listInput(article, body)
+        val titleKey = titleKey(article.title, body)
+        val jobs = jobsForTitle(list.hash, titleKey)
+        val title = titleKey.isNotEmpty() && (redo || readingTitle(article, body, list) == null) &&
+            (listFirst && body.kind == ArticleBodyKind.BODY || body.language != ArticleLanguage.FOREIGN ||
+                !body.manualProcessable() || list.markdown.isNotEmpty() || jobs.isNotEmpty())
+        val excerpt = list.markdown.isNotEmpty() && (redo || result(list.hash, TRANSLATION)?.partial != 0L)
+        if (!title && !excerpt) return null
+        if (jobs.any { it.state == "running" }) return null
+        val queued = jobs.firstOrNull { it.state == "queued" }
+        if (queued != null) {
+            if (!canPromote(queued, priority)) return null
+            q.setQueuedArticleAiPriority(if (priority == MANUAL) effectivePriority(ArticleAiMode.TRANSLATION, priority, redo)
+                else priority, queued.id)
+            return queued.id
+        }
+        if (priority != MANUAL && jobs.any { it.state == "failed" }) return null
+        if (q.getArticleAiSource(article.id).executeAsOneOrNull() == null)
+            q.putArticleAiSource(article.id, body.hash, body.kind.name, null, 0L)
+        q.addArticleAiJob(article.id, list.hash, titleKey, ArticleAiMode.TRANSLATION.name, VERSION, TARGET,
+            if (redo) REDO else priority)
+        return q.articleAiLastId().executeAsOne()
+    }
+
     fun view(article: Article): ArticleAiView {
         val body = input(article)
+        val list = listInput(article, body)
         val summary = result(body.hash, SUMMARY)
         val translation = result(body.hash, TRANSLATION)
-        val upstream = upstream(article.id, body.hash)
-        val titleJobs = jobsForTitle(body.hash, articleTitleKey(article.title))
-        val job = titleJobs.firstOrNull { it.state in active } ?: titleJobs.firstOrNull()
-        val translatedTitle = translatedTitle(article.title, body.hash)
+        val upstream = cleanNewsExcerpt(upstream(article.id, body.hash), article.title)
+        val sourceIntro = articleSourceExcerpt(article.original_markdown_content)
+        val excerptTranslation = result(list.hash, TRANSLATION)?.markdown
+        val titleKey = titleKey(article.title, body)
+        val titleJobs = readingJobs(body, list, titleKey).filter {
+            it.state != "failed" || work(it, article, body, list).needed
+        }
+        val job = titleJobs.firstOrNull { it.state == "running" } ?: titleJobs.firstOrNull { it.state == "queued" }
+            ?: titleJobs.firstOrNull { it.state == "failed" } ?: titleJobs.maxByOrNull { it.id }
+        val translatedTitle = readingTitle(article, body, list)
         val titleMissing = translation?.partial == 0L && translatedTitle == null &&
-            articleTitleNeedsTranslation(article.title)
-        return ArticleAiView(body.kind, body.language, body.units, summary?.markdown ?: upstream,
-            translation?.markdown, summary?.partial == 1L, translation?.partial == 1L, summary == null && upstream != null,
+            titleKey.isNotEmpty()
+        val introIsSummary = upstream != null
+        return ArticleAiView(body.kind, body.language, body.units,
+            if (introIsSummary) excerptTranslation ?: upstream else summary?.markdown,
+            translation?.markdown, summary?.partial == 1L && upstream == null, translation?.partial == 1L, upstream != null,
             job?.state, job?.mode?.let(ArticleAiMode::valueOf), job?.code, settings.get(BLOCKED).orEmpty(),
-            article.reusableOriginalBody(), body.isShort, translatedTitle, titleMissing)
+            article.reusableOriginalBody() ?: sourceIntro,
+            body.isShort, translatedTitle, titleMissing,
+            canTranslate = titleKey.isNotEmpty() || list.markdown.isNotEmpty() ||
+                body.manualProcessable() && body.language != ArticleLanguage.CHINESE,
+            excerptTranslation = excerptTranslation, sourceIntroduction = sourceIntro,
+            translationPending = (body.manualProcessable() && body.language != ArticleLanguage.CHINESE &&
+                translation?.partial != 0L) || (list.markdown.isNotEmpty() && excerptTranslation == null) ||
+                (titleKey.isNotEmpty() && translatedTitle == null))
     }
 
     fun observe(id: Long, article: () -> Article?): Flow<ArticleAiView?> =
         q.articleAiObserve(id).asFlow().mapToOneOrNull(Dispatchers.IO).map { article()?.let(::view) }
+
+    fun observeResultChanges() = q.articleAiResultChanges().asFlow().mapToOne(Dispatchers.IO)
 
     fun plan(article: Article): ArticleAiMode? = plan(article, input(article))
 
@@ -102,9 +175,6 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         plan(article.id, article.title, body)
 
     private fun plan(articleId: Long, title: String?, body: ArticleBody): ArticleAiMode? {
-        // A published summary is already readable content, so nothing is generated for this article:
-        // no summary, no viewpoints and no translation are requested automatically, in any language.
-        if (upstream(articleId, body.hash) != null) return null
         val summary = hasSummary(articleId, body.hash)
         val translation = translationComplete(title, body.hash)
         return when (body.automatic(summary)) {
@@ -117,8 +187,12 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     fun enqueue(article: Article, requested: ArticleAiMode?, priority: Long, redo: Boolean = false): Long? =
         transaction {
             val body = input(article)
+            if (requested == ArticleAiMode.SUMMARY && upstream(article.id, body.hash) != null)
+                return@transaction null
+            if (requested == ArticleAiMode.TRANSLATION && body.language == ArticleLanguage.CHINESE)
+                return@transaction null
             // Queue, merge, promotion and failure gating all use the title identity of this request.
-            val titleKey = articleTitleKey(article.title)
+            val titleKey = titleKey(article.title, body)
             // A preview or unverified snapshot is processed when the user explicitly asks for it or when it
             // carries substantive foreign prose; short teasers and error pages stay manual only.
             if (body.kind != ArticleBodyKind.BODY && !body.autoTranslatable() && priority != MANUAL)
@@ -129,8 +203,8 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
             val running = previous.firstOrNull { it.state == "running" }
             if (requested == null || priority != MANUAL) {
                 if (running != null || queued != null) {
-                    if (priority != MANUAL || queued == null || queued.priority == MANUAL) return@transaction null
-                    q.raiseArticleAiPriority(queued.id)
+                    if (queued == null || !canPromote(queued, priority)) return@transaction null
+                    q.setQueuedArticleAiPriority(priority, queued.id)
                     return@transaction queued.id
                 }
             }
@@ -138,8 +212,7 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
             val mode = requested ?: plan(article, body)
                 ?: forcedMode(article, body).takeIf { priority == MANUAL }
                 ?: return@transaction null
-            val retrying = requested != null && priority == MANUAL && previous.firstOrNull()?.state == "failed"
-            val needed = if (redo || retrying) mode else missing(article, mode, body) ?: return@transaction null
+            val needed = if (redo) mode else missing(article, mode, body) ?: return@transaction null
             // A live request already produces a fresh result for the fields it owns. Save at most
             // one follow-up for uncovered fields; clicks for the same running mode cost nothing.
             val uncovered = running?.mode?.let(ArticleAiMode::valueOf)?.let { needed.without(it) }
@@ -149,24 +222,25 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
                 q.putArticleAiSource(article.id, body.hash, body.kind.name, storedSource?.upstream_summary,
                     cacheCount(body.hash, article.id))
             if (queued != null) {
-                if (queued.mode == intent.name && queued.priority == MANUAL) return@transaction null
                 if (queued.requests == 0L) {
-                    q.replaceQueuedArticleAiIntent(article.id, titleKey, intent.name, effectivePriority(requested, priority), queued.id)
+                    val nextPriority = effectivePriority(requested, priority, redo)
+                    val nextMode = if (!redo && intent == ArticleAiMode.TRANSLATION &&
+                        ArticleAiMode.valueOf(queued.mode).summary) ArticleAiMode.BOTH else intent
+                    if (queued.mode == nextMode.name && queued.priority == nextPriority) return@transaction null
+                    q.replaceQueuedArticleAiIntent(article.id, titleKey, nextMode.name, nextPriority, queued.id)
                     return@transaction queued.id
                 }
-                finish(queued, "obsolete", "manual_replaced")
+                // Promotion must keep a queued retry's existing backoff and attempt count.
+                q.setQueuedArticleAiPriority(effectivePriority(requested, priority, redo), queued.id)
+                return@transaction queued.id
             }
-            q.addArticleAiJob(article.id, body.hash, titleKey, intent.name, VERSION, TARGET, effectivePriority(requested, priority))
+            q.addArticleAiJob(article.id, body.hash, titleKey, intent.name, VERSION, TARGET,
+                effectivePriority(requested, priority, redo))
             q.articleAiLastId().executeAsOne()
         }
 
-    /**
-     * Reading mode for a snapshot the user asked to process on demand. An article whose publisher
-     * summary is already stored keeps that summary; only an explicit mode reaches the paid queue.
-     */
     private fun forcedMode(article: Article, body: ArticleBody): ArticleAiMode? {
         if (!body.manualProcessable()) return null
-        if (upstream(article.id, body.hash) != null) return null
         return body.readingMode(hasSummary(article.id, body.hash))
     }
 
@@ -188,13 +262,20 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
             if (page.isEmpty()) return candidates
             for (row in page) {
                 val title = row.title
-                val body = input(row.id, row.original_markdown_content?.let(::storedOriginalBody),
+                val body = input(row.id, title, row.original_markdown_content?.let(::storedOriginalBody),
                     row.original_markdown_content)
-                val titleKey = articleTitleKey(title)
-                if (plan(row.id, title, body) == null || jobsForTitle(body.hash, titleKey).isNotEmpty()) continue
+                val titleKey = titleKey(title, body)
+                val bodyJobs = jobsForTitle(body.hash, titleKey)
+                val bodyPending = plan(row.id, title, body) != null && bodyJobs.isEmpty()
+                val list = listInput(row.id, title, row.original_markdown_content, body)
+                val listPending = (list.markdown.isNotBlank() && !hasTranslation(list.hash) ||
+                    titleKey.isNotEmpty() && (body.language != ArticleLanguage.FOREIGN || !body.manualProcessable()) &&
+                    translatedTitle(title, body.hash) == null && translatedTitle(title, list.hash) == null) &&
+                    jobsForTitle(list.hash, titleKey).isEmpty()
+                if (!bodyPending && !listPending) continue
                 // The newest article of one fingerprint/title identity wins, and only a retained candidate
                 // claims the identity, exactly like the previous distinctBy over the whole filtered list.
-                if (seen.add(body.hash + HISTORY_IDENTITY_SEPARATOR + titleKey))
+                if (seen.add((if (bodyPending) body.hash else list.hash) + HISTORY_IDENTITY_SEPARATOR + titleKey))
                     candidates += ArticleAiHistoryCandidate(row.id)
             }
             cursor = page.last().id
@@ -210,6 +291,24 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     fun setHistoryEnabled(enabled: Boolean) = settings.upsert(HISTORY, if (enabled) "1" else "0")
     fun blocked() = settings.get(BLOCKED).orEmpty()
     fun block(code: String) = settings.upsert(BLOCKED, code)
+    internal fun restoreUnsentConfigurationJobs() = q.restoreUnsentArticleAiConfigurationJobs()
+    internal fun recentBackfill(now: Long, admit: (Long) -> Boolean) {
+        val day = now / DAY_MS
+        val sameDay = settings.get(RECENT_DAY)?.toLongOrNull() == day
+        var admitted = (if (sameDay) settings.get(RECENT_ADMITTED)?.toIntOrNull() else null) ?: 0
+        var cursor = settings.get(RECENT_CURSOR)?.toLongOrNull() ?: Long.MAX_VALUE
+        if (admitted >= 16 || (cursor == 0L && sameDay)) return
+        if (cursor == 0L) cursor = Long.MAX_VALUE
+        val ids = q.articleAiRecentIds(cursor, now - RECENT_WINDOW_MS).executeAsList()
+        for (id in ids) {
+            cursor = id
+            if (admit(id)) admitted++
+            if (admitted >= 16) break
+        }
+        settings.upsert(RECENT_DAY, day.toString())
+        settings.upsert(RECENT_ADMITTED, admitted.toString())
+        settings.upsert(RECENT_CURSOR, (if (ids.isEmpty()) 0L else cursor).toString())
+    }
     fun recover() = q.interruptArticleAiJobs()
     fun pick(now: Long, allowHistory: Boolean = true) =
         q.pickArticleAiJob(if (allowHistory && historyEnabled()) 1 else 0, now).executeAsOneOrNull()
@@ -220,7 +319,10 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     internal fun historicalAttemptsSince(dayStart: Long) =
         q.articleAiHistoricalAttemptsSince(dayStart).executeAsOne()
 
-    internal fun isolateOldAutomatic(now: Long) = q.isolateOldAutomaticArticleAiJobs(now - 24 * 60 * 60_000L)
+    internal fun isolateOldAutomatic(now: Long) {
+        q.isolateOldAutomaticArticleAiJobs(now - DAY_MS)
+        q.isolateExpiredRecentArticleAiJobs(now - RECENT_WINDOW_MS)
+    }
 
     internal fun isolateRepairBacklog() = q.isolateLargeAutomaticArticleAiBacklog()
 
@@ -324,30 +426,19 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
 
     /** One unresolved failure per article identity; a newer job for the same identity supersedes it. */
     fun failures(limit: Int): List<ArticleAiFailure> =
-        q.articleAiFailedJobs(limit.coerceAtLeast(1).toLong()).executeAsList().map {
-            ArticleAiFailure(
-                jobId = it.id,
-                articleId = it.article_id,
-                articleTitle = it.title,
-                code = it.code,
-                attemptedAtMs = it.attempted_at,
-            )
-        }
+        pendingFailures(q.articleAiFailedJobs(limit.coerceAtLeast(1).toLong()).executeAsList())
 
     fun observeFailures(limit: Int): Flow<List<ArticleAiFailure>> =
-        q.articleAiFailedJobs(limit.coerceAtLeast(1).toLong()).asFlow()
-            .mapToList(Dispatchers.IO)
-            .map { rows ->
-                rows.map {
-                    ArticleAiFailure(
-                        jobId = it.id,
-                        articleId = it.article_id,
-                        articleTitle = it.title,
-                        code = it.code,
-                        attemptedAtMs = it.attempted_at,
-                    )
-                }
-            }
+        combine(q.articleAiFailedJobs(limit.coerceAtLeast(1).toLong()).asFlow().mapToList(Dispatchers.IO),
+            observeResultChanges()) { rows, _ -> pendingFailures(rows) }
+
+    private fun pendingFailures(rows: List<com.dailysatori.shared.db.ArticleAiFailedJobs>): List<ArticleAiFailure> =
+        rows.mapNotNull { row ->
+            val article = db.dailySatoriQueries.selectArticleById(row.article_id).executeAsOneOrNull()
+                ?: return@mapNotNull null
+            if (findFailedReading(article, row.id) == null) return@mapNotNull null
+            ArticleAiFailure(row.id, row.article_id, row.title, row.code, row.attempted_at)
+        }
 
     fun failureCount(): Long = q.articleAiFailedCount().executeAsOne()
 
@@ -435,7 +526,7 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         output.translation?.let { q.putArticleAiResult(job.body_hash, TRANSLATION, VERSION, TARGET, it, if (partial) 1 else 0) }
         // The translated title is stored under the title captured before the request, never a re-read one,
         // so identical bodies with different titles and later title edits cannot pick up a wrong title.
-        val titleKey = sourceTitle?.let(::articleTitleKey)?.takeIf { it.isNotEmpty() }
+        val titleKey = sourceTitle?.let { articleTitleKey(it, standalone = true) }?.takeIf { it == job.title_key && it.isNotEmpty() }
         output.title?.let { translated ->
             titleKey?.let { q.putArticleAiResult(job.body_hash, TITLE_PREFIX + it, VERSION, TARGET, translated, 0) }
         }
@@ -443,20 +534,24 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     }
 
     private fun translatedTitle(title: String?, hash: String): String? =
-        articleTitleKey(title).takeIf { it.isNotEmpty() }
+        articleTitleKey(title, standalone = true).takeIf { it.isNotEmpty() }
             ?.let { result(hash, TITLE_PREFIX + it)?.markdown }
 
     private fun cacheCount(hash: String, articleId: Long): Long =
         if (jobs(hash).any { it.article_id == articleId && it.state == "succeeded" }) 0
         else listOf(SUMMARY, TRANSLATION).count { result(hash, it) != null }.toLong()
 
-    /**
-     * Priority of the row a request creates. A user who names the mode explicitly asks for that work even
-     * when a published summary already exists, which is the only intent the paid boundary lets through;
-     * a default request, a history batch and a retry keep the ordinary priority.
-     */
-    private fun effectivePriority(requested: ArticleAiMode?, priority: Long): Long =
-        if (requested != null && priority >= MANUAL) EXPLICIT else priority
+    private fun effectivePriority(requested: ArticleAiMode?, priority: Long, redo: Boolean): Long = when {
+        redo -> REDO
+        requested != null && priority == MANUAL -> EXPLICIT
+        else -> priority
+    }
+
+    private fun canPromote(job: Article_ai_job, priority: Long): Boolean = when (priority) {
+        RECENT -> job.priority == HISTORY_PRIORITY && job.requests == 0L
+        MANUAL, READING -> job.priority !in MANUAL..REDO && job.priority != priority
+        else -> false
+    }
 
     private fun hasSummary(id: Long, hash: String) = upstream(id, hash) != null || result(hash, SUMMARY)?.partial == 0L
     private fun result(hash: String, kind: String) =
@@ -466,17 +561,74 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     private fun jobsForTitle(hash: String, titleKey: String) =
         q.articleAiJobsForTitle(hash, titleKey, VERSION, TARGET).executeAsList()
 
-    /** A saved translation also needs the translated title of *this* source title when it is foreign. */
-    private fun translationComplete(title: String?, hash: String): Boolean {
-        if (result(hash, TRANSLATION)?.partial != 0L) return false
-        if (articleTitleKey(title).isEmpty()) return true
-        return translatedTitle(title, hash) != null
+    private fun latestJob(hash: String, titleKey: String) =
+        jobsForTitle(hash, titleKey).let { jobs -> jobs.firstOrNull { it.state in active } ?: jobs.firstOrNull() }
+
+    private fun readingJobs(body: ArticleBody, list: ArticleBody, titleKey: String) =
+        listOfNotNull(latestJob(body.hash, titleKey), latestJob(list.hash, titleKey))
+
+    internal fun retryFailed(article: Article, failedId: Long?): Long? {
+        val failed = findFailedReading(article, failedId) ?: return null
+        finish(failed, "queued")
+        q.setQueuedArticleAiPriority(if (failed.priority == REDO) REDO else EXPLICIT, failed.id)
+        return failed.id
     }
+
+    private fun findFailedReading(article: Article, failedId: Long?): Article_ai_job? {
+        val body = input(article)
+        val list = listInput(article, body)
+        return readingJobs(body, list, titleKey(article.title, body)).firstOrNull {
+            it.state == "failed" && (failedId == null || failedId == it.id) && work(it, article, body, list).needed
+        }
+    }
+
+    internal fun work(job: Article_ai_job, article: Article, body: ArticleBody, list: ArticleBody): ReadingWork {
+        val mode = ArticleAiMode.valueOf(job.mode)
+        val isList = job.body_hash.startsWith(LIST_PREFIX)
+        val source = if (isList) list else body
+        val redo = job.priority == REDO
+        // A persisted list job owns the heading even if its answer was lost. A later body job
+        // must neither try it again automatically nor redo it in parallel with the list job.
+        val listOwnsTitle = latestJob(list.hash, job.title_key) != null
+        val title = article.title?.takeIf {
+            mode.translation && job.title_key.isNotEmpty() && isList == listOwnsTitle &&
+                (redo || readingTitle(article, body, list) == null)
+        }
+        return ReadingWork(
+            mode.summary && !hasUpstreamSummary(article.id, body.hash) && (redo || !hasSummary(article.id, body.hash)),
+            mode.translation && source.manualProcessable() && (redo || !hasTranslation(source.hash)),
+            title,
+        )
+    }
+
+    internal data class ReadingWork(val summary: Boolean, val translation: Boolean, val title: String?) {
+        val needed get() = summary || translation || title != null
+    }
+
+    internal fun readingTitle(article: Article, body: ArticleBody, list: ArticleBody = listInput(article, body)): String? =
+        translatedTitle(article.title, list.hash) ?: translatedTitle(article.title, body.hash)
+
+    internal fun hasTranslation(hash: String) = result(hash, TRANSLATION)?.partial == 0L
+
+    internal fun savedSection(key: String): ArticleAiOutput = ArticleAiOutput(
+        result(key, SUMMARY)?.markdown, result(key, TRANSLATION)?.markdown, ArticleAiUsage(),
+        result(key, TITLE_PREFIX)?.markdown,
+    )
+
+    internal fun saveSection(key: String, output: ArticleAiOutput) {
+        output.summary?.let { q.putArticleAiResult(key, SUMMARY, VERSION, TARGET, it, 0) }
+        output.translation?.let { q.putArticleAiResult(key, TRANSLATION, VERSION, TARGET, it, 0) }
+        output.title?.let { q.putArticleAiResult(key, TITLE_PREFIX, VERSION, TARGET, it, 0) }
+    }
+
+    private fun translationComplete(title: String?, hash: String): Boolean =
+        hasTranslation(hash) && (articleTitleKey(title).isEmpty() || translatedTitle(title, hash) != null)
 
     private fun missing(article: Article, mode: ArticleAiMode, body: ArticleBody): ArticleAiMode? {
         val hash = body.hash
         val summary = mode.summary && !hasSummary(article.id, hash)
-        val translation = mode.translation && !translationComplete(article.title, hash)
+        val translation = mode.translation && (!hasTranslation(hash) ||
+            articleTitleNeedsTranslation(article.title) && readingTitle(article, body) == null)
         if (!summary && !translation) return null
         return ArticleAiMode.entries.firstOrNull { it.summary == summary && it.translation == translation }
     }
@@ -492,15 +644,20 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         private const val REPAIR_WAKE = "article_ai_wake_repair_owner"
         private const val REPAIR_AT = "article_ai_wake_repair_at"
         private const val RATE_LIMIT_UNTIL = "article_ai_rate_limit_until"
+        private const val RECENT_DAY = "article_ai_recent_day"
+        private const val RECENT_CURSOR = "article_ai_recent_cursor"
+        private const val RECENT_ADMITTED = "article_ai_recent_admitted"
+        private const val DAY_MS = 86_400_000L
+        internal const val RECENT_WINDOW_MS = 7 * DAY_MS
         const val HISTORY_PRIORITY = 1L
         const val NEW = 2L
         const val MANUAL = 3L
 
-        /**
-         * A request whose mode the user chose explicitly. It is the only intent that may still run after
-         * a published summary arrived; every default request, history batch and retry stays below it.
-         */
         const val EXPLICIT = 4L
+        internal const val REDO = 5L
+        internal const val READING = 6L
+        internal const val RECENT = 7L
+        internal const val LIST_PREFIX = "list:"
         /** Rows per history walk page: bounds the body text one status or start request holds at once. */
         internal const val HISTORY_PAGE = 32
         internal const val HISTORY_NONE = "__no_article_history_state__"
@@ -540,6 +697,10 @@ data class ArticleAiView(
     val translatedTitle: String? = null,
     /** The body translation is complete but this source title still needs its own translated line. */
     val titleMissing: Boolean = false,
+    val canTranslate: Boolean = false,
+    val excerptTranslation: String? = null,
+    val translationPending: Boolean = false,
+    val sourceIntroduction: String? = null,
 )
 
 /** Live reading-queue state; [queued] counts jobs that still need work, [retrying] the paid retries. */

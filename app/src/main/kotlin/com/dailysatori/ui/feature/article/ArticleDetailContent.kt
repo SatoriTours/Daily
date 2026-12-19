@@ -27,6 +27,11 @@ internal fun articleDetailPageContent(
         .normalizedOriginalMarkdownOrFallback("暂无原文内容", originalImageUrls)
 }
 
+internal fun storedRemoteOriginalText(snapshot: String?, title: String?): String? =
+    articleOriginalMarkdown(snapshot, null, isRemoteSnapshot = true)
+        ?: com.dailysatori.data.repository.articleSourceExcerpt(snapshot)
+        ?: title
+
 private fun String?.normalizedMarkdownOrFallback(fallback: String): String =
     this?.trim()?.takeIf { it.isNotBlank() } ?: fallback
 

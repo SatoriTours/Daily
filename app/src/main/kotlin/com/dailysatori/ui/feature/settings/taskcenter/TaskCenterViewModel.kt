@@ -682,6 +682,10 @@ class TaskCenterViewModel(
         return null
     }
 
+    fun retryArticleReading(articleId: Long, jobId: Long) {
+        viewModelScope.launch(Dispatchers.IO) { articleAiQueue?.retry(articleId, jobId) }
+    }
+
     private fun reenqueue(task: Async_task): Long = repository.enqueue(
         type = task.type,
         payloadJson = task.payload_json,

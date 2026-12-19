@@ -99,7 +99,7 @@ reminder_policy_snapshot:id,format_version,payload_json,sha256,created_at
 x_timeline_credential:remote_source_id,account_id,account_name,auth_json,cursor,created_at,updated_at
 remote_article_sync_item:id,remote_source_id,remote_article_id,article_id,url,source_date,source_content_hash,processed_content_hash,processing_state,processing_error,processing_version,favorited_at,first_seen_at,last_seen_at,ai_feed_admission
 remote_feed_sync_state:remote_source_id,entry_url,paging_mode,baseline_ready,checkpoint_ids,target_entry_ids,confirmed_anchor_url,confirmed_at,generation,gap_open,scan_start_url,scan_start_fingerprint,cursor_url,last_page_url,last_page_fingerprint,scan_pages,staged_bytes,closure_reached,blocked,blocked_reason,updated_at
-remote_feed_staged_article:id,remote_source_id,generation,remote_article_id,page_url,sequence,stale,title,url,summary,content,published_at,bytes,created_at,body_kind,summary_language
+remote_feed_staged_article:id,remote_source_id,generation,remote_article_id,page_url,sequence,stale,title,url,summary,content,published_at,bytes,created_at,body_kind,summary_language,source_description
 remote_feed_scan_node:remote_source_id,generation,document_url,fingerprint,created_at
 remote_feed_history_state:remote_source_id,entry_url,paging_mode,strategy,status,control_epoch,start_url,cursor_url,last_page_url,last_page_fingerprint,imported_count,target_count,pages_read,requests,last_error,blocked_reason,started_at,completed_at,updated_at
 article_ai_source:article_id,body_hash,body_kind,upstream_summary,cache_hits
@@ -225,7 +225,8 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                     all-setOf("transport_capability", "rss_url", "rss_token", "api_base_url")
                 version<60 && table=="remote_news_source" -> all-"transport_capability"
                 version<52 && table=="remote_feed_history_state" -> all-"control_epoch"
-                version<53 && table=="remote_feed_staged_article" -> all-setOf("body_kind","summary_language")
+                version<53 && table=="remote_feed_staged_article" -> all-setOf("body_kind","summary_language","source_description")
+                version<69 && table=="remote_feed_staged_article" -> all-"source_description"
                 version<54 && table=="remote_article_sync_item" -> all-"ai_feed_admission"
                 version<56 && table=="article_ai_job" -> all-"title_key"
                 version<66 && table=="article" -> all-setOf("origin_cloud_denied")

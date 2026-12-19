@@ -93,7 +93,7 @@ class HistoricalSchemaUpgradeTest {
         val installer = upgrade(root, db, key, export = { _, _ -> error("V67 -> V68 must not copy the database") })
         installer.upgrade()
         jdbc(db).use { driver ->
-            assertEquals("68", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals(DatabaseConfig.currentSchemaVersion.toString(), settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("已索引的旧日记"), sqlStrings(driver, "SELECT content FROM diary WHERE id=908172"))
             assertEquals(listOf("908172"), sqlStrings(driver, "SELECT last_key FROM assistant_feature_cursor WHERE source='diary'"))
             assertEquals(listOf("1000.0"), sqlStrings(driver, """SELECT p.weight FROM assistant_feature_work w
@@ -669,6 +669,7 @@ class HistoricalSchemaUpgradeTest {
                 .filterKeys { it.substringAfter(':').startsWith("assistant_vector_") }
                 .values.forEach { driver.execute(null, it, 0) }
         }
+        if (version >= 69) driver.execute(null, "ALTER TABLE remote_feed_staged_article ADD COLUMN source_description TEXT", 0)
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }

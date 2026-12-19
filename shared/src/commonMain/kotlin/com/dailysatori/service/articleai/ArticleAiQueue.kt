@@ -9,6 +9,7 @@ import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.service.ai.AiHttpFailure
 import com.dailysatori.service.ai.AiRequestPriority
 import com.dailysatori.service.asynctask.*
+import com.dailysatori.service.externalfavorites.sha256Hex
 import com.dailysatori.shared.db.Ai_config
 import com.dailysatori.shared.db.Article
 import com.dailysatori.shared.db.Article_ai_job
@@ -38,15 +39,33 @@ class ArticleAiQueue(
     private val owner = Mutex()
     private var recovered = false
 
-    fun onNewBody(article: Article) = enqueue(article.id, null, ArticleAiRepository.NEW)
+    fun onNewBody(article: Article, listFirst: Boolean = false) =
+        enqueue(article.id, null, ArticleAiRepository.NEW, listFirst = listFirst)
+
+    fun onReading(id: Long) {
+        val article = articles.getById(id) ?: return
+        if ((article.pub_date ?: article.created_at) >= now() - ArticleAiRepository.RECENT_WINDOW_MS)
+            enqueue(id, null, ArticleAiRepository.READING, listFirst = true)
+    }
 
     fun manual(id: Long, mode: ArticleAiMode? = null, redo: Boolean = false) =
         enqueue(id, mode, ArticleAiRepository.MANUAL, redo)
 
-    private fun enqueue(id: Long, mode: ArticleAiMode?, priority: Long, redo: Boolean = false) {
+    fun retry(id: Long, failedId: Long? = null) = scheduleArticle(id) { article ->
+        if (repo.blocked().isEmpty()) repo.retryFailed(article, failedId) else null
+    }
+
+    private fun enqueue(id: Long, mode: ArticleAiMode?, priority: Long, redo: Boolean = false, listFirst: Boolean = false) =
+        scheduleArticle(id) { article ->
+            val listJob = if (mode == null || mode.translation) repo.enqueueList(article, priority, listFirst, redo) else null
+            val bodyJob = repo.enqueue(article, mode, priority, redo)
+            listJob ?: bodyJob
+        }
+
+    private fun scheduleArticle(id: Long, change: (Article) -> Long?) {
         val wake = repo.transaction {
             val article = articles.getById(id)?.takeIf { it.source_type == "remote_news" } ?: return@transaction null
-            val jobId = repo.enqueue(article, mode, priority, redo) ?: return@transaction null
+            val jobId = change(article) ?: return@transaction null
             when (repo.blocked()) {
                 "" -> newWake()
                 "wake_unavailable" -> {
@@ -88,7 +107,10 @@ class ArticleAiQueue(
         val approved = repo.historyCandidates()
         val wake = repo.transaction {
             approved.forEach { original ->
-                articles.getById(original.id)?.let { repo.enqueue(it, null, ArticleAiRepository.HISTORY_PRIORITY) }
+                articles.getById(original.id)?.let {
+                    repo.enqueueList(it, ArticleAiRepository.HISTORY_PRIORITY, listFirst = false, redo = false)
+                    repo.enqueue(it, null, ArticleAiRepository.HISTORY_PRIORITY)
+                }
             }
             repo.setHistoryEnabled(true)
             if (repo.blocked().isEmpty()) newWake() else null
@@ -116,6 +138,18 @@ class ArticleAiQueue(
         schedule(wake)
     }
 
+    fun configurationVerified(tested: Ai_config) {
+        val wake = repo.transaction {
+            val reason = repo.blocked()
+            if (reason !in setOf("configuration", "http_401", "http_403") || remote.config() != tested)
+                return@transaction null
+            repo.block("")
+            if (reason == "configuration") repo.restoreUnsentConfigurationJobs()
+            if (repo.nextTime(allowHistoricalWork()) != null) newWake() else null
+        }
+        wake?.let(schedule)
+    }
+
     /** One proven-safe job, not permission to release the retained lane all at once. */
     fun repairUnavailableWake(): Long? = repo.transaction {
         val checkedAt = now()
@@ -139,8 +173,16 @@ class ArticleAiQueue(
     }
 
     fun ensureEligibleHistoryWake() = repo.transaction {
-        if (repo.blocked().isEmpty() && allowHistoricalWork() && !tasks.hasUsableArticleAiWakeup() &&
-            repo.nextTime()?.let { it <= now() } == true
+        if (repo.blocked().isNotEmpty()) return@transaction null
+        val checkedAt = now()
+        if (remote.config() != null) repo.recentBackfill(checkedAt) { id ->
+            val article = articles.getById(id) ?: return@recentBackfill false
+            val list = repo.enqueueList(article, ArticleAiRepository.RECENT, listFirst = true, redo = false)
+            val body = repo.enqueue(article, null, ArticleAiRepository.RECENT)
+            list != null || body != null
+        }
+        if (!tasks.hasUsableArticleAiWakeup() &&
+            repo.nextTime(allowHistoricalWork())?.let { it <= checkedAt } == true
         ) newWake() else null
     }
 
@@ -202,20 +244,17 @@ class ArticleAiQueue(
         return nextWakeOutcome()
     }
 
-    /**
-     * The job's article and the body snapshot it was queued for, or null when the work is no longer the
-     * right thing to do. The paid boundary itself refuses to spend a request on readable published
-     * content: only a job whose mode the user chose explicitly may still run after a summary arrived,
-     * so a default request, a history batch and a retry are all retired instead.
-     */
     private fun current(job: Article_ai_job): Pair<Article, ArticleBody>? =
         repo.candidates(job).asSequence().mapNotNull { id -> articles.getById(id)?.let { it to repo.input(it) } }
+            .filter { (article, body) -> repo.titleKey(article.title, body) == job.title_key }
+            .map { (article, body) ->
+                article to if (job.body_hash.startsWith(ArticleAiRepository.LIST_PREFIX)) repo.listInput(article, body) else body
+            }
             .firstOrNull { (article, body) ->
-                body.hash == job.body_hash && articleTitleKey(article.title) == job.title_key &&
-                    body.manualProcessable() &&
-                    (job.priority >= ArticleAiRepository.EXPLICIT || !repo.hasUpstreamSummary(article.id, body.hash)) &&
-                    (body.kind == ArticleBodyKind.BODY || body.autoTranslatable() ||
-                        job.priority == ArticleAiRepository.MANUAL)
+                body.hash == job.body_hash &&
+                    (body.hash.startsWith(ArticleAiRepository.LIST_PREFIX) ||
+                        body.manualProcessable() && (body.kind == ArticleBodyKind.BODY || body.autoTranslatable() ||
+                            job.priority in ArticleAiRepository.MANUAL..ArticleAiRepository.REDO))
             }
 
     private fun processConfig(job: Article_ai_job) = remote.config().also {
@@ -242,26 +281,15 @@ class ArticleAiQueue(
             job ?: return@fenced null
             val source = current(job)
             if (source == null) {
-                // Includes an article whose publisher summary arrived after this job was queued: the
-                // job is retired without a request instead of being retried.
                 repo.finish(job, "obsolete")
                 return@fenced null
             }
-            val (article, body) = source
-            val config = processConfig(job) ?: return@fenced null
-            val mode = ArticleAiMode.valueOf(job.mode)
-            // The translated title rides with the first section, so a legacy translation without one is repaired too.
-            val title = article.title?.takeIf { mode.translation && articleTitleNeedsTranslation(it) }
-            val inputs = articleReadingInputs(body.markdown, mode, articleModelLimits(config.model_name), title)
-            if (inputs == null) {
-                repo.finish(job, "failed", "budget")
-                return@fenced null
-            }
-            JobPlan(job, config, inputs, repo.begin(job, now()), title)
+            prepare(job, source.first, source.second)
         } ?: return null
         val (job, config, inputs, auditId) = start
         val sourceTitle = start.sourceTitle
         val usages = mutableListOf<ArticleAiUsage>()
+        var section = 0
         try {
             val output = requestFullArticleReading(articleModelLimits(config.model_name), inputs) { mode, input ->
                 // Every section and summary request passes this gate: a cancelled coroutine or a lost
@@ -272,11 +300,12 @@ class ArticleAiQueue(
                 }
                 check(current(job) != null) { "Article source changed" }
                 val priority = when {
-                    job.priority >= ArticleAiRepository.MANUAL -> AiRequestPriority.USER_ACTION
+                    job.priority in ArticleAiRepository.MANUAL..ArticleAiRepository.READING -> AiRequestPriority.USER_ACTION
                     job.priority == ArticleAiRepository.HISTORY_PRIORITY -> AiRequestPriority.MAINTENANCE
                     else -> AiRequestPriority.NORMAL
                 }
-                withContext(priority) { remote.request(config, mode, input) }.also { usages += it.usage }
+                requestSection(job, config, mode, input, priority, if (inputs.size > 1) ++section else null,
+                    lease) { usages += it }
             }
             // A cancellation or lease loss after the last request must not be written as success.
             currentCoroutineContext().ensureActive()
@@ -303,12 +332,82 @@ class ArticleAiQueue(
                 if (current(job) == null) {
                     repo.audit(auditId, "obsolete", combinedUsage(usages))
                     repo.finish(job, "obsolete")
-                } else recordFailure(job, auditId, error, usages)
+                } else recordFailure(job, auditId, error, usages, config)
             }
         } finally {
             if (lease != null && !tasks.hasRunningLease(lease.taskId, lease.owner)) repo.recover()
         }
         return job.id
+    }
+
+    private suspend fun requestSection(
+        job: Article_ai_job, config: Ai_config, mode: ArticleAiMode, input: ArticleAiInput,
+        priority: AiRequestPriority, section: Int?, lease: AsyncTaskExecutionLease?,
+        onPaid: (ArticleAiUsage) -> Unit,
+    ): ArticleAiOutput {
+        val redo = job.priority == ArticleAiRepository.REDO
+        val key = if (section != null && input.body.isNotBlank()) {
+            val scope = if (redo) "redo:${job.id}:$section" else job.body_hash
+            "part:$scope:${sha256Hex(input.body)}"
+        } else null
+        val cache = key?.let(repo::savedSection)
+        val summary = mode.summary && cache?.summary == null
+        val translation = mode.translation && cache?.translation == null && input.body.isNotBlank()
+        val title = input.title.takeUnless { redo && cache?.title != null }
+        val missing = ArticleAiMode.entries.firstOrNull {
+            it.summary == summary && it.translation == (translation || title != null)
+        } ?: return requireNotNull(cache).copy(title = cache.title.takeIf { redo && input.title != null })
+        val source = input.copy(body = input.body.takeIf { summary || translation }.orEmpty(), title = title)
+        val received = withContext(priority) { remote.request(config, missing, source) }
+        onPaid(received.usage)
+        if (key != null) fenced(lease) {
+            if (current(job) != null) {
+                repo.saveSection(key, received)
+                if (!redo && received.title != null)
+                    repo.save(job, received.copy(summary = null, translation = null), input.title, partial = false)
+            }
+        }
+        return received.copy(summary = received.summary ?: cache?.summary,
+            translation = received.translation ?: cache?.translation,
+            title = received.title ?: cache?.title?.takeIf { redo && input.title != null })
+    }
+
+    private fun prepare(job: Article_ai_job, article: Article, body: ArticleBody): JobPlan? {
+        val planned = ArticleAiMode.valueOf(job.mode)
+        val list = job.body_hash.startsWith(ArticleAiRepository.LIST_PREFIX)
+        val original = if (list) repo.input(article) else body
+        val (summary, translation, title) = repo.work(job, article, original,
+            if (list) body else repo.listInput(article, original))
+        if (!summary && !translation && title == null) {
+            if (planned.summary && !planned.translation && repo.hasUpstreamSummary(article.id, body.hash))
+                repo.finish(job, "obsolete")
+            else repo.finish(job, "succeeded", cacheHits = 1)
+            return null
+        }
+        val config = processConfig(job) ?: return null
+        val limits = articleModelLimits(config.model_name)
+        val mode = ArticleAiMode.entries.first { it.summary == summary && it.translation == (translation || title != null) }
+        // A title-only repair must never resend an already translated body or translate Chinese
+        // text just because the summary generator also needs the original.
+        val text = body.markdown
+        if (!list && text.isBlank() && title == null) {
+            repo.finish(job, "obsolete")
+            return null
+        }
+        val inputs = if (summary && !translation && title != null) {
+            val heading = articleReadingInputs("", ArticleAiMode.TRANSLATION, limits, title)
+            val text = articleReadingInputs(body.markdown, ArticleAiMode.SUMMARY, limits)
+            if (heading != null && text != null) heading + text else null
+        } else {
+            val budgetTitle = if (translation && job.title_key.isNotEmpty()) article.title else title
+            articleReadingInputs(text.takeIf { summary || translation }.orEmpty(), mode, limits, budgetTitle)
+                ?.map { (partMode, part) -> partMode to if (title == null) part.copy(title = null) else part }
+        }
+        if (inputs == null) {
+            repo.finish(job, "failed", "budget")
+            return null
+        }
+        return JobPlan(job, config, inputs, repo.begin(job, now()), title)
     }
 
     private fun combinedUsage(usages: List<ArticleAiUsage>): ArticleAiUsage {
@@ -317,13 +416,15 @@ class ArticleAiQueue(
         return ArticleAiUsage(total { it.input }, total { it.output }, total { it.cached })
     }
 
-    private fun recordFailure(job: Article_ai_job, auditId: Long, error: Exception, usages: List<ArticleAiUsage>) {
+    private fun recordFailure(
+        job: Article_ai_job, auditId: Long, error: Exception, usages: List<ArticleAiUsage>, config: Ai_config,
+    ) {
         val http = error as? AiHttpFailure
         val status = http?.status
         val invalid = error as? InvalidArticleAiOutput
         val code = status?.let { "http_$it" } ?: if (invalid != null) "incomplete" else "request_unknown"
         repo.audit(auditId, code, combinedUsage(usages + listOfNotNull(invalid?.usage)))
-        if (status in setOf(401, 402, 403)) repo.block(code)
+        if (status in setOf(401, 402, 403) && repo.blocked().isEmpty() && remote.config() == config) repo.block(code)
         val delay = when (status) {
             429 -> maxOf(now() + 30_000L, http.retryAtMs ?: 0L).also(repo::deferForRateLimit)
             503 -> now() + 30_000L
@@ -354,7 +455,13 @@ internal suspend fun requestFullArticleReading(
     val summaries = outputs.mapNotNull { it.summary }
     val summary = if (summaries.size <= 1) summaries.singleOrNull()
         else summarizeSections(limits, summaries, request)
-    val translation = outputs.mapNotNull { it.translation }.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
+    val translation = buildString {
+        outputs.forEachIndexed { index, output ->
+            val text = output.translation ?: return@forEachIndexed
+            if (isNotEmpty()) append(inputs[index].second.separatorBefore)
+            append(text)
+        }
+    }.ifEmpty { null }
     return ArticleAiOutput(summary, translation, ArticleAiUsage(), outputs.firstNotNullOfOrNull { it.title })
 }
 

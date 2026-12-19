@@ -335,6 +335,10 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 articleId = route.articleId,
                 onBack = { navController.popBackStack() },
                 onTopic = { navController.navigate(IdeaTopicDetailRoute(it)) },
+                onRecoverArticleAi = { reason ->
+                    if (reason in setOf("configuration", "http_401", "http_403")) navController.navigate(AiConfigRoute)
+                    else navController.navigate(TaskCenterRoute(initialType = com.dailysatori.service.asynctask.AsyncTaskType.article_ai.name))
+                },
             )
         }
 

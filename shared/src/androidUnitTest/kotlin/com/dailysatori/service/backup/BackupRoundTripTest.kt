@@ -945,7 +945,7 @@ class BackupRoundTripTest {
             assertTrue(service.restoreFile(backup.path, "correct horse battery"))
             withDatabase(files.getDatabasePath()) {
                 val db = com.dailysatori.service.assistant.AssistantStore(it)
-                assertEquals("68", db.text("SELECT value FROM setting WHERE key='schema_version'"))
+                assertEquals(DatabaseConfig.currentSchemaVersion.toString(), db.text("SELECT value FROM setting WHERE key='schema_version'"))
                 assertEquals("0", db.text("SELECT count(*) FROM assistant_vector_segment"))
                 assertEquals("journal entry", db.text("SELECT content FROM diary WHERE id=23"))
             }

@@ -45,7 +45,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.ui.Alignment
-import com.dailysatori.service.articleai.ArticleAiMode
 import com.dailysatori.service.articleai.analyzeArticleBody
 import com.dailysatori.service.ideatopic.articleIdeaCaptureInput
 import com.dailysatori.ui.feature.ideatopic.IdeaTopicCaptureSheet
@@ -93,6 +92,7 @@ fun ArticleDetailScreen(
     articleId: Long,
     onBack: () -> Unit = {},
     onTopic: ((String) -> Unit)? = null,
+    onRecoverArticleAi: ((String) -> Unit)? = null,
 ) {
     val visit = LocalUiVisit.current
     val viewModel: ArticleDetailViewModel = koinViewModel { parametersOf(articleId, visit?.trace) }
@@ -113,18 +113,18 @@ fun ArticleDetailScreen(
     val remoteBusy = ai?.jobState in setOf("queued", "running")
     val translation = if (isRemote) ai?.translation else state.article?.let(::localReaderTranslation)
     val hasOriginal = state.article?.reusableOriginalBody()?.isNotBlank() == true
-    // A persisted pause or the last refresh error must not disable the saved-body retry forever:
-    // if configuration is still missing, the retry simply records the same stable pause again.
     val canProcess = !state.isRefreshing && if (isRemote) {
-        ai?.canRequestReading() == true && !remoteBusy && ai.blocked.isEmpty()
+        ai != null
     } else state.article?.let(::canProcessLocalArticle) == true
     val openOriginal = { showOriginalSheet = true }
+    val remoteTranslate = remoteTranslationAction(ai, aiViewModel, onRecoverArticleAi)
     val processSavedBody: () -> Unit = {
-        if (isRemote) aiViewModel?.request() else viewModel.processWithExistingBody()
+        if (isRemote) remoteTranslate() else viewModel.processWithExistingBody()
     }
-    val retranslate: (() -> Unit)? = if (hasOriginal && translation != null) ({
-        if (isRemote) aiViewModel?.request(ArticleAiMode.TRANSLATION, redo = true)
-        else viewModel.processWithExistingBody(retranslate = true)
+    val remoteRedo = remoteTranslationAction(ai, aiViewModel, onRecoverArticleAi, forceRedo = true)
+    val retranslate: (() -> Unit)? = if (isRemote) remoteRedo.takeIf { ai?.hasCompleteTranslationForAction() == true }
+    else if (hasOriginal && translation != null) ({
+        viewModel.processWithExistingBody(retranslate = true)
     }) else null
 
     AppScaffold(
@@ -167,7 +167,8 @@ fun ArticleDetailScreen(
                 onRetry = if (failureKey != null) {
                     savedReadingRetry(failureKey, processSavedBody.takeIf { canProcess },
                         retranslate.takeIf { !state.isRefreshing && !remoteBusy && ai.blocked.isEmpty() })
-                } else remoteReadingRetry(ai, state.isRefreshing, processSavedBody, retranslate),
+                } else processSavedBody.takeIf { !state.isRefreshing && ai.jobState == "failed" },
+                onRecover = onRecoverArticleAi,
             )
         } else ArticleDetailContent(
             state = state,
@@ -200,7 +201,7 @@ fun ArticleDetailScreen(
 
     if (showOriginalSheet) {
         state.article?.let { article ->
-            ArticleOriginalBottomSheet(article, state.sourceNames, ai?.original, translation,
+            ArticleOriginalBottomSheet(article, state.sourceNames, ai?.original, if (isRemote) ai?.sheetTranslation() else translation,
                 ai?.hasPartialTranslation() == true, onDismiss = { showOriginalSheet = false })
         }
     }
@@ -277,9 +278,13 @@ private fun ArticleDetailActions(
 ): List<PageAction> {
     val article = state.article ?: return emptyList()
     val i18n = koinInject<I18nService>()
-    return listOf(
+    val reading = if (article.source_type == "remote_news") {
+        PageAction(i18n.t("article_ai.translate"), alwaysVisible = true, enabled = canProcess, onClick = onSmartReadClick)
+    } else {
         PageAction(i18n.t("article_ai.smart_reading"), SmartReadingIcon, iconSize = IconSize.l,
-            alwaysVisible = true, enabled = canProcess, onClick = onSmartReadClick),
+            alwaysVisible = true, enabled = canProcess, onClick = onSmartReadClick)
+    }
+    return listOf(reading,
         ArticleDetailOverflow(state, article, onFavoriteClick, onOriginalClick, onRetranslate, onCaptureIdeaClick,
             busy, onRefreshClick, onDeleteClick, onRefetchBody),
     )
@@ -439,7 +444,7 @@ internal fun articleDetailErrorKey(
 }
 
 @Composable
-internal fun ArticleRefreshError(key: String, onRetry: (() -> Unit)? = null) {
+internal fun ArticleRefreshError(key: String, onRetry: (() -> Unit)? = null, actionLabel: String = "retry") {
     val i18n = koinInject<I18nService>()
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.l, vertical = Spacing.xs),
@@ -449,7 +454,7 @@ internal fun ArticleRefreshError(key: String, onRetry: (() -> Unit)? = null) {
         Text(i18n.t("article_ai.$key"), modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         if (onRetry != null) TextButton(onClick = onRetry, modifier = Modifier.sizeIn(Height.touchTarget, Height.touchTarget)) {
-            Text(i18n.t("article_ai.retry"))
+            Text(i18n.t("article_ai.$actionLabel"))
         }
     }
 }
@@ -493,6 +498,13 @@ private fun localReaderTranslation(article: Article): String? =
     articleTranslationMarkdown(article.original_markdown_content, article.ai_markdown_content)
         ?.takeUnless { it == article.ai_content?.trim() }
 
+private fun originalSheetText(article: Article, readerOriginal: String?): String =
+    readerOriginal ?: if (article.source_type == "remote_news") {
+        storedRemoteOriginalText(article.original_markdown_content, article.title).orEmpty()
+    } else articleDetailPageContent(page = 1, summary = article.ai_content,
+        original = article.ai_markdown_content, storedOriginal = article.original_markdown_content,
+        originalImageUrls = listOfNotNull(article.cover_image_url))
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ArticleOriginalBottomSheet(
@@ -506,9 +518,7 @@ private fun ArticleOriginalBottomSheet(
     val context = LocalContext.current
     val i18n = koinInject<I18nService>()
     val clipboardMonitor = koinInject<ClipboardMonitorService>()
-    val original = readerOriginal ?: articleDetailPageContent(page = 1, summary = article.ai_content,
-        original = article.ai_markdown_content, storedOriginal = article.original_markdown_content,
-        isRemoteSnapshot = article.source_type == "remote_news", originalImageUrls = listOfNotNull(article.cover_image_url))
+    val original = originalSheetText(article, readerOriginal)
     var showTranslation by remember(article.id) { mutableStateOf(false) }
     val readableTranslation = remember(translation, article) { translation?.let { tidyArticleTranslation(it, articleMagazineTitle(article)) } }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface,

@@ -264,6 +264,7 @@ val viewModelModule: Module = module {
             repo = get<AIConfigRepository>(),
             aiService = get(),
             i18n = get(),
+            articleAi = get(),
         )
     }
     viewModel {
@@ -324,6 +325,7 @@ val viewModelModule: Module = module {
             hotNews = lazy { get() },
             webpageParser = lazy { get() },
             newsArticleQueue = lazy { get() },
+            articleAiRepo = get(),
         )
     }
     viewModel {

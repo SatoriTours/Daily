@@ -43,6 +43,9 @@ data class RemoteArticle(
     @SerialName("summary_language") val summaryLanguage: String? = null,
     /** Provenance of [summary]; null means the pair carries no summary at all. */
     @SerialName("summary_source") val summarySource: String? = null,
+    @kotlinx.serialization.Transient val originalListText: String = "",
+    /** Publisher's list description, not a verified summary. */
+    val description: String? = null,
 )
 
 @Serializable

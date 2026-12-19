@@ -1847,6 +1847,10 @@ news_sources:
   all_disabled: "尚未启用平台 RSS。"
   subscription: "RSS 订阅 · 按订阅顺序"
 article_ai:
+  translate: "翻译文章"
+  nothing_to_translate: "没有可翻译的内容"
+  open_configuration: "AI 设置"
+  open_queue: "任务中心"
   reading_busy: "AI 服务繁忙，已保留阅读内容。"
   fetch_failed: "未能重新获取原文。已保存的内容仍可阅读，可稍后重新获取。"
   retranslation_failed: "重新翻译失败，已保留旧译文。"

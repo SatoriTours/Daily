@@ -9,6 +9,7 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.content.TextContent
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import kotlin.test.*
@@ -52,6 +53,17 @@ class ArticleAiOutputValidationTest {
         assertEquals(translated, request(translated).translation)
     }
 
+    @Test fun numberedBodyRequestShowsParagraphsInsideOneTranslationString() = runBlocking<Unit> {
+        val original = "01. The library opens on Friday.\n\n02. Admission is free."
+        val translated = "01. 图书馆周五开放。\n\n02. 免费入场。"
+        assertEquals(translated, request(translated, original, mode = ArticleAiMode.TRANSLATION) { prompt ->
+            val example = assertNotNull(prompt.lineSequence().lastOrNull { it.trim().startsWith('{') })
+            val shape = Json.parseToJsonElement(example).jsonObject
+            assertEquals(setOf("translation"), shape.keys)
+            assertTrue(shape.getValue("translation").jsonPrimitive.content.contains("\n\n"))
+        }.translation)
+    }
+
     @Test fun translatedTitleComesFromTheSameTranslationRequest() = runBlocking<Unit> {
         val title = "Introducing kido, a sub-second macOS micro-VM runtime"
         val translated = "翻修后重新开放的公共图书馆"
@@ -67,9 +79,11 @@ class ArticleAiOutputValidationTest {
         extra: Boolean = false,
         requestedTitle: String? = null,
         responseTitle: String? = null,
+        mode: ArticleAiMode = ArticleAiMode.BOTH,
+        checkPrompt: ((String) -> Unit)? = null,
     ): ArticleAiOutput {
         val content = buildJsonObject {
-            put("summary", "图书馆重新开放。")
+            if (mode.summary) put("summary", "图书馆重新开放。")
             put("translation", translation)
             responseTitle?.let { put("title", it) }
             if (extra) put("unexpected", "extra")
@@ -81,10 +95,16 @@ class ArticleAiOutputValidationTest {
             } }
         }
         return JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
-            HttpClient(MockEngine { respond(response.toString()) }).use { http ->
+            HttpClient(MockEngine { request ->
+                checkPrompt?.let {
+                    val messages = Json.parseToJsonElement((request.body as TextContent).text).jsonObject.getValue("messages").jsonArray
+                    it(messages.first().jsonObject.getValue("content").jsonPrimitive.content)
+                }
+                respond(response.toString())
+            }).use { http ->
                 val remote = ConfiguredArticleAiRemote(AiConfigService(AIConfigRepository(DailySatoriDatabase(driver))), AiService(http))
                 remote.request(Ai_config(1, "openai", "https://example.org/v1", "test", "test", 1, 0, 0),
-                    ArticleAiMode.BOTH, ArticleAiInput(original, false, 500, 2000, requestedTitle))
+                    mode, ArticleAiInput(original, false, 500, 2000, requestedTitle))
             }
         }
     }

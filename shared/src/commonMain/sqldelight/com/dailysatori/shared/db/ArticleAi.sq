@@ -73,6 +73,14 @@ WHERE source_type = 'remote_news' AND id < :cursor
 ORDER BY id DESC
 LIMIT :limit;
 
+articleAiRecentIds:
+SELECT id FROM article
+WHERE source_type = 'remote_news' AND id < :cursor AND COALESCE(pub_date, created_at) >= :since
+ORDER BY id DESC LIMIT 16;
+
+articleAiResultChanges:
+SELECT EXISTS(SELECT 1 FROM article_ai_result);
+
 articleAiResult:
 SELECT * FROM article_ai_result WHERE body_hash = ? AND kind = ? AND version = ? AND target = ?;
 
@@ -103,22 +111,33 @@ SELECT last_insert_rowid();
 addArticleAiJob:
 INSERT INTO article_ai_job(article_id, body_hash, title_key, mode, version, target, priority) VALUES (?, ?, ?, ?, ?, ?, ?);
 
-raiseArticleAiPriority:
-UPDATE article_ai_job SET priority = 3 WHERE id = ? AND state = 'queued';
+setQueuedArticleAiPriority:
+UPDATE article_ai_job SET priority = ? WHERE id = ? AND state = 'queued';
 
 replaceQueuedArticleAiIntent:
-UPDATE article_ai_job SET article_id = ?, title_key = ?, mode = ?, priority = max(priority, ?)
+UPDATE article_ai_job SET article_id = ?, title_key = ?, mode = ?, priority = ?
 WHERE id = ? AND state = 'queued' AND requests = 0;
 
 pickArticleAiJob:
-SELECT * FROM article_ai_job WHERE state = 'queued' AND (priority > 1 OR :historyEnabled = 1)
-AND not_before <= :now
-ORDER BY priority DESC, id ASC LIMIT 1;
+SELECT j.* FROM article_ai_job j
+LEFT JOIN article a ON a.id = j.article_id
+LEFT JOIN article_ai_source s ON s.article_id = j.article_id
+WHERE j.state = 'queued' AND (j.priority > 1 OR :historyEnabled = 1)
+AND j.not_before <= :now
+ORDER BY CASE WHEN j.priority BETWEEN 3 AND 5 THEN 0 WHEN j.priority = 6 THEN 1
+  WHEN j.priority IN (2, 7) AND (j.body_hash LIKE 'list:%' OR s.body_kind IN ('PREVIEW', 'SOURCE_SUMMARY')) THEN 2
+  WHEN j.priority IN (2, 7) THEN 3 ELSE 4 END,
+  a.is_favorite DESC, (j.body_hash LIKE 'list:%') DESC, j.id ASC LIMIT 1;
 
 isolateOldAutomaticArticleAiJobs:
 UPDATE article_ai_job SET priority = 1
 WHERE state = 'queued' AND priority = 2
 AND article_id IN (SELECT id FROM article WHERE created_at < :oldBefore);
+
+isolateExpiredRecentArticleAiJobs:
+UPDATE article_ai_job SET priority = 1
+WHERE state = 'queued' AND priority IN (6, 7)
+AND article_id IN (SELECT id FROM article WHERE COALESCE(pub_date, created_at) < :since);
 
 isolateLargeAutomaticArticleAiBacklog:
 UPDATE article_ai_job SET priority = 1
@@ -129,9 +148,12 @@ AND id NOT IN (
 
 articleAiRepairCandidates:
 SELECT j.* FROM article_ai_job j JOIN article a ON a.id = j.article_id
+LEFT JOIN article_ai_source s ON s.article_id = j.article_id
 WHERE j.state = 'queued' AND j.requests = 0 AND j.priority > 1 AND j.not_before <= :now
-AND (j.priority >= 3 OR a.created_at >= :freshSince)
-ORDER BY j.priority DESC, j.id DESC LIMIT 16;
+AND (j.priority BETWEEN 3 AND 5 OR j.priority = 7 OR a.created_at >= :freshSince)
+ORDER BY CASE WHEN j.priority BETWEEN 3 AND 5 THEN 0 WHEN j.priority = 6 THEN 1
+  WHEN j.body_hash LIKE 'list:%' OR s.body_kind IN ('PREVIEW', 'SOURCE_SUMMARY') THEN 2 ELSE 3 END,
+  a.is_favorite DESC, (j.body_hash LIKE 'list:%') DESC, j.id DESC LIMIT 16;
 
 articleAiJobForRepair:
 SELECT * FROM article_ai_job WHERE id = ? AND state = 'queued' AND requests = 0 AND priority > 1;
@@ -158,6 +180,10 @@ UPDATE article_ai_attempt SET outcome = ?, input_tokens = ?, output_tokens = ?, 
 interruptArticleAiJobs:
 UPDATE article_ai_job SET state = 'failed', code = 'interrupted' WHERE state = 'running';
 
+restoreUnsentArticleAiConfigurationJobs:
+UPDATE article_ai_job SET state = 'queued', code = '', not_before = 0
+WHERE state = 'failed' AND code = 'configuration' AND requests = 0;
+
 -- Real activity of the reading queue: the job being processed, how many are waiting, and how many
 -- queued jobs already spent a request and are only waiting for their retry time.
 articleAiQueueSnapshot:
@@ -167,13 +193,13 @@ SELECT
     AND (j.priority > 1 OR COALESCE((SELECT value FROM setting WHERE key = 'article_ai_history_enabled'), '0') = '1')
     AND EXISTS (SELECT 1 FROM article a WHERE a.id = j.article_id)
     AND EXISTS (SELECT 1 FROM article_ai_source s
-      WHERE s.article_id = j.article_id AND s.body_hash = j.body_hash)) AS schedulable,
+      WHERE s.article_id = j.article_id AND (s.body_hash = j.body_hash OR j.body_hash LIKE 'list:%'))) AS schedulable,
   (SELECT count(*) FROM article_ai_job j WHERE j.state = 'queued'
     AND (j.priority > 1 OR COALESCE((SELECT value FROM setting WHERE key = 'article_ai_history_enabled'), '0') = '1')
     AND j.requests > 0
     AND EXISTS (SELECT 1 FROM article a WHERE a.id = j.article_id)
     AND EXISTS (SELECT 1 FROM article_ai_source s
-      WHERE s.article_id = j.article_id AND s.body_hash = j.body_hash)) AS retrying,
+      WHERE s.article_id = j.article_id AND (s.body_hash = j.body_hash OR j.body_hash LIKE 'list:%'))) AS retrying,
   (SELECT count(*) FROM article_ai_job WHERE state = 'queued' AND priority <= 1) AS history_queued;
 
 articleAiNextSchedulable:
@@ -182,7 +208,7 @@ WHERE j.state = 'queued'
   AND (j.priority > 1 OR COALESCE((SELECT value FROM setting WHERE key = 'article_ai_history_enabled'), '0') = '1')
   AND EXISTS (SELECT 1 FROM article a WHERE a.id = j.article_id)
   AND EXISTS (SELECT 1 FROM article_ai_source s
-    WHERE s.article_id = j.article_id AND s.body_hash = j.body_hash);
+    WHERE s.article_id = j.article_id AND (s.body_hash = j.body_hash OR j.body_hash LIKE 'list:%'));
 
 articleAiRunningJobWithTitle:
 SELECT j.article_id, a.title

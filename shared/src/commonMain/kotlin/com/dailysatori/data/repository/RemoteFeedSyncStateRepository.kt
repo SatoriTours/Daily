@@ -95,6 +95,7 @@ class RemoteFeedSyncStateRepository(internal val db: DailySatoriDatabase) {
                     content = row.content,
                     bodyKind = com.dailysatori.service.articleai.ArticleBodyKind.valueOf(row.body_kind),
                     summaryLanguage = row.summary_language,
+                    description = row.source_description,
                     publishedAt = row.published_at,
                 ),
             )
@@ -129,6 +130,7 @@ class RemoteFeedSyncStateRepository(internal val db: DailySatoriDatabase) {
                 content = article.content,
                 body_kind = article.bodyKind.name,
                 summary_language = article.summaryLanguage,
+                source_description = article.description,
                 published_at = article.publishedAt,
                 bytes = bytes.toLong(),
                 created_at = now,
@@ -160,6 +162,7 @@ class RemoteFeedSyncStateRepository(internal val db: DailySatoriDatabase) {
         article.title.orEmpty(),
         article.url.orEmpty(),
         article.summary.orEmpty(),
+        article.description.orEmpty(),
         article.content.orEmpty(),
         article.publishedAt.orEmpty(),
     ).sumOf { it.encodeToByteArray().size }

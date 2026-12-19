@@ -67,7 +67,7 @@ class AssistantEvidenceIndexTest {
         db.exec("INSERT INTO diary(id,content,created_at,updated_at) VALUES (1,'原有正文',1,1)")
         settings.upsert("schema_version","66")
         DatabaseMigration(db.connection, settings).runMigrations()
-        assertEquals("68", settings.get("schema_version"))
+        assertEquals(com.dailysatori.config.DatabaseConfig.currentSchemaVersion.toString(), settings.get("schema_version"))
         assertEquals("原有正文", db.text("SELECT content FROM diary"))
         assertEquals("0", db.text("SELECT COUNT(*) FROM assistant_feature_posting"))
         DatabaseMigration(db.connection, settings).runMigrations()

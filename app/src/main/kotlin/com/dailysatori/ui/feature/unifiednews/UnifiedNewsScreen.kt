@@ -118,6 +118,7 @@ fun UnifiedNewsScreen(
     onOpenXFavoritesRss: ((Long?) -> Unit)? = null,
     onHotNewsDetailVisibleChange: (Boolean) -> Unit = {},
     initialHotNewsPlatform: String? = null,
+    onRecoverArticleAi: ((String) -> Unit)? = null,
 ) {
     val viewModel: UnifiedNewsViewModel = koinViewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -135,7 +136,7 @@ fun UnifiedNewsScreen(
         viewModel.closeSourceDetail()
     }
 
-    if (MeasuredUnifiedNewsDetailRoute(state, viewModel, onTopic)) return
+    if (MeasuredUnifiedNewsDetailRoute(state, viewModel, onTopic, onRecoverArticleAi)) return
 
     UnifiedNewsMainPageRoute(
         state = state,
@@ -158,6 +159,7 @@ internal fun UnifiedNewsDetailRoute(
     state: UnifiedNewsState,
     viewModel: UnifiedNewsViewModel,
     onTopic: ((String) -> Unit)? = null,
+    onRecoverArticleAi: ((String) -> Unit)? = null,
 ): Boolean {
     val hotItem = state.selectedHotNews
     if (hotItem != null) {
@@ -185,6 +187,7 @@ internal fun UnifiedNewsDetailRoute(
                 showFavoriteAction = true,
                 onFavoriteClick = viewModel::toggleSelectedRemoteArticleFavorite,
                 onTopic = onTopic,
+                onRecoverArticleAi = onRecoverArticleAi,
             )
         }
         return true
@@ -224,13 +227,14 @@ private fun MeasuredUnifiedNewsDetailRoute(
     state: UnifiedNewsState,
     viewModel: UnifiedNewsViewModel,
     onTopic: ((String) -> Unit)? = null,
+    onRecoverArticleAi: ((String) -> Unit)? = null,
 ): Boolean {
     val visible = state.selectedHotNews != null || state.selectedRemoteArticle != null || state.selectedRemoteDigest != null ||
         (state.navigationTarget != null && (state.isLoading || state.error != null))
     if (!visible) return false
     val key = state.navigationTarget ?: state.selectedHotNews ?: PerformanceScreen.NEWS_DETAIL
     val visit = rememberUiVisit(PerformanceScreen.NEWS_DETAIL, key)
-    MeasuredUi(visit) { UnifiedNewsDetailRoute(state, viewModel, onTopic) }
+    MeasuredUi(visit) { UnifiedNewsDetailRoute(state, viewModel, onTopic, onRecoverArticleAi) }
     return true
 }
 

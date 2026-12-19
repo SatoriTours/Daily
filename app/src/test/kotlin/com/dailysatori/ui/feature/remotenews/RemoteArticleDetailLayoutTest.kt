@@ -1,11 +1,17 @@
 package com.dailysatori.ui.feature.remotenews
 
+import com.dailysatori.service.remotenews.RemoteArticle
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RemoteArticleDetailLayoutTest {
+    @Test fun unsavedRemoteOriginalKeepsTheIntroductionAndTitleFallback() {
+        assertEquals("Entry is free.", remoteArticleSourceText(RemoteArticle(1, "Event", description = "Entry is free.")))
+        assertEquals("Earthquake", remoteArticleSourceText(RemoteArticle(2, "Earthquake")))
+    }
     @Test
     fun remoteArticleDetailDisplaysCoverUrlWithCollapsibleArticleCover() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/remotenews/RemoteArticleDetailScreen.kt").readText()

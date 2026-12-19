@@ -238,6 +238,9 @@ fun HomeScreen(
                                 onOpenHotNewsSettings = onOpenHotNewsSettings,
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                                 onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it },
+                                onRecoverArticleAi = { reason ->
+                                    if (reason in setOf("configuration", "http_401", "http_403")) onConfigureAi() else onTasks()
+                                },
                                 initialHotNewsPlatform = initialHotNewsPlatform)
                             DIARY_TAB_INDEX -> DiaryScreen(onMyClick = onConfigureAi) { onIdeaTopic(it) }
                             READING_TAB_INDEX -> BooksScreen(
@@ -269,6 +272,9 @@ fun HomeScreen(
                                 onOpenHotNewsSettings = onOpenHotNewsSettings,
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                                 onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it },
+                                onRecoverArticleAi = { reason ->
+                                    if (reason in setOf("configuration", "http_401", "http_403")) onConfigureAi() else onTasks()
+                                },
                                 initialHotNewsPlatform = initialHotNewsPlatform)
                         }
                     }

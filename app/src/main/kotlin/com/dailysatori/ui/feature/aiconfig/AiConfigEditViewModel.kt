@@ -11,6 +11,7 @@ import com.dailysatori.service.ai.AiModelAvailability
 import com.dailysatori.service.ai.AiService
 import com.dailysatori.service.ai.aiModelAvailability
 import com.dailysatori.service.ai.supportsDeepSeekSearch
+import com.dailysatori.service.articleai.ArticleAiQueue
 import com.dailysatori.service.i18n.I18nService
 import java.net.URI
 import kotlinx.coroutines.CancellationException
@@ -69,6 +70,7 @@ class AiConfigEditViewModel(
     private val repo: AIConfigRepository,
     private val aiService: AiService,
     private val i18n: I18nService,
+    private val articleAi: ArticleAiQueue? = null,
 ) : ViewModel() {
     private val current = MutableStateFlow(AiConfigEditState(isLoading = true))
     val state = current.asStateFlow()
@@ -134,7 +136,13 @@ class AiConfigEditViewModel(
             try {
                 withContext(Dispatchers.IO) {
                     if (save) repo.saveText(provider, draft.address, draft.apiToken, draft.modelId)
-                    else aiService.testConnection(draft.address, draft.apiToken, draft.modelId, provider).getOrThrow()
+                    else {
+                        val tested = repo.getDefault()?.takeIf {
+                            draft == AiConfigDraft(it.provider, it.model_name, it.api_token, it.api_address.trimEnd('/'))
+                        }
+                        aiService.testConnection(draft.address, draft.apiToken, draft.modelId, provider).getOrThrow()
+                        if (tested != null) articleAi?.configurationVerified(tested)
+                    }
                 }
                 if (save) original = before.copy(savedDraft = draft, message = null, isError = false)
                 current.value = (if (save) original else before).copy(

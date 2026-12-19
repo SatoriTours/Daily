@@ -2,8 +2,12 @@ package com.dailysatori.ui.feature.unifiednews
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.dailysatori.data.repository.ArticleRepository
+import com.dailysatori.data.repository.ArticleAiRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
+import com.dailysatori.data.repository.SettingRepository
+import com.dailysatori.service.articleai.ArticleBodyKind
+import com.dailysatori.service.articleai.articleTitleKey
 import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.service.remotenews.RemoteArticleSyncService
 import com.dailysatori.shared.db.DailySatoriDatabase
@@ -18,6 +22,31 @@ import kotlin.test.assertTrue
  * download or write a row, which is what makes pull-to-refresh and list paging safe.
  */
 class UnifiedNewsSourceArticleLoaderTest {
+    @Test
+    fun cachedPreviewTranslationWinsWithoutRemovingSearchableSourceText() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val articles = ArticleRepository(db)
+            val ai = ArticleAiRepository(db, SettingRepository(db))
+            val title = "Library Reopens Today"
+            val preview = "Readers can visit on Friday."
+            val remote = RemoteArticle(1, title, "https://feed.test/library", summary = preview, content = preview,
+                bodyKind = ArticleBodyKind.PREVIEW)
+            val row = articles.saveRemoteArticleForSync(remote)!!.article.id.let { articles.getById(it)!! }
+            ai.record(row, remote)
+            val hash = ai.input(row).hash
+            db.articleAiQueries.putArticleAiResult(hash, "translation", 1, "zh-Hans", "读者周五可以到访。", 0)
+            db.articleAiQueries.putArticleAiResult(hash, "title:" + articleTitleKey(title), 1, "zh-Hans", "图书馆重新开放", 0)
+
+            val display = row.toRemoteArticleForDisplay(ai)
+            assertEquals("图书馆重新开放", display.title)
+            assertEquals("读者周五可以到访。", display.summary)
+            assertEquals(preview, display.content)
+            assertEquals(listOf(display), filteredUnifiedNewsRemoteArticles(listOf(display), "reopens"))
+        }
+    }
+
     @Test
     fun anEmptyLocalSourceReturnsTheEmptyPageAndWritesNothing() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->

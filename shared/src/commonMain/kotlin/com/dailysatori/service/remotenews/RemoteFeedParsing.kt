@@ -168,6 +168,7 @@ internal fun RemoteFeedEntry.toRemoteArticle(): RemoteArticle? {
         summary = summary,
         summaryLanguage = summary?.let { summaryLanguage },
         summarySource = summarySource,
+        description = description.takeIf { body != null && !sameText && summary == null },
         content = markdown,
         bodyKind = when {
             body != null && !duplicatedTeaser -> ArticleBodyKind.BODY

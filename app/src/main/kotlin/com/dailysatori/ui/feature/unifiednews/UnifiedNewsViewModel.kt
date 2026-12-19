@@ -160,6 +160,7 @@ class UnifiedNewsViewModel(
     webpageParser: Lazy<WebpageParserService>,
     newsArticleQueue: Lazy<UnifiedNewsArticleQueue>,
     private val isDebugBuild: Boolean = false,
+    private val articleAiRepo: com.dailysatori.data.repository.ArticleAiRepository? = null,
 ) : ViewModel() {
     // The default headline feed reads local summaries. Resolve network, parser and queue services
     // only for the features that use them, rather than during first composition.
@@ -168,7 +169,7 @@ class UnifiedNewsViewModel(
     private val hotNews by hotNews
     private val webpageParser by webpageParser
     private val newsArticleQueue by newsArticleQueue
-    private val sourceArticleLoader = UnifiedNewsSourceArticleLoader(remoteNewsSourceRepo, remoteArticleSyncRepo)
+    private val sourceArticleLoader = UnifiedNewsSourceArticleLoader(remoteNewsSourceRepo, remoteArticleSyncRepo, articleAiRepo)
     private val _state = MutableStateFlow(UnifiedNewsState())
     val state: StateFlow<UnifiedNewsState> = _state.asStateFlow()
     private var loadJob: Job? = null
@@ -205,16 +206,18 @@ class UnifiedNewsViewModel(
                 id to maxOf(SOURCE_ARTICLE_PAGE_SIZE, current.sourceArticlesBySourceId[id]?.size?.toLong() ?: 0L)
             }.distinctUntilChanged().flatMapLatest { (id, limit) ->
                 if (id == null) kotlinx.coroutines.flow.flowOf(Triple(null, limit, emptyList<Article>()))
-                else remoteArticleSyncRepo.observeArticlesBySource(id, limit + 1).map { Triple(id, limit, it) }
+                else combine(remoteArticleSyncRepo.observeArticlesBySource(id, limit + 1),
+                    articleAiRepo?.observeResultChanges() ?: flowOf(0L)) { rows, _ -> Triple(id, limit, rows) }
                     .catch { _state.update { current ->
                         if ((current.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource)?.id == id)
                             current.withUnifiedNewsSourceArticlesFailure("本地新闻读取失败，请稍后重试") else current
                     } }
             }.collect { (id, limit, articles) ->
+                val display = articles.take(limit.toInt()).map(sourceArticleLoader::display)
                 if (id != null) _state.update { current ->
                     if ((current.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource)?.id != id) current
                     else current.copy(
-                        sourceArticlesBySourceId = current.sourceArticlesBySourceId + (id to articles.take(limit.toInt()).map { it.toRemoteArticleForDisplay() }),
+                        sourceArticlesBySourceId = current.sourceArticlesBySourceId + (id to display),
                         sourceArticlesHasMoreSourceIds = if (articles.size > limit) current.sourceArticlesHasMoreSourceIds + id
                             else current.sourceArticlesHasMoreSourceIds - id,
                     )

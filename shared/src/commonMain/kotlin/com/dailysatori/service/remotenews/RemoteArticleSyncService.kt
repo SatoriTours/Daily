@@ -169,13 +169,6 @@ class RemoteArticleSyncService(
 
     private enum class SaveOutcome { INSERTED, UPDATED, SKIPPED }
 
-    /**
-     * Follow the reading plan instead of the raw kind: a substantive foreign preview is queued too,
-     * while short teasers, error pages and anything already read stay out of the automatic queue.
-     */
-    private fun autoProcessable(article: com.dailysatori.shared.db.Article, bodyKind: ArticleBodyKind): Boolean =
-        articleAi?.let { it.plan(article) != null } ?: (bodyKind == ArticleBodyKind.BODY)
-
     private fun saveArticle(
         remoteSourceId: Long,
         sourceDate: String,
@@ -200,7 +193,7 @@ class RemoteArticleSyncService(
             existingArticle != null && (articleAi == null || articleAi.input(existingArticle).kind == candidateKind)) {
             articleAi?.record(existingArticle, article)
             return SaveOutcome.SKIPPED to existingArticle.takeIf {
-                nextAdmission == "incremental" && autoProcessable(existingArticle, candidateKind)
+                nextAdmission == "incremental" && (articleAi != null || candidateKind == ArticleBodyKind.BODY)
             }
         }
         val preserveAiContent = existingMapping?.let { mapping ->
@@ -237,6 +230,6 @@ class RemoteArticleSyncService(
             else -> SaveOutcome.SKIPPED
         }
         val automatic = nextAdmission == "incremental" && admission in setOf(FeedAdmission.INCREMENTAL, FeedAdmission.REFRESH)
-        return outcome to row.takeIf { it != null && automatic && autoProcessable(it, candidateKind) }
+        return outcome to row.takeIf { automatic && (articleAi != null || candidateKind == ArticleBodyKind.BODY) }
     }
 }

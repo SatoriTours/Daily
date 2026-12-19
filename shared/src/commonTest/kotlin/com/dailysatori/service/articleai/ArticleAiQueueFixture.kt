@@ -43,7 +43,7 @@ internal class ArticleAiQueueFixture(val driver: JdbcSqliteDriver) {
         override suspend fun request(config: Ai_config, mode: ArticleAiMode, input: ArticleAiInput): ArticleAiOutput {
             requests += mode to input
             beforeResponse()
-            return ArticleAiOutput("中文摘要".takeIf { mode.summary }, translated.takeIf { mode.translation },
+            return ArticleAiOutput("中文摘要".takeIf { mode.summary }, translated.takeIf { mode.translation && input.body.isNotBlank() },
                 ArticleAiUsage(20, 10, null), input.title?.let(::chineseTitleFor))
         }
     }

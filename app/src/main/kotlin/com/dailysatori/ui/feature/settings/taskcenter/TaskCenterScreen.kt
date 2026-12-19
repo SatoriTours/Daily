@@ -403,6 +403,8 @@ private fun TaskCenterTaskList(
                                 failure = item.item,
                                 occurrences = item.occurrences,
                                 onOpen = { onOpenArticle?.invoke(item.item.articleId) },
+                                onRetry = if (state.articleAiActivity?.blocked.isNullOrBlank())
+                                    ({ viewModel.retryArticleReading(item.item.articleId, item.item.jobId) }) else null,
                             )
                             is TaskCenterPendingItem.Task -> TaskCenterTaskRow(
                                 task = item.item,
@@ -781,14 +783,14 @@ internal fun TaskCenterArticleHistoryRow(
 }
 
 /**
- * A real per-article failure. The wake task succeeding never removes it; opening the article is the
- * safe manual path (no request is replayed from here).
+ * A real per-article failure; retry hands the original reading intent back to its queue.
  */
 @Composable
 internal fun TaskCenterArticleFailureRow(
     failure: ArticleAiFailureUi,
     onOpen: (() -> Unit)?,
     occurrences: Int = 1,
+    onRetry: (() -> Unit)? = null,
 ) {
     val copy = taskCenterCopy()
     val title = failure.articleTitle ?: stringResource(R.string.task_center_article_failure_unknown, failure.articleId)
@@ -832,6 +834,7 @@ internal fun TaskCenterArticleFailureRow(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.task_center_detail_retry)) }
     }
 }
 

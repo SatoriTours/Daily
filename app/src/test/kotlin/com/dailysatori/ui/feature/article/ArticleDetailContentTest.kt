@@ -5,6 +5,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class ArticleDetailContentTest {
+    @Test fun storedOriginalUsesTheRawIntroductionBeforeFallingBackToTheTitle() {
+        assertEquals("Entry is free.", storedRemoteOriginalText("## 来源简介\n\nEntry is free.", "Event"))
+        assertEquals("Borrow books Friday.", storedRemoteOriginalText("## 摘要\n\nBorrow books Friday.", "Library"))
+        assertEquals("Earthquake", storedRemoteOriginalText(null, "Earthquake"))
+    }
     @Test
     fun generatedSourceFooterIsHiddenWithoutRemovingAnalysisOrOtherReferences() {
         val brief = "**新闻事实：** 服务已恢复。\n\n**为什么重要（分析）：** 需核查失败任务。"

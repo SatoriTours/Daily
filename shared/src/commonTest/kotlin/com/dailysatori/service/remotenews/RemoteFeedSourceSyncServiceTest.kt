@@ -91,11 +91,12 @@ class RemoteFeedSourceSyncServiceTest {
             h.page(ENTRY, aiFeed(2 to null, 1 to "Historical complete article."))
             h.round()
             assertTrue(h.stored(2))
-            assertTrue(h.aiAdmitted.isEmpty())
+            assertEquals(listOf(urlOf(2)), h.aiAdmitted)
             h.page(ENTRY, aiFeed(2 to "Full newly verified article is now available.", 1 to "Historical complete article.", 0 to "Outside range."))
             h.round()
             h.round()
-            assertEquals(listOf(urlOf(2)), h.aiAdmitted)
+            assertTrue(h.aiAdmitted.size >= 2, "updated full version is handed to the queue as well")
+            assertEquals(setOf(urlOf(2)), h.aiAdmitted.toSet(), "historical and out-of-range items stay out")
             assertFalse(h.stored(0))
         }
     }

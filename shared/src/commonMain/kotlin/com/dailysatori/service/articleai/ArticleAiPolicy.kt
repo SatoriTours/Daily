@@ -24,16 +24,8 @@ data class ArticleBody(
         else -> null
     }
 
-    /**
-     * A foreign preview or source summary with readable prose is worth translating even though it is not a
-     * full body. This threshold is independent from [isShort], which still decides summary/translation
-     * planning for complete bodies. It stays labeled as a preview; one-line teasers remain manual.
-     */
-    fun autoTranslatable(): Boolean = readableForeignPreview()
-
-    fun readableForeignPreview(): Boolean = markdown.isNotBlank() &&
-        kind in setOf(ArticleBodyKind.PREVIEW, ArticleBodyKind.SOURCE_SUMMARY) &&
-        language == ArticleLanguage.FOREIGN && units >= READABLE_PREVIEW_UNITS
+    fun autoTranslatable(): Boolean = markdown.isNotBlank() &&
+        kind in setOf(ArticleBodyKind.PREVIEW, ArticleBodyKind.SOURCE_SUMMARY) && language == ArticleLanguage.FOREIGN
 
     fun readingMode(hasSummary: Boolean): ArticleAiMode? = when {
         language == ArticleLanguage.CHINESE && !isShort && !hasSummary -> ArticleAiMode.SUMMARY
@@ -61,6 +53,25 @@ private val hangul = Regex("[\\p{IsHangul}]+")
 private val words = Regex("[\\p{L}\\p{M}]+(?:['’-][\\p{L}\\p{M}]+)*")
 private val whitespace = Regex("\\s+")
 
+private val newsCredit = Regex(
+    """(?i)^(?:image|photo|picture|video)\s+(?:source|caption|credit)\b|^(?:图片来源|图片说明|图源|摄影)\s*[:：]""",
+)
+private val listMarkup = Regex("""^\s*(?:#{1,6}|>|[-*])\s+|[*_]{1,3}|<[^>]+>""")
+private val htmlPage = Regex("(?i)^<(?:!doctype|html)\\b")
+
+/** Clean the display/AI input, never the stored source. */
+fun cleanNewsExcerpt(value: String?, title: String?): String? {
+    val source = value?.trim()?.takeUnless(htmlPage::containsMatchIn) ?: return null
+    fun plain(line: String) = line.replace(links) { if (it.value.startsWith("!")) "" else it.groupValues[1] }
+        .replace(listMarkup, "").trim()
+    val heading = normalizedArticleTitle(plain(title.orEmpty()))
+    val lines = source.lineSequence().map { plain(it) }.filterNot {
+        normalizedArticleTitle(it).equals(heading, ignoreCase = true) || newsCredit.containsMatchIn(it) || noise.matches(it)
+    }
+    return lines.joinToString("\n").trim().takeIf(String::isNotBlank)
+        ?.takeUnless { analyzeArticleBody(it).kind == ArticleBodyKind.ERROR_PAGE }
+}
+
 /**
  * [analyzeIncomplete] keeps the origin kind but still derives text, language and fingerprint so a
  * preview the user explicitly asked to process can be queued, cached and displayed as its own version.
@@ -74,7 +85,7 @@ fun analyzeArticleBody(
     val body = value.orEmpty().replace("\r\n", "\n").replace('\uFEFF', ' ').replace(noise, "").trim()
     if (body.isEmpty()) return ArticleBody(ArticleBodyKind.MISSING)
     if (errorPage.containsMatchIn(body.take(1400)) && body.length < 3000 ||
-        Regex("(?i)^<(?:!doctype|html)\\b").containsMatchIn(body)) return ArticleBody(ArticleBodyKind.ERROR_PAGE)
+        htmlPage.containsMatchIn(body)) return ArticleBody(ArticleBodyKind.ERROR_PAGE)
     val prose = body.replace(code, " ").replace(links) { if (it.value.startsWith("!")) " " else it.groupValues[1] }
         .replace(Regex("""(?i)https?://\S+|<[^>\n]+>|&[a-zA-Z]+;"""), " ")
     val chinese = countCharacters(han, prose)
@@ -333,12 +344,14 @@ fun publisherSummaryMaxChars(origin: PublisherSummaryOrigin): Int = when (origin
  * Only a title with actual foreign prose needs a translated line. A short product or brand name reads
  * the same in Chinese, and forcing a translation for it would reject a perfectly good translation.
  */
-fun articleTitleNeedsTranslation(title: String?): Boolean {
+fun articleTitleNeedsTranslation(title: String?, standalone: Boolean = false): Boolean {
     val value = title?.trim().orEmpty()
     if (value.isEmpty() || analyzeArticleBody(value).language != ArticleLanguage.FOREIGN) return false
     // A short phrase such as "Library Reopens Today" is prose and needs a translated line. A single
     // token such as "GPT-5", "Kindo" or "macOS 26" is a product identifier that reads the same in Chinese.
-    return words.findAll(value).take(2).count() >= 2 || kana.containsMatchIn(value) || hangul.containsMatchIn(value)
+    return words.findAll(value).take(2).count() >= 2 || kana.containsMatchIn(value) ||
+        hangul.containsMatchIn(value) || japaneseHanEvidence.containsMatchIn(value) ||
+        standalone && words.matches(value) && value.any(Char::isLowerCase)
 }
 
 /** The normalized original title that title-aware reading tasks use as their identity. */
@@ -349,9 +362,9 @@ fun normalizedArticleTitle(title: String): String = title.trim().replace(whitesp
  * translated title is needed. Tasks with the same body and identity may merge; different titles may not,
  * and a title edit must not inherit or overwrite another title's work.
  */
-fun articleTitleKey(title: String?): String {
+fun articleTitleKey(title: String?, standalone: Boolean = false): String {
     val value = title?.trim().orEmpty()
-    if (!articleTitleNeedsTranslation(value)) return ""
+    if (!articleTitleNeedsTranslation(value, standalone)) return ""
     return sha256Hex(normalizedArticleTitle(value))
 }
 
@@ -386,10 +399,9 @@ data class ArticleAiInput(
     val maxOutput: Int,
     /** Source title, present only when the same request must also return its translation. */
     val title: String? = null,
+    /** Original whitespace preceding this section, used only to join translated sections. */
+    internal val separatorBefore: String = "",
 )
-
-/** Foreign words that make a preview or source summary readable prose rather than a one-line teaser. */
-private const val READABLE_PREVIEW_UNITS = 40
 
 private const val ARTICLE_HARD_LIMIT = 12_000
 private const val PROMPT_RESERVE = 1024
@@ -405,9 +417,9 @@ fun articleAiInput(
     limits: ArticleModelLimits,
     title: String? = null,
 ): ArticleAiInput? {
-    val fixed = JSON_RESERVE + if (mode.summary) SUMMARY_RESERVE else 0
-    if (fixed > limits.output) return null
     val titleTokens = title?.takeIf { it.isNotBlank() }?.let(::articleTokenEstimate) ?: 0
+    val fixed = JSON_RESERVE + (if (mode.summary) SUMMARY_RESERVE else 0) + titleTokens * 2
+    if (fixed > limits.output) return null
     // Translation may grow (Chinese UTF-8, escaping, preserved Markdown). Reserve twice the input.
     val limit = minOf(ARTICLE_HARD_LIMIT,
         (limits.context - PROMPT_RESERVE - fixed - titleTokens) / if (mode.translation) 3 else 1,
@@ -430,23 +442,34 @@ internal fun articleReadingInputs(
     articleAiInput(body, mode, limits, title)?.takeUnless { it.partial }?.let { return listOf(mode to it) }
     val inputs = mutableListOf<Pair<ArticleAiMode, ArticleAiInput>>()
     var rest = body
+    var separator = ""
     // A translated title is requested once, with the first section, not once per section.
     var nextTitle = title
     while (rest.isNotBlank()) {
         val part = articleAiInput(rest, mode, limits, nextTitle) ?: return null
-        inputs += mode to part.copy(partial = false)
+        inputs += mode to part.copy(partial = false, separatorBefore = separator)
         nextTitle = null
-        rest = rest.substring(part.body.length).trimStart()
+        rest = rest.substring(part.body.length)
+        separator = rest.takeWhile(Char::isWhitespace)
+        rest = rest.drop(separator.length)
     }
     return inputs.takeIf { it.isNotEmpty() }
 }
 
+private val paragraphBreak = Regex("""\r?\n[ \t]*(?:\r?\n[ \t]*)+""")
+private val sentenceEnd = Regex("""[。！？!?](?=\s|[^\p{ASCII}]|$)|\.(?=\s|$)""")
+private val numberedLine = Regex("""(?m)^[ \t]*[0-9]+\.(?=\s|$)""")
+
 private fun completeArticlePrefix(body: String, limit: Int): String? {
-    val chars = body.take(limit + 1)
-    val fenced = code.findAll(body).map { it.range }.toList()
-    val ends = Regex("""\n\s*\n|[。！？!?](?=\s|[^\p{ASCII}]|$)|\.(?=\s|$)""").findAll(chars)
-    return ends.map { if (it.value.startsWith("\n")) it.range.first else it.range.last + 1 }
-        .filter { end -> fenced.none { end in it } }
-        .lastOrNull { articleTokenEstimate(body.substring(0, it)) <= limit }
-        ?.let { body.substring(0, it).trimEnd() }
+    fun fits(end: Int) = end <= limit && articleTokenEstimate(body.substring(0, end)) <= limit
+    val protected = code.findAll(body).takeWhile { it.range.first <= limit }.map { it.range }.toList()
+    val paragraph = paragraphBreak.findAll(body).map { it.range.first }.takeWhile(::fits)
+        .lastOrNull { end -> end > 0 && protected.none { end in it } }
+    if (paragraph != null) return body.substring(0, paragraph).trimEnd().takeIf(String::isNotEmpty)
+
+    // No full paragraph fits. Do not end a fragment at the period in a line-leading number.
+    val markers = numberedLine.findAll(body).takeWhile { it.range.first <= limit }.map { it.range.last }.toSet()
+    return sentenceEnd.findAll(body).map { it.range.last }.takeWhile { fits(it + 1) }
+        .lastOrNull { stop -> stop !in markers && protected.none { stop in it } }
+        ?.let { body.substring(0, it + 1).trimEnd() }
 }

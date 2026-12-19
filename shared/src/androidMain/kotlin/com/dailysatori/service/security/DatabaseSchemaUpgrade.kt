@@ -178,13 +178,15 @@ internal class DatabaseSchemaUpgrade(
         // schema must not inherit the shortcut for migrations that rewrite or discard other tables.
         // V67 adds only empty derived structures and mutation triggers, after all earlier writes.
         // V68 only installs empty, explicitly populated vector tables and delete triggers.
-        private const val NEWS_ONLY_TARGET = 68L
-        private val NEWS_ONLY_SOURCES = 56L..67L
+        // V69 adds a nullable RSS staging column; it does not rewrite rows or fire triggers.
+        private const val NEWS_ONLY_TARGET = 69L
+        private val NEWS_ONLY_SOURCES = 56L..68L
         /**
          * The only tables V56-V62 touch; their constraints, references and rows are still verified.
          * V61 and V62 add one column each without rewriting any row.
          */
-        private val NEWS_TABLES = setOf("remote_news_source", "content_source_link", "external_favorite_source")
+        private val NEWS_TABLES = setOf("remote_news_source", "content_source_link", "external_favorite_source",
+            "remote_feed_staged_article")
         /**
          * Tables whose row writes the in-place path depends on: the news subscription and the
          * schema_version setting. V65 clears checkpoints (an UPDATE that cannot fire the DELETE-only

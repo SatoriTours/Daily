@@ -13,7 +13,7 @@ internal val articleProcessingModule = module {
     }
     single {
         val queue = getOrNull<com.dailysatori.service.articleai.ArticleAiQueue>()
-        RemoteArticleSyncService(get(), get(), get()) { article -> queue?.onNewBody(article) }
+        RemoteArticleSyncService(get(), get(), get()) { article -> queue?.onNewBody(article, listFirst = true) }
     }
     // Webpage parser service (content processing pipeline)
     single { WebpageParserService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),

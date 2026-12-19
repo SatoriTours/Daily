@@ -23,7 +23,7 @@ fun RemoteArticle.toLocalFavoriteArticleFields(): LocalFavoriteArticleFields {
     return LocalFavoriteArticleFields(
         title = cleanTitle,
         aiTitle = cleanTitle,
-        aiContent = remoteArticleSummaryForLocalFavorite(summary, viewpoints),
+        aiContent = remoteArticleSummaryForLocalFavorite(summary ?: description, viewpoints),
         aiMarkdownContent = cleanRemoteArticleText(content),
         url = cleanRemoteArticleText(url),
         coverImageUrl = cleanRemoteArticleText(coverUrl),
@@ -33,6 +33,7 @@ fun RemoteArticle.toLocalFavoriteArticleFields(): LocalFavoriteArticleFields {
 
 internal fun RemoteArticle.canonicalOriginalMarkdown(): String? = buildList {
     cleanRemoteArticleText(summary)?.let { add("## 摘要\n\n$it") }
+    cleanRemoteArticleText(description)?.let { add("## 来源简介\n\n$it") }
     remoteArticleViewpointMarkdown(viewpoints)?.let(::add)
     cleanRemoteArticleText(content)?.let { add("## 原文\n\n$it") }
 }.joinToString("\n\n").takeIf(String::isNotBlank)
@@ -47,10 +48,18 @@ fun articleOriginalMarkdown(
 
 private fun originalBodyFromSnapshot(value: String?): String? {
     val content = cleanRemoteArticleText(value) ?: return null
-    val headings = listOf("## 摘要", "## 关键观点", "## 原文")
+    val headings = listOf("## 摘要", "## 来源简介", "## 关键观点", "## 原文")
     if (content.lineSequence().first() !in headings) return content
     val originalHeading = Regex("(?m)^## 原文\\s*$").find(content) ?: return null
     return cleanRemoteArticleText(content.substring(originalHeading.range.last + 1))
+}
+
+/** In a remote snapshot the introductory text is readable source material, never a full body. */
+fun articleSourceExcerpt(snapshot: String?): String? {
+    val source = snapshot?.trim() ?: return null
+    if (source.substringBefore('\n') !in setOf("## 摘要", "## 来源简介")) return null
+    return cleanRemoteArticleText(source.substringAfter('\n', "").substringBefore("\n## 来源简介\n")
+        .substringBefore("\n## 关键观点\n").substringBefore("\n## 原文\n"))
 }
 
 internal fun RemoteArticle.sourceContentHash(): String = sha256Hex(
