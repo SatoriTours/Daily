@@ -59,7 +59,11 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         val raw = analyzeArticleBody(original, kind, analyzeIncomplete = true)
         if (raw.kind != ArticleBodyKind.PREVIEW) return raw
         // Keep the cache identity of older previews while excluding presentation noise from the paid input.
-        return analyzeArticleBody(cleanNewsExcerpt(raw.markdown, title), kind, analyzeIncomplete = true).copy(hash = raw.hash)
+        val preview = cleanNewsExcerpt(raw.markdown, title)
+        val sameSummary = source?.upstream_summary?.takeIf {
+            preview != null && publisherSummaryPlain(withoutPublisherSummaryLabels(preview)) == publisherSummaryPlain(it)
+        }
+        return analyzeArticleBody(sameSummary ?: preview, kind, analyzeIncomplete = true).copy(hash = raw.hash)
     }
 
     internal fun titleKey(title: String?, body: ArticleBody) =
@@ -139,6 +143,7 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         val upstream = cleanNewsExcerpt(upstream(article.id, body.hash), article.title)
         val sourceIntro = articleSourceExcerpt(article.original_markdown_content)
         val excerptTranslation = result(list.hash, TRANSLATION)?.markdown
+            ?: translation?.takeIf { it.partial == 0L && body.kind == ArticleBodyKind.PREVIEW && body.markdown == upstream }?.markdown
         val titleKey = titleKey(article.title, body)
         val titleJobs = readingJobs(body, list, titleKey).filter {
             it.state != "failed" || work(it, article, body, list).needed

@@ -920,22 +920,32 @@ class ArticleAiQueueTest {
     }
 
     @Test fun retranslationReplacesOnlyTranslationAndRetainsItAfterFailure() = withFixture {
-        val id = save("retranslate", "The library is open today. ".repeat(40))
+        val body = "The library is open today. ".repeat(40).trimEnd()
+        val id = save("retranslate", body)
         queue.manual(id)
         tick()
         val started = view(id)
-        assertNotNull(started.translation)
-        translated = "重新生成的中文译文。"
+        val originalTranslation = assertNotNull(started.translation)
+        val redoStart = requests.size
+        beforeResponse = { translated = "第${requests.size - redoStart}片重译。" }
         queue.manual(id, ArticleAiMode.TRANSLATION, redo = true)
         tick()
-        assertEquals(ArticleAiMode.TRANSLATION, requests.last().first)
+        val redo = requests.drop(redoStart)
+        assertEquals(listOf(ArticleAiMode.TRANSLATION, ArticleAiMode.TRANSLATION), redo.map { it.first })
+        assertEquals(body, redo.joinToString(" ") { it.second.body })
+        assertEquals("succeeded", view(id).jobState)
         assertEquals(started.summary, view(id).summary)
         val replacement = assertNotNull(view(id).translation)
-        assertNotEquals(started.translation, replacement)
-        assertTrue(replacement.split("\n\n").all { it == translated })
-        beforeResponse = { error("fixture failure") }
+        assertNotEquals(originalTranslation, replacement)
+        assertEquals("第1片重译。 第2片重译。", replacement)
+        val failureStart = requests.size
+        beforeResponse = {
+            if (requests.size == failureStart + 2) error("fixture failure")
+            translated = "未完成的重译片段。"
+        }
         queue.manual(id, ArticleAiMode.TRANSLATION, redo = true)
         tick()
+        assertEquals(redo.map { it.second.body }, requests.drop(failureStart).map { it.second.body })
         assertEquals("failed", view(id).jobState)
         assertEquals(replacement, view(id).translation)
         assertEquals(started.summary, view(id).summary)

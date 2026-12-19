@@ -86,7 +86,8 @@ fun analyzeArticleBody(
     if (body.isEmpty()) return ArticleBody(ArticleBodyKind.MISSING)
     if (errorPage.containsMatchIn(body.take(1400)) && body.length < 3000 ||
         htmlPage.containsMatchIn(body)) return ArticleBody(ArticleBodyKind.ERROR_PAGE)
-    val prose = body.replace(code, " ").replace(links) { if (it.value.startsWith("!")) " " else it.groupValues[1] }
+    val languageBody = withoutPublisherSummaryLabels(body)
+    val prose = languageBody.replace(code, " ").replace(links) { if (it.value.startsWith("!")) " " else it.groupValues[1] }
         .replace(Regex("""(?i)https?://\S+|<[^>\n]+>|&[a-zA-Z]+;"""), " ")
     val chinese = countCharacters(han, prose)
     val japanese = countCharacters(kana, prose)
@@ -101,7 +102,7 @@ fun analyzeArticleBody(
             otherLetters <= chinese * 3 -> ArticleLanguage.FOREIGN
         other.count == 0 && (japanese > 0 || korean > 0 ||
             chinese <= 20 && ambiguousHanEvidence.containsMatchIn(prose)) -> ArticleLanguage.UNCERTAIN
-        chinese > 0 && articleNeedsTranslation(body) -> ArticleLanguage.FOREIGN
+        chinese > 0 && articleNeedsTranslation(languageBody) -> ArticleLanguage.FOREIGN
         chinese > 0 && (other.count == 0 || chinese * 3 >= otherLetters && chinese >= other.count * 2) ->
             ArticleLanguage.CHINESE
         other.count > 0 && (chinese == 0 || otherLetters >= chinese * 5) -> ArticleLanguage.FOREIGN
@@ -252,7 +253,7 @@ internal fun markedPublisherSummary(
  * line; a line that keeps talking after it is prose and is rejected before any text is taken.
  */
 private val markedSummaryMarker = Regex(
-    """(?i)^[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:[*_]{1,2})?[ \t]*""" +
+    """(?im)^[ \t]{0,3}(?:#{1,6}[ \t]+)?(?:[*_]{1,2})?[ \t]*""" +
         """(?:tl[ \t]*[;:]?[ \t]*dr\b|内容摘要|摘要要点|摘要|总结|summary)""" +
         """[ \t]*(?:[*_]{1,2})?[ \t]*([:：\-–—|])?[ \t]*(.*)$""",
 )
@@ -265,6 +266,23 @@ private val markedSummaryMarker = Regex(
 private val summaryParameterLine = Regex(
     """(?i)^\**(?:size|length|words?|word count|reading time|tokens?|max(?:imum)? (?:words?|tokens?)|字数|长度|全文|篇幅)\**\s*[:：].{0,32}$""",
 )
+
+/** Publisher labels and summary-length parameters are not prose. Keep the source text untouched. */
+internal fun withoutPublisherSummaryLabels(markdown: String): String {
+    if (!markedSummaryMarker.containsMatchIn(markdown)) return markdown
+    var afterMarker = false
+    return markdown.lineSequence().joinToString("\n") { line ->
+        val marker = markedSummaryMarker.matchEntire(line.trimEnd())
+        val tail = marker?.groupValues?.get(2)?.trim().orEmpty()
+        val parameter = afterMarker && summaryParameterLine.matches(line.trim())
+        if (line.isNotBlank()) afterMarker = marker != null && (tail.isEmpty() || summaryParameterLine.matches(tail))
+        when {
+            parameter || marker != null && afterMarker -> ""
+            marker != null && marker.groupValues[1].isNotEmpty() -> tail
+            else -> line
+        }
+    }
+}
 
 private val markedSummaryHeading = Regex("""^#{1,6}\s""")
 

@@ -1,5 +1,6 @@
 package com.dailysatori.service.backup
 
+import com.dailysatori.config.DatabaseConfig
 import com.dailysatori.service.security.*
 import com.dailysatori.shared.db.DailySatoriDatabase
 import java.io.File
@@ -27,7 +28,8 @@ class DeviceTransferCipherTest {
             val local = root.resolve("local").path
             open(root.resolve("source").path, sourceKey).use { live ->
                 DailySatoriDatabase.Schema.create(live)
-                live.run("INSERT INTO setting(key,value,created_at,updated_at) VALUES('schema_version','68',1,1),('openai_token','test-value',1,1);")
+                live.run("INSERT INTO setting(key,value,created_at,updated_at) VALUES" +
+                    "('schema_version','${DatabaseConfig.currentSchemaVersion}',1,1),('openai_token','test-value',1,1);")
                 live.run("INSERT INTO session(session_id,last_accessed_at,created_at,updated_at) VALUES('browser',1,1,1);")
                 live.run("INSERT INTO async_task(type,status,payload_json,created_at,updated_at) VALUES('save_article','queued','{}',1,1);")
                 prepareVectorFreeSnapshot(file, packageKey, live, ::open)

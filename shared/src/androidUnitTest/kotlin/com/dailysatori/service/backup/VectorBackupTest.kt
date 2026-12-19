@@ -1,5 +1,6 @@
 package com.dailysatori.service.backup
 
+import com.dailysatori.config.DatabaseConfig
 import app.cash.sqldelight.db.SqlDriver
 import com.dailysatori.service.assistant.AssistantStore
 import com.dailysatori.service.assistant.data.AssistantLocalVectorIndex
@@ -48,7 +49,7 @@ class VectorBackupTest {
     private fun populate(driver: SqlDriver) {
         DailySatoriDatabase.Schema.create(driver)
         val db = AssistantStore(driver)
-        db.exec("INSERT INTO setting(key,value,created_at,updated_at) VALUES('schema_version','68',1,1)")
+        db.exec("INSERT INTO setting(key,value,created_at,updated_at) VALUES('schema_version','${DatabaseConfig.currentSchemaVersion}',1,1)")
         db.exec("INSERT INTO diary(id,content,created_at,updated_at) VALUES(6,'玫瑰需要换水',1,1),(7,'本机排除记录',1,1)")
         db.exec("INSERT INTO assistant_memory_exclusion VALUES('diary','7',1)")
         db.exec("INSERT INTO article(id,title,original_markdown_content,created_at,updated_at) VALUES(6,'声学','吸音板',1,1)")
