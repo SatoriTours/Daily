@@ -143,7 +143,6 @@ fun HomeScreen(
     onSelectedBookConsumed: () -> Unit = {},
     onBookAnalysisMessageConsumed: () -> Unit = {},
     onArticleClick: (Long) -> Unit = {},
-    onAiArticleClick: (Long) -> Unit = {},
     onProfileClick: () -> Unit = {},
     onConfigureAi: () -> Unit = {},
     onFavorites: () -> Unit = {},
@@ -235,7 +234,7 @@ fun HomeScreen(
                     MeasuredUi(tabVisit.takeIf { index == selectedIndex }) {
                         when (index) {
                             TODAY_TAB_INDEX -> UnifiedNewsScreen(settingsViewModel = settingsViewModel, onArticleClick = onArticleClick,
-                                onMyClick = onProfileClick, avatarBadgeCount = com.dailysatori.service.reminder.ReminderSummary.todayPendingCount(reminders, today),
+                                onMyClick = onProfileClick, avatarBadgeCount = todayReminderCount,
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,
                                 onOpenHotNewsSettings = onOpenHotNewsSettings,
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,

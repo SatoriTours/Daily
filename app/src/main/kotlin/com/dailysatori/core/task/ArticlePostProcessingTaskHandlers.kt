@@ -5,7 +5,6 @@ import com.dailysatori.core.worker.AsyncTaskScheduler
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
-import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.memory.MemoryExtractService
@@ -45,21 +44,23 @@ class ArticlePostProcessingScheduler(
 }
 
 @Serializable
-private data class ArticlePostProcessingPayload(val articleId: Long)
+internal data class ArticlePostProcessingPayload(val articleId: Long)
 
-class ArticleMemoryExtractTaskHandler(
+internal class ArticleMemoryExtractTaskHandler(
     private val articleRepo: ArticleRepository,
     private val memoryExtractService: MemoryExtractService,
-) : AsyncTaskHandler {
+) : JsonAsyncTaskHandler<ArticlePostProcessingPayload>({ decodeTaskPayload(it) }) {
     override val type: String = AsyncTaskType.article_memory_extract.name
 
-    override suspend fun execute(
+    override fun invalidPayload() = invalidArticlePayload()
+
+    override suspend fun executeDecoded(
         taskId: Long,
-        payloadJson: String,
+        payload: ArticlePostProcessingPayload,
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val articleId = decodeArticleId(payloadJson) ?: return invalidArticlePayload()
+        val articleId = payload.articleId.takeIf { it > 0L } ?: return invalidArticlePayload()
         val article = articleRepo.getById(articleId) ?: return AsyncTaskExecutionResult.Success()
         if (article.is_favorite != 1L) return AsyncTaskExecutionResult.Success()
         reporter.report(0, 1, "正在提取文章记忆", """{"stage":"extracting"}""")
@@ -74,19 +75,21 @@ class ArticleMemoryExtractTaskHandler(
     }
 }
 
-class RemoteArticleReprocessTaskHandler(
+internal class RemoteArticleReprocessTaskHandler(
     private val articleRepo: ArticleRepository,
     private val parser: WebpageParserService,
-) : AsyncTaskHandler {
+) : JsonAsyncTaskHandler<ArticlePostProcessingPayload>({ decodeTaskPayload(it) }) {
     override val type: String = AsyncTaskType.remote_article_reprocess.name
 
-    override suspend fun execute(
+    override fun invalidPayload() = invalidArticlePayload()
+
+    override suspend fun executeDecoded(
         taskId: Long,
-        payloadJson: String,
+        payload: ArticlePostProcessingPayload,
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val articleId = decodeArticleId(payloadJson) ?: return invalidArticlePayload()
+        val articleId = payload.articleId.takeIf { it > 0L } ?: return invalidArticlePayload()
         val article = articleRepo.getById(articleId) ?: return AsyncTaskExecutionResult.Success()
         if (article.source_type == "remote_news") return AsyncTaskExecutionResult.Success()
         reporter.report(0, 1, "正在整理收藏文章", """{"stage":"processing"}""")
@@ -129,11 +132,6 @@ internal fun remoteArticleProcessingFailure(error: Exception): AsyncTaskExecutio
 
 internal fun articlePostProcessingPayloadJson(articleId: Long): String =
     Json.encodeToString(ArticlePostProcessingPayload(articleId))
-
-private fun decodeArticleId(payloadJson: String): Long? =
-    runCatching { Json.decodeFromString<ArticlePostProcessingPayload>(payloadJson).articleId }
-        .getOrNull()
-        ?.takeIf { it > 0L }
 
 private fun invalidArticlePayload() =
     AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "文章后台任务参数无效")

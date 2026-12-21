@@ -165,8 +165,5 @@ class ReminderScheduleEngine {
     private fun isDueBeforeWake(input: ReminderScheduleInput, firstAt: Instant): Boolean =
         input.status == ReminderStatus.NOTIFIED || (input.status == ReminderStatus.DISMISSED && (input.dismissalCount > 0 || input.now >= firstAt))
 
-    private fun hasEveningPolicy(profile: ReminderProfileSnapshot): Boolean =
-        profile.eveningIntervalMinutes != null || profile.eveningTimes.isNotEmpty()
-
     private companion object { val terminalStatuses = setOf(ReminderStatus.DRAFT, ReminderStatus.PAUSED, ReminderStatus.COMPLETED, ReminderStatus.EXPIRED) }
 }

@@ -2,7 +2,9 @@ package com.dailysatori.core.navigation
 
 import com.dailysatori.core.diagnostics.LocalUiVisit
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -16,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.navigation.NavHostController
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
 import com.dailysatori.core.diagnostics.measuredDestination
 import com.dailysatori.core.diagnostics.rememberNavigationPerformance
@@ -48,6 +51,20 @@ private const val SELECTED_BOOK_ID_KEY = "selectedBookId"
 private const val SELECTED_VIEWPOINT_ID_KEY = "selectedViewpointId"
 private const val BOOK_ANALYSIS_MESSAGE_KEY = "bookAnalysisMessage"
 private const val X_RSS_SWITCHED_NOTICE_KEY = "xRssSwitchedNotice"
+
+private val detailEnterTransition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
+    slideInHorizontally(
+        animationSpec = tween(ANIM_DURATION),
+        initialOffsetX = { it },
+    ) + fadeIn(animationSpec = tween(ANIM_DURATION))
+}
+
+private val detailExitTransition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
+    slideOutHorizontally(
+        animationSpec = tween(ANIM_DURATION),
+        targetOffsetX = { it },
+    ) + fadeOut(animationSpec = tween(ANIM_DURATION))
+}
 
 @Composable
 fun DailySatoriNavHost(navController: NavHostController, settingsViewModel: SettingsViewModel) {
@@ -113,7 +130,6 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                     backStackEntry.savedStateHandle[BOOK_ANALYSIS_MESSAGE_KEY] = null
                 },
                 onArticleClick = { id -> navController.navigate(ArticleDetailRoute(id)) },
-                onAiArticleClick = { id -> navController.navigate(ArticleDetailRoute(id)) },
                 onConfigureAi = { navController.navigate(AiConfigRoute) },
                 onProfileClick = { navController.navigate(SettingsRoute) },
                 onFavorites = { navController.navigate(ProfileFavoritesRoute) },
@@ -277,18 +293,8 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
         }
         measuredDestination<XFavoritesRssSettingsRoute>(
             performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
+            enterTransition = detailEnterTransition,
+            exitTransition = detailExitTransition,
         ) { backStackEntry ->
             val route = backStackEntry.toRoute<XFavoritesRssSettingsRoute>()
             XFavoritesRssSettingsScreen(
@@ -323,18 +329,8 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
 
         measuredDestination<ArticleDetailRoute>(
             performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
+            enterTransition = detailEnterTransition,
+            exitTransition = detailExitTransition,
         ) { backStackEntry ->
             val route = backStackEntry.toRoute<ArticleDetailRoute>()
             ArticleDetailScreen(
@@ -350,18 +346,8 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
 
         measuredDestination<BookSearchRoute>(
             performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
+            enterTransition = detailEnterTransition,
+            exitTransition = detailExitTransition,
         ) {
             BookSearchScreen(
                 onBack = { if (shouldNavigateHomeAfterPop(navController.popBackStack())) navController.navigate(HomeRoute) },
@@ -380,18 +366,8 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
 
         measuredDestination<BookContentSearchRoute>(
             performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
+            enterTransition = detailEnterTransition,
+            exitTransition = detailExitTransition,
         ) {
             BookContentSearchScreen(
                 onBack = { if (shouldNavigateHomeAfterPop(navController.popBackStack())) navController.navigate(HomeRoute) },
@@ -410,61 +386,18 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
 
         measuredDestination<AiConfigRoute>(
             performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
+            enterTransition = detailEnterTransition,
+            exitTransition = detailExitTransition,
         ) {
             AiConfigScreen(onBack = { navController.popBackStack() })
         }
 
         measuredDestination<SettingsRoute>(
             performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
+            enterTransition = detailEnterTransition,
+            exitTransition = detailExitTransition,
         ) { backStackEntry ->
-            val xRssSwitchedNotice by backStackEntry.savedStateHandle
-                .getStateFlow<String?>(X_RSS_SWITCHED_NOTICE_KEY, null)
-                .collectAsState()
-            SettingsScreen(
-                viewModel = settingsViewModel,
-                onBack = { navController.popBackStack() },
-                onOpenArticleAiTasks = {
-                    navController.navigate(TaskCenterRoute(initialType = com.dailysatori.service.asynctask.AsyncTaskType.article_ai.name))
-                },
-                onOpenXFavoritesRss = { sourceId ->
-                    navController.navigate(XFavoritesRssSettingsRoute(sourceId))
-                },
-                onOpenExternalSource = { sourceId, addPlatform ->
-                    navController.navigate(ProfileExternalFavoritesRoute(sourceId, addPlatform))
-                },
-                onOpenNewsSource = { sourceId, addTransport ->
-                    navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
-                },
-                onOpenHotNewsRanking = { platformKey -> navController.navigate(HomeRoute(hotNewsPlatform = platformKey)) },
-                xRssSwitchedNotice = xRssSwitchedNotice,
-                onConsumeXRssSwitchedNotice = {
-                    backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
-                },
-            )
+            SettingsDestination(navController, settingsViewModel, backStackEntry)
         }
 
         measuredDestination<ReminderListRoute>(performance) { entry ->
@@ -526,18 +459,8 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
 
         measuredDestination<ShareDialogRoute>(
             performance,
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    initialOffsetX = { it },
-                ) + fadeIn(animationSpec = tween(ANIM_DURATION))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    animationSpec = tween(ANIM_DURATION),
-                    targetOffsetX = { it },
-                ) + fadeOut(animationSpec = tween(ANIM_DURATION))
-            },
+            enterTransition = detailEnterTransition,
+            exitTransition = detailExitTransition,
         ) { backStackEntry ->
             val route = backStackEntry.toRoute<ShareDialogRoute>()
             ShareDialogScreen(
@@ -579,6 +502,38 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
             )
         }
     }
+}
+
+@Composable
+private fun SettingsDestination(
+    navController: NavHostController,
+    settingsViewModel: SettingsViewModel,
+    backStackEntry: NavBackStackEntry,
+) {
+    val xRssSwitchedNotice by backStackEntry.savedStateHandle
+        .getStateFlow<String?>(X_RSS_SWITCHED_NOTICE_KEY, null)
+        .collectAsState()
+    SettingsScreen(
+        viewModel = settingsViewModel,
+        onBack = { navController.popBackStack() },
+        onOpenArticleAiTasks = {
+            navController.navigate(TaskCenterRoute(initialType = com.dailysatori.service.asynctask.AsyncTaskType.article_ai.name))
+        },
+        onOpenXFavoritesRss = { sourceId ->
+            navController.navigate(XFavoritesRssSettingsRoute(sourceId))
+        },
+        onOpenExternalSource = { sourceId, addPlatform ->
+            navController.navigate(ProfileExternalFavoritesRoute(sourceId, addPlatform))
+        },
+        onOpenNewsSource = { sourceId, addTransport ->
+            navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
+        },
+        onOpenHotNewsRanking = { platformKey -> navController.navigate(HomeRoute(hotNewsPlatform = platformKey)) },
+        xRssSwitchedNotice = xRssSwitchedNotice,
+        onConsumeXRssSwitchedNotice = {
+            backStackEntry.savedStateHandle[X_RSS_SWITCHED_NOTICE_KEY] = null
+        },
+    )
 }
 
 fun shouldNavigateHomeAfterPop(popBackStackSucceeded: Boolean): Boolean = !popBackStackSucceeded

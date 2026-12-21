@@ -52,16 +52,16 @@ class ContentSourceOptionFidelityTest {
                 val viewModel = newsViewModel(db)
                 viewModel.openAdd("custom-rss")
 
-                assertFalse(viewModel.state.value.apiOptionAvailable, "a custom address has no JSON API")
-                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, viewModel.state.value.transport)
+                assertFalse(viewModel.state.value.editor.apiOptionAvailable, "a custom address has no JSON API")
+                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, viewModel.state.value.editor.transport)
 
                 // Asking for the API anyway must not turn the custom feed into an API source.
                 viewModel.updateTransport(com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_API)
-                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, viewModel.state.value.transport)
+                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, viewModel.state.value.editor.transport)
 
                 // A documented news service keeps both protocols.
                 viewModel.openAdd(null)
-                assertTrue(viewModel.state.value.apiOptionAvailable)
+                assertTrue(viewModel.state.value.editor.apiOptionAvailable)
             }
         } finally {
             Dispatchers.resetMain()

@@ -25,10 +25,14 @@ import com.dailysatori.service.externalfavorites.sourceHealth
 import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.shared.db.Async_task
 import com.dailysatori.shared.db.External_favorite_source
+import com.dailysatori.ui.feature.settings.SettingsSyncWorkUi
+import com.dailysatori.ui.feature.settings.nextSettingsSyncWorkMap
+import com.dailysatori.ui.feature.settings.nextSettingsSyncingSourceId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
@@ -98,9 +102,9 @@ data class ExternalFavoriteDetailLine(
 )
 
 data class ExternalFavoriteSyncWorkUi(
-    val taskId: Long? = null,
-    val createdAt: Long? = null,
-    val state: WorkInfo.State,
+    override val taskId: Long? = null,
+    override val createdAt: Long? = null,
+    override val state: WorkInfo.State,
     val pagesSeen: Int,
     val maxPages: Int,
     val itemsSeen: Int,
@@ -113,8 +117,8 @@ data class ExternalFavoriteSyncWorkUi(
     val resultMessage: String = "",
     /** The feed declares its own further documents, so this run has no fixed total page count. */
     val pagesUnbounded: Boolean = false,
-) {
-    val active: Boolean get() = state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING
+) : SettingsSyncWorkUi {
+    override val active: Boolean get() = state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING
 }
 
 class ExternalFavoritesSettingsViewModel(
@@ -674,13 +678,7 @@ class ExternalFavoritesSettingsViewModel(
     private fun observeSyncWork(sourceId: Long, mode: FavoriteSyncMode) {
         val key = externalFavoriteSyncUniqueKey(sourceId, mode.name)
         if (!observedSyncKeys.add(key)) return
-        viewModelScope.launch {
-            asyncTaskRepo.observeLatestByUniqueKey(externalFavoriteSyncUniqueKey(sourceId, mode.name)).collect { task ->
-                val workUi = task?.let(::externalFavoriteSyncWorkFromAsyncTask)
-                applySyncWorkState(sourceId, workUi)
-                if (workUi?.state in finishedWorkStates) load()
-            }
-        }
+        observeTask(sourceId, asyncTaskRepo.observeLatestByUniqueKey(externalFavoriteSyncUniqueKey(sourceId, mode.name)))
     }
 
     private fun resetSyncCursors(sourceId: Long) {
@@ -692,8 +690,12 @@ class ExternalFavoritesSettingsViewModel(
 
     private fun observeExactSyncTask(sourceId: Long, taskId: Long) {
         if (!observedTaskIds.add(taskId)) return
+        observeTask(sourceId, asyncTaskRepo.observeTaskById(taskId))
+    }
+
+    private fun observeTask(sourceId: Long, tasks: Flow<Async_task?>) {
         viewModelScope.launch {
-            asyncTaskRepo.observeTaskById(taskId).collect { task ->
+            tasks.collect { task ->
                 val workUi = task?.let(::externalFavoriteSyncWorkFromAsyncTask)
                 applySyncWorkState(sourceId, workUi)
                 if (workUi?.state in finishedWorkStates) load()
@@ -742,30 +744,15 @@ internal fun externalFavoriteApplySyncWorkState(
     sourceId: Long,
     workUi: ExternalFavoriteSyncWorkUi?,
 ): ExternalFavoritesSettingsState {
-    val currentWork = state.syncWorkBySourceId[sourceId]
-    val staleFinishedTask = workUi?.state in finishedWorkStates &&
-        currentWork?.active == true &&
-        when {
-            currentWork.taskId == null -> true
-            currentWork.taskId != workUi?.taskId -> true
-            currentWork.createdAt != null && workUi?.createdAt != null -> workUi.createdAt < currentWork.createdAt
-            else -> false
-        }
-    val nextMap = when {
-        workUi == null && currentWork?.active == true -> state.syncWorkBySourceId
-        workUi == null -> state.syncWorkBySourceId - sourceId
-        staleFinishedTask -> state.syncWorkBySourceId
-        workUi.state in finishedWorkStates -> state.syncWorkBySourceId - sourceId
-        else -> state.syncWorkBySourceId + (sourceId to workUi)
-    }
-    val nextWork = nextMap[sourceId]
+    val nextMap = nextSettingsSyncWorkMap(
+        current = state.syncWorkBySourceId,
+        sourceId = sourceId,
+        incoming = workUi,
+        finishedStates = finishedWorkStates,
+    )
     return state.copy(
         syncWorkBySourceId = nextMap,
-        syncingSourceId = when {
-            nextWork?.active == true -> sourceId
-            state.syncingSourceId == sourceId -> null
-            else -> state.syncingSourceId
-        },
+        syncingSourceId = nextSettingsSyncingSourceId(state.syncingSourceId, sourceId, nextMap),
     )
 }
 

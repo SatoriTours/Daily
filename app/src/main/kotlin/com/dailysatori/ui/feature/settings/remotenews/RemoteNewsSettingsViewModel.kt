@@ -33,9 +33,13 @@ import com.dailysatori.service.remotenews.RemoteNewsService
 import com.dailysatori.service.remotenews.activeNewsConfig
 import com.dailysatori.shared.db.Async_task
 import com.dailysatori.shared.db.Remote_news_source
+import com.dailysatori.ui.feature.settings.SettingsSyncWorkUi
+import com.dailysatori.ui.feature.settings.nextSettingsSyncWorkMap
+import com.dailysatori.ui.feature.settings.nextSettingsSyncingSourceId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
@@ -64,57 +68,107 @@ internal const val X_TIMELINE_TRANSPORT = "x-timeline-rss"
 /** Timeline creation through the account's own authorization, no feed address required. */
 internal const val X_TIMELINE_API_TRANSPORT = "x-timeline-api"
 
-data class RemoteNewsSettingsState(
-    val sources: List<Remote_news_source> = emptyList(),
-    val syncedArticleCount: Long = 0,
-    val syncedArticleCountBySourceId: Map<Long, Long> = emptyMap(),
-    val syncingSourceId: Long? = null,
-    val syncWorkBySourceId: Map<Long, RemoteNewsSyncWorkUi> = emptyMap(),
+/** Editor-owned state kept separate from source lists and background sync state. */
+data class RemoteNewsEditorState(
     val isEditing: Boolean = false,
     val editingId: Long? = null,
     val name: String = "",
     val baseUrl: String = "",
-    /** Saved with older versions for private feeds; never edited in the form and kept as-is on save. */
     val legacyApiToken: String = "",
     val enabled: Boolean = true,
     val isSaving: Boolean = false,
     val isTesting: Boolean = false,
-    val message: String? = null,
-    val isError: Boolean = false,
     val isDeleting: Boolean = false,
     val savedDraft: RemoteNewsDraft = RemoteNewsDraft(),
-    /** First-import range chosen in the editor; only a new subscription stores it. */
     val historyStrategy: RemoteFeedHistoryStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
-    /** Progress of the older-document walk, keyed by subscription. */
-    val historyBySourceId: Map<Long, RemoteNewsHistoryUi> = emptyMap(),
-    /** Stored incremental gap of each subscription; a different fact from the first-import walk. */
-    val incrementalBySourceId: Map<Long, RemoteNewsIncrementalUi> = emptyMap(),
-    /** Pull protocol of this subscription: RSS/Atom document or the documented JSON API. */
     val transport: String = REMOTE_NEWS_TRANSPORT_RSS,
     val savedTransport: String = REMOTE_NEWS_TRANSPORT_RSS,
-    /** Optional bearer token of the API mode; never shared with the RSS slot. */
     val apiToken: String = "",
-    /** Stored RSS credential of the saved subscription; never displayed or forwarded elsewhere. */
     val rssToken: String = "",
     val savedModeAddress: String = "",
     val savedModeToken: String = "",
-    /** False for a plain custom feed address, which has no documented JSON API of its own. */
     val apiOptionAvailable: Boolean = true,
-    /** What a new subscription is for; only [com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE] differs. */
     val purpose: String = com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS,
-    /** Bound X account of this timeline's own authorization, shown instead of an API token. */
     val timelineAccount: String? = null,
-    /** Public OAuth Client ID of the X app, editable from the timeline page itself. */
     val xOAuthClientId: String = "",
 ) {
     val busy: Boolean get() = isSaving || isTesting || isDeleting
-    val draft: RemoteNewsDraft get() = RemoteNewsDraft(name, baseUrl, enabled, historyStrategy)
+    val apiTransport: Boolean get() = transport == REMOTE_NEWS_TRANSPORT_API
     val activeModeToken: String get() = if (apiTransport) apiToken else rssToken
+    val draft: RemoteNewsDraft get() = RemoteNewsDraft(name, baseUrl, enabled, historyStrategy)
     val hasChanges: Boolean get() = isEditing && (
         draft != savedDraft || transport != savedTransport || activeModeToken != savedModeToken
         )
-    val apiTransport: Boolean get() = transport == REMOTE_NEWS_TRANSPORT_API
 }
+
+/** Background work and imported-content state, kept separate from the editor facade. */
+data class RemoteNewsSyncState(
+    val syncedArticleCount: Long = 0,
+    val syncedArticleCountBySourceId: Map<Long, Long> = emptyMap(),
+    val syncingSourceId: Long? = null,
+    val workBySourceId: Map<Long, RemoteNewsSyncWorkUi> = emptyMap(),
+    val historyBySourceId: Map<Long, RemoteNewsHistoryUi> = emptyMap(),
+    val incrementalBySourceId: Map<Long, RemoteNewsIncrementalUi> = emptyMap(),
+) {
+    val active: Boolean get() = syncingSourceId != null || workBySourceId.values.any { it.active }
+}
+
+data class RemoteNewsSettingsState(
+    val sources: List<Remote_news_source> = emptyList(),
+    val message: String? = null,
+    val isError: Boolean = false,
+    val editor: RemoteNewsEditorState = RemoteNewsEditorState(),
+    val sync: RemoteNewsSyncState = RemoteNewsSyncState(),
+)
+
+private fun RemoteNewsSettingsState.withEditor(editor: RemoteNewsEditorState) = copy(editor = editor)
+
+private inline fun RemoteNewsSettingsState.updateEditor(
+    transform: (RemoteNewsEditorState) -> RemoteNewsEditorState,
+) = withEditor(transform(editor))
+
+private inline fun RemoteNewsSettingsState.updateSync(
+    transform: (RemoteNewsSyncState) -> RemoteNewsSyncState,
+) = withSync(transform(sync))
+
+private fun RemoteNewsSettingsState.withSync(sync: RemoteNewsSyncState) = copy(sync = sync)
+
+private fun RemoteNewsSettingsState.clearEditor(
+    message: String? = null,
+    isError: Boolean = false,
+    resetHistory: Boolean = false,
+) = withEditor(
+    editor.copy(
+        isEditing = false,
+        editingId = null,
+        name = "",
+        baseUrl = "",
+        legacyApiToken = "",
+        enabled = true,
+        isSaving = false,
+        isTesting = false,
+        isDeleting = false,
+        historyStrategy = if (resetHistory) RemoteFeedHistoryStrategy.ALL_HISTORY else editor.historyStrategy,
+        transport = REMOTE_NEWS_TRANSPORT_RSS,
+        savedTransport = REMOTE_NEWS_TRANSPORT_RSS,
+        apiToken = "",
+        rssToken = "",
+        savedModeAddress = "",
+        savedModeToken = "",
+    ),
+).copy(message = message, isError = isError)
+
+private fun RemoteNewsSettingsState.afterSourceDeleted(id: Long, message: String) =
+    withEditor(editor.takeUnless { it.editingId == id } ?: editor.copy(
+        isEditing = false,
+        editingId = null,
+        name = "",
+        baseUrl = "",
+        legacyApiToken = "",
+        enabled = true,
+    ))
+        .withSync(sync.copy(historyBySourceId = sync.historyBySourceId - id))
+        .copy(message = message)
 
 /**
  * Stored incremental catch-up of one subscription: the bounded RFC 5005 gap that continues across runs.
@@ -132,17 +186,17 @@ data class RemoteNewsIncrementalUi(
 }
 
 data class RemoteNewsSyncWorkUi(
-    val taskId: Long? = null,
-    val createdAt: Long? = null,
-    val state: WorkInfo.State,
+    override val taskId: Long? = null,
+    override val createdAt: Long? = null,
+    override val state: WorkInfo.State,
     val current: Int,
     val total: Int,
     val message: String,
     val inserted: Int = 0,
     val updated: Int = 0,
     val skipped: Int = 0,
-) {
-    val active: Boolean get() = state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING
+) : SettingsSyncWorkUi {
+    override val active: Boolean get() = state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING
 }
 
 class RemoteNewsSettingsViewModel(
@@ -172,7 +226,9 @@ class RemoteNewsSettingsViewModel(
     init {
         load()
         _state.update {
-            it.copy(xOAuthClientId = settings?.get(com.dailysatori.config.SettingKeys.xOAuthClientId).orEmpty())
+            it.updateEditor { editor ->
+                editor.copy(xOAuthClientId = settings?.get(com.dailysatori.config.SettingKeys.xOAuthClientId).orEmpty())
+            }
         }
         // A timeline authorization returns here with its own request id; the editor then shows the bound
         // account and, for a draft, becomes the row the callback created.
@@ -186,15 +242,15 @@ class RemoteNewsSettingsViewModel(
                     return@collect
                 }
                 _state.update {
-                    it.copy(
-                        editingId = event.sourceId,
-                        purpose = com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE,
-                        transport = REMOTE_NEWS_TRANSPORT_API,
-                        savedTransport = REMOTE_NEWS_TRANSPORT_API,
-                        timelineAccount = timelineAccountOf(event.sourceId),
-                        message = "X 账号已授权",
-                        isError = false,
-                    )
+                    it.updateEditor { editor ->
+                        editor.copy(
+                            editingId = event.sourceId,
+                            purpose = com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE,
+                            transport = REMOTE_NEWS_TRANSPORT_API,
+                            savedTransport = REMOTE_NEWS_TRANSPORT_API,
+                            timelineAccount = timelineAccountOf(event.sourceId),
+                        )
+                    }.copy(message = "X 账号已授权", isError = false)
                 }
                 load()
             }
@@ -209,12 +265,13 @@ class RemoteNewsSettingsViewModel(
     fun startTimelineAuthorization(): String? {
         val coordinator = xOAuthCoordinator ?: return null
         val snapshot = _state.value
+        val editor = snapshot.editor
         val start = runCatching {
-            if (snapshot.editingId != null) {
-                val row = sourceRepo.getById(snapshot.editingId)
-                coordinator.startTimelineAuthorization(snapshot.editingId, row?.config_generation ?: -1L)
+            if (editor.editingId != null) {
+                val row = sourceRepo.getById(editor.editingId)
+                coordinator.startTimelineAuthorization(editor.editingId, row?.config_generation ?: -1L)
             } else {
-                coordinator.startTimelineDraftAuthorization(snapshot.name)
+                coordinator.startTimelineDraftAuthorization(editor.name)
             }
         }.onFailure { error ->
             _state.update { it.copy(message = error.message.orEmpty().ifBlank { "无法启动 X 授权" }, isError = true) }
@@ -234,23 +291,27 @@ class RemoteNewsSettingsViewModel(
 
     fun showMessage(text: String) = _state.update { it.copy(message = text, isError = true) }
 
-    fun updateName(value: String) = _state.update { if (it.busy) it else it.copy(name = value, message = null, isError = false) }
+    private fun mutateEditor(transform: (RemoteNewsEditorState) -> RemoteNewsEditorState) = _state.update {
+        if (it.editor.busy) it else it.updateEditor(transform).copy(message = null, isError = false)
+    }
+
+    fun updateName(value: String) = mutateEditor { it.copy(name = value) }
 
     fun updateXClientId(value: String) =
-        _state.update { it.copy(xOAuthClientId = value, message = null, isError = false) }
+        _state.update { it.updateEditor { editor -> editor.copy(xOAuthClientId = value) }.copy(message = null, isError = false) }
 
     /** The public client id is app configuration, never a secret; saving it does not authorize anything. */
     fun saveXClientId() {
         val repo = settings ?: return
-        val value = _state.value.xOAuthClientId.trim()
+        val value = _state.value.editor.xOAuthClientId.trim()
         runCatching { repo.upsert(com.dailysatori.config.SettingKeys.xOAuthClientId, value) }
             .onSuccess { _state.update { it.copy(message = "X OAuth Client ID 已保存", isError = false) } }
             .onFailure { _state.update { it.copy(message = "保存 Client ID 失败", isError = true) } }
     }
 
-    fun updateBaseUrl(value: String) = _state.update { if (it.busy) it else it.copy(baseUrl = value, message = null, isError = false) }
+    fun updateBaseUrl(value: String) = mutateEditor { it.copy(baseUrl = value) }
 
-    fun updateEnabled(value: Boolean) = _state.update { if (it.busy) it else it.copy(enabled = value, message = null, isError = false) }
+    fun updateEnabled(value: Boolean) = mutateEditor { it.copy(enabled = value) }
 
     fun openAdd(transport: String? = null) = _state.update {
         // A plain custom feed and a timeline subscription are read as RSS only: neither may claim a
@@ -260,7 +321,7 @@ class RemoteNewsSettingsViewModel(
         val customFeed = transport == CUSTOM_FEED_TRANSPORT || transport == X_TIMELINE_TRANSPORT
         val chosen = if (timelineApi) REMOTE_NEWS_TRANSPORT_API
         else if (transport == REMOTE_NEWS_TRANSPORT_API) REMOTE_NEWS_TRANSPORT_API else REMOTE_NEWS_TRANSPORT_RSS
-        it.copy(
+        it.updateEditor { editor -> editor.copy(
             isEditing = true, editingId = null,
             // The user can replace this name before saving; it only pre-fills what the source is.
             name = if (timeline) "X 时间轴" else "",
@@ -274,8 +335,8 @@ class RemoteNewsSettingsViewModel(
                 com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_NEWS
             },
             timelineAccount = null,
-            message = null, isError = false, savedDraft = RemoteNewsDraft(),
-        )
+            savedDraft = RemoteNewsDraft(),
+        ) }.copy(message = null, isError = false)
     }
 
     /** A protocol change is a new pull path, so it always starts from a fresh test/save. */
@@ -284,54 +345,42 @@ class RemoteNewsSettingsViewModel(
      * itself only happens on a validated save; cancelling keeps the stored mode untouched.
      */
     fun updateTransport(value: String) = _state.update {
-        if (it.busy) return@update it
+        if (it.editor.busy) return@update it
         // A custom feed address has no documented API form, so the unsupported choice is never taken.
-        if (!it.apiOptionAvailable && value == REMOTE_NEWS_TRANSPORT_API) return@update it
+        if (!it.editor.apiOptionAvailable && value == REMOTE_NEWS_TRANSPORT_API) return@update it
         val mode = if (value == REMOTE_NEWS_TRANSPORT_API) {
             com.dailysatori.service.contentsource.ContentTransportMode.API
         } else {
             com.dailysatori.service.contentsource.ContentTransportMode.RSS
         }
-        if (it.editingId == null) {
-            // A brand-new subscription keeps the two protocol drafts apart: switching modes starts that
-            // mode empty, so a typed secret is never paired with another mode's address.
-            it.copy(
+        // A new subscription starts empty. An existing one loads only the selected protocol's draft.
+        val stored = it.editor.editingId?.let { id -> sourceRepo.modeConfig(id, mode) }
+        it.updateEditor { editor ->
+            editor.copy(
                 transport = value,
-                baseUrl = "",
-                apiToken = "",
-                rssToken = "",
-                savedModeAddress = "",
-                savedModeToken = "",
-                message = null,
-                isError = false,
+                baseUrl = stored?.address.orEmpty(),
+                apiToken = stored?.token?.takeIf { mode == com.dailysatori.service.contentsource.ContentTransportMode.API }.orEmpty(),
+                rssToken = stored?.token?.takeIf { mode == com.dailysatori.service.contentsource.ContentTransportMode.RSS }.orEmpty(),
+                savedModeAddress = stored?.address.orEmpty(),
+                savedModeToken = stored?.token.orEmpty(),
             )
-        } else {
-            val stored = sourceRepo.modeConfig(it.editingId, mode)
-            it.copy(
-                transport = value,
-                baseUrl = stored.address,
-                apiToken = if (mode == com.dailysatori.service.contentsource.ContentTransportMode.API) stored.token else "",
-                rssToken = if (mode == com.dailysatori.service.contentsource.ContentTransportMode.RSS) stored.token else "",
-                savedModeAddress = stored.address,
-                savedModeToken = stored.token,
-                message = null,
-                isError = false,
-            )
-        }
+        }.copy(message = null, isError = false)
     }
 
-    fun updateApiToken(value: String) =
-        _state.update { if (it.busy) it else it.copy(apiToken = value, message = null, isError = false) }
+    fun updateApiToken(value: String) = mutateEditor { it.copy(apiToken = value) }
 
-    fun updateRssToken(value: String) =
-        _state.update { if (it.busy) it else it.copy(rssToken = value, message = null, isError = false) }
+    fun updateRssToken(value: String) = mutateEditor { it.copy(rssToken = value) }
 
     /** Only a new subscription may choose its first-import range; editing never restarts a walk. */
     fun updateHistoryStrategy(value: RemoteFeedHistoryStrategy) =
-        _state.update { if (it.busy || it.editingId != null) it else it.copy(historyStrategy = value, message = null, isError = false) }
+        _state.update {
+            if (it.editor.busy || it.editor.editingId != null) it
+            else it.updateEditor { editor -> editor.copy(historyStrategy = value) }
+                .copy(message = null, isError = false)
+        }
 
     fun openEdit(source: Remote_news_source) = _state.update {
-        it.copy(
+        it.updateEditor { editor -> editor.copy(
             isEditing = true,
             editingId = source.id,
             purpose = source.purpose,
@@ -348,11 +397,9 @@ class RemoteNewsSettingsViewModel(
             rssToken = if (source.transport != REMOTE_NEWS_TRANSPORT_API) source.activeNewsConfig().token else "",
             savedModeAddress = source.activeNewsConfig().baseUrl,
             savedModeToken = source.activeNewsConfig().token,
-            message = null,
-            isError = false,
             // The stored range of an existing subscription stays untouched by an edit.
-            savedDraft = RemoteNewsDraft(source.name, source.activeNewsConfig().baseUrl, source.enabled == 1L, it.historyStrategy),
-        )
+            savedDraft = RemoteNewsDraft(source.name, source.activeNewsConfig().baseUrl, source.enabled == 1L, it.editor.historyStrategy),
+        ) }.copy(message = null, isError = false)
     }
 
     fun closeEditor() {
@@ -362,13 +409,7 @@ class RemoteNewsSettingsViewModel(
             xOAuthCoordinator?.cancelTimelineAuthorization(requestId)
             pendingTimelineRequestId = null
         }
-        _state.update {
-            if (it.busy) it else it.copy(
-                isEditing = false, editingId = null, name = "", baseUrl = "", legacyApiToken = "", enabled = true,
-                transport = REMOTE_NEWS_TRANSPORT_RSS, savedTransport = REMOTE_NEWS_TRANSPORT_RSS,
-                apiToken = "", rssToken = "", savedModeAddress = "", savedModeToken = "", message = null,
-            )
-        }
+        _state.update { if (it.editor.busy) it else it.clearEditor() }
     }
 
     fun load() {
@@ -379,25 +420,27 @@ class RemoteNewsSettingsViewModel(
     }
 
     fun save() {
-        if (state.value.busy || !state.value.hasChanges) return
+        val form = state.value
+        val editor = form.editor
+        if (editor.busy || !editor.hasChanges) return
         // The timeline's API transport exists only through its own authorization; the generic news save
         // must never fabricate or overwrite that credential.
-        if (state.value.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
-            state.value.apiTransport
+        if (editor.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+            editor.apiTransport
         ) {
-            val form = state.value
             // Renaming an authorized timeline is a label change: it must not be blocked by the guard that
             // protects the authorization, and it never rewrites the transport or the credential.
-            val nameOnly = form.editingId != null &&
-                form.transport == form.savedTransport &&
-                form.activeModeToken == form.savedModeToken &&
-                form.draft.copy(name = form.savedDraft.name) == form.savedDraft
-            val editing = form.editingId
-            if (nameOnly && editing != null) {
-                val trimmed = form.name.trim()
-                if (trimmed.isNotBlank()) sourceRepo.rename(editing, trimmed)
+            val nameOnly = editor.editingId != null &&
+                editor.transport == editor.savedTransport &&
+                editor.activeModeToken == editor.savedModeToken &&
+                editor.draft.copy(name = editor.savedDraft.name) == editor.savedDraft
+            val editing = editor.editingId
+            if (nameOnly) {
+                val editingId = requireNotNull(editing)
+                val trimmed = editor.name.trim()
+                if (trimmed.isNotBlank()) sourceRepo.rename(editingId, trimmed)
                 _state.update {
-                    it.copy(isEditing = false, editingId = null, name = "", message = "名称已更新", isError = false)
+                    it.clearEditor("名称已更新")
                 }
                 load()
                 return
@@ -405,36 +448,35 @@ class RemoteNewsSettingsViewModel(
             _state.update { it.copy(message = "X 时间轴通过账号授权保存，请使用上方的授权按钮", isError = true) }
             return
         }
-        val form = state.value
-        val editingId = form.editingId
+        val editingId = editor.editingId
         // The RSS address is stored exactly as typed: a feed URL may carry its own query and token.
-        val baseUrl = form.baseUrl.trim()
+        val baseUrl = editor.baseUrl.trim()
         if (baseUrl.isBlank()) {
-            _state.update { it.copy(message = if (form.apiTransport) "请填写 API Base URL" else "请填写 RSS 地址", isError = true) }
+            _state.update { it.copy(message = if (editor.apiTransport) "请填写 API Base URL" else "请填写 RSS 地址", isError = true) }
             return
         }
         // A typed name wins; only a blank name may adopt the feed's own channel title.
-        val typedName = form.name.trim()
-        val mode = if (form.apiTransport) {
+        val typedName = editor.name.trim()
+        val mode = if (editor.apiTransport) {
             com.dailysatori.service.contentsource.ContentTransportMode.API
         } else {
             com.dailysatori.service.contentsource.ContentTransportMode.RSS
         }
         // Each protocol keeps its own credential. A stored token is only reused inside its own origin;
         // a first-time configuration of that mode may carry a freshly typed secret.
-        val savedMode = form.editingId?.let { sourceRepo.modeConfig(it, mode) }
+        val savedMode = editor.editingId?.let { sourceRepo.modeConfig(it, mode) }
         val modeToken = com.dailysatori.service.remotenews.newsTokenForAddress(
             savedAddress = savedMode?.address.orEmpty(),
             savedToken = savedMode?.token.orEmpty(),
-            typedToken = form.activeModeToken,
+            typedToken = editor.activeModeToken,
             targetAddress = baseUrl,
         )
-        val enabled = form.enabled
+        val enabled = editor.enabled
         if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
             _state.update { it.copy(message = "URL 必须以 http:// 或 https:// 开头", isError = true) }
             return
         }
-        _state.update { it.copy(isSaving = true, message = null, isError = false) }
+        _state.update { it.updateEditor { editor -> editor.copy(isSaving = true) }.copy(message = null, isError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // The target protocol must really answer before the row is written or switched.
@@ -442,7 +484,7 @@ class RemoteNewsSettingsViewModel(
                 val configValues = when (config) {
                     is RemoteNewsResult.Success -> config.value
                     is RemoteNewsResult.Failure -> {
-                        _state.update { it.copy(isSaving = false, message = config.message, isError = true) }
+                        _state.update { it.updateEditor { editor -> editor.copy(isSaving = false) }.copy(message = config.message, isError = true) }
                         return@launch
                     }
                 }
@@ -461,7 +503,7 @@ class RemoteNewsSettingsViewModel(
                     }
                 }
                 if (validationMessage != null) {
-                    _state.update { it.copy(isSaving = false, message = validationMessage, isError = true) }
+                    _state.update { it.updateEditor { editor -> editor.copy(isSaving = false) }.copy(message = validationMessage, isError = true) }
                     return@launch
                 }
                 val name = remoteNewsSavedName(typedName, baseUrl) {
@@ -476,10 +518,10 @@ class RemoteNewsSettingsViewModel(
                     address = baseUrl,
                     token = modeToken,
                     enabled = enabled,
-                    purpose = form.purpose.takeIf { editingId == null },
-                    historyPolicy = form.historyStrategy.dbValue,
+                    purpose = editor.purpose.takeIf { editingId == null },
+                    historyPolicy = editor.historyStrategy.dbValue,
                     // A new plain custom feed is RSS/Atom only; edits keep whatever the row stores.
-                    capability = if (editingId == null && !form.apiOptionAvailable) {
+                    capability = if (editingId == null && !editor.apiOptionAvailable) {
                         RemoteNewsTransportCapability.RSS_ONLY
                     } else {
                         null
@@ -489,8 +531,7 @@ class RemoteNewsSettingsViewModel(
                     // The identity key (purpose + transport + address + that mode's credential) is already
                     // stored; nothing is created and no second pull is scheduled.
                     _state.update {
-                        it.copy(
-                            isSaving = false,
+                        it.updateEditor { editor -> editor.copy(isSaving = false) }.copy(
                             message = "已存在同一用途、地址和凭据的来源「" + saved.name + "」，未重复添加",
                             isError = true,
                         )
@@ -498,23 +539,7 @@ class RemoteNewsSettingsViewModel(
                     return@launch
                 }
                 _state.update {
-                    it.copyRemoteNewsSyncCounts().copy(
-                        isEditing = false,
-                        editingId = null,
-                        name = "",
-                        baseUrl = "",
-                        legacyApiToken = "",
-                        enabled = true,
-                        historyStrategy = RemoteFeedHistoryStrategy.ALL_HISTORY,
-                        transport = REMOTE_NEWS_TRANSPORT_RSS,
-                        savedTransport = REMOTE_NEWS_TRANSPORT_RSS,
-                        apiToken = "",
-                        rssToken = "",
-                        savedModeAddress = "",
-                        savedModeToken = "",
-                        message = "远程新闻设置已保存",
-                        isError = false,
-                    )
+                    it.copyRemoteNewsSyncCounts().clearEditor("远程新闻设置已保存", resetHistory = true)
                 }
                 // A brand-new source starts unobserved, so its walk state has no subscriber yet.
                 load()
@@ -523,7 +548,7 @@ class RemoteNewsSettingsViewModel(
             } catch (_: Exception) {
                 _state.update { it.copy(message = "远程新闻设置保存失败", isError = true) }
             } finally {
-                _state.update { it.copy(isSaving = false) }
+                _state.update { it.updateEditor { editor -> editor.copy(isSaving = false) } }
             }
         }
     }
@@ -541,32 +566,22 @@ class RemoteNewsSettingsViewModel(
     }
 
     fun deleteSource(id: Long) {
-        if (_state.value.busy) return
-        _state.update { it.copy(isDeleting = true, message = null, isError = false) }
+        if (_state.value.editor.busy) return
+        _state.update { it.updateEditor { editor -> editor.copy(isDeleting = true) }.copy(message = null, isError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // Only this subscription: its link is released in the same transaction and the account
                 // side keeps its own configuration and content.
                 removalService.remove(externalSourceId = null, remoteSourceId = id)
-                _state.update { current ->
-                    val editingDeleted = current.editingId == id
-                    current.copyRemoteNewsSyncCounts().copy(
-                        isEditing = if (editingDeleted) false else current.isEditing,
-                        editingId = if (editingDeleted) null else current.editingId,
-                        name = if (editingDeleted) "" else current.name,
-                        baseUrl = if (editingDeleted) "" else current.baseUrl,
-                        legacyApiToken = if (editingDeleted) "" else current.legacyApiToken,
-                        enabled = if (editingDeleted) true else current.enabled,
-                        historyBySourceId = current.historyBySourceId - id,
-                        message = "远程新闻已删除，已导入的文章保留",
-                    )
+                _state.update {
+                    it.copyRemoteNewsSyncCounts().afterSourceDeleted(id, "远程新闻已删除，已导入的文章保留")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 _state.update { it.copy(message = "删除失败，请重试", isError = true) }
             } finally {
-                _state.update { it.copy(isDeleting = false) }
+                _state.update { it.updateEditor { editor -> editor.copy(isDeleting = false) } }
             }
         }
     }
@@ -574,11 +589,7 @@ class RemoteNewsSettingsViewModel(
     fun clearMessage() = _state.update { it.copy(message = null) }
 
     fun syncSource(id: Long) {
-        if (!legitimateContinuation(id)) return
-        if (remoteNewsHasActiveSync(_state.value)) {
-            _state.update { it.copy(message = remoteNewsDuplicateSyncMessage()) }
-            return
-        }
+        if (!canStartSync(id)) return
         viewModelScope.launch(Dispatchers.IO) { enqueueSourceSync(id) }
     }
 
@@ -616,18 +627,7 @@ class RemoteNewsSettingsViewModel(
     fun resumeHistory(id: Long) = launchHistoryWalk(id, restart = false)
 
     private fun launchHistoryWalk(id: Long, restart: Boolean) {
-        // A JSON API subscription has no feed documents to walk; offering the action would only write a
-        // walk its transport can never advance.
-        val source = _state.value.sources.firstOrNull { it.id == id }
-        if (source != null && RemoteNewsApiSyncService.isApiTransport(source.transport)) {
-            _state.update { it.copy(message = "API 接入没有可补全的订阅文档", isError = true) }
-            return
-        }
-        if (!legitimateContinuation(id)) return
-        if (remoteNewsHasActiveSync(_state.value)) {
-            _state.update { it.copy(message = remoteNewsDuplicateSyncMessage()) }
-            return
-        }
+        if (!canStartSync(id, rejectApiHistory = true)) return
         viewModelScope.launch(Dispatchers.IO) {
             val accepted = try {
                 if (restart) {
@@ -654,6 +654,20 @@ class RemoteNewsSettingsViewModel(
         }
     }
 
+    private fun canStartSync(id: Long, rejectApiHistory: Boolean = false): Boolean {
+        if (rejectApiHistory) {
+            val source = _state.value.sources.firstOrNull { it.id == id }
+            if (source != null && RemoteNewsApiSyncService.isApiTransport(source.transport)) {
+                _state.update { it.copy(message = "API 接入没有可补全的订阅文档", isError = true) }
+                return false
+            }
+        }
+        if (!legitimateContinuation(id)) return false
+        if (!remoteNewsHasActiveSync(_state.value)) return true
+        _state.update { it.copy(message = remoteNewsDuplicateSyncMessage()) }
+        return false
+    }
+
     /**
      * Pauses the walk after the page in flight. It never deletes stored articles, read flags or AI
      * results, and a paused walk is not continued by the background task.
@@ -678,11 +692,12 @@ class RemoteNewsSettingsViewModel(
 
     private suspend fun enqueueSourceSync(id: Long) {
         _state.update {
-            it.copy(
-                syncingSourceId = id,
-                message = null,
-                syncWorkBySourceId = it.syncWorkBySourceId + (id to remoteNewsQueuedSyncWork()),
-            )
+            it.updateSync { sync ->
+                sync.copy(
+                    syncingSourceId = id,
+                    workBySourceId = sync.workBySourceId + (id to remoteNewsQueuedSyncWork()),
+                )
+            }.copy(message = null)
         }
         observeSource(id)
         try {
@@ -698,22 +713,21 @@ class RemoteNewsSettingsViewModel(
             asyncTaskScheduler.enqueue(taskId)
             observeExactSyncTask(id, taskId)
             _state.update {
-                val current = it.syncWorkBySourceId[id] ?: remoteNewsQueuedSyncWork()
-                it.copyRemoteNewsSyncCounts().copy(
-                    syncingSourceId = id,
-                    message = null,
-                    syncWorkBySourceId = it.syncWorkBySourceId + (id to current.copy(taskId = taskId)),
-                )
+                val current = it.sync.workBySourceId[id] ?: remoteNewsQueuedSyncWork()
+                it.copyRemoteNewsSyncCounts().updateSync { sync ->
+                    sync.copy(
+                        syncingSourceId = id,
+                        workBySourceId = sync.workBySourceId + (id to current.copy(taskId = taskId)),
+                    )
+                }.copy(message = null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             _state.update {
-                it.copy(
-                    syncingSourceId = null,
-                    syncWorkBySourceId = it.syncWorkBySourceId - id,
-                    message = "远程新闻同步任务创建失败",
-                )
+                it.updateSync { sync ->
+                    sync.copy(syncingSourceId = null, workBySourceId = sync.workBySourceId - id)
+                }.copy(message = "远程新闻同步任务创建失败")
             }
         }
     }
@@ -722,47 +736,46 @@ class RemoteNewsSettingsViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             asyncTaskRepo.cancelLatestByUniqueKey(remoteNewsSyncUniqueKey(id))?.let(asyncTaskScheduler::cancel)
             _state.update {
-                it.copy(
-                    syncingSourceId = if (it.syncingSourceId == id) null else it.syncingSourceId,
-                    message = "已取消本次同步",
-                )
+                it.updateSync { sync ->
+                    sync.copy(syncingSourceId = if (sync.syncingSourceId == id) null else sync.syncingSourceId)
+                }.copy(message = "已取消本次同步")
             }
         }
     }
 
     fun testConnection() {
-        if (state.value.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
-            state.value.apiTransport
+        val editor = state.value.editor
+        if (editor.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+            editor.apiTransport
         ) {
             _state.update { it.copy(message = "X 时间轴通过账号授权校验，请使用上方的授权按钮", isError = true) }
             return
         }
-        if (state.value.busy) return
-        val baseUrl = state.value.baseUrl.trim()
-        val form = state.value
-        val mode = if (form.apiTransport) {
+        if (editor.busy) return
+        val baseUrl = editor.baseUrl.trim()
+        val mode = if (editor.apiTransport) {
             com.dailysatori.service.contentsource.ContentTransportMode.API
         } else {
             com.dailysatori.service.contentsource.ContentTransportMode.RSS
         }
-        val savedMode = form.editingId?.let { sourceRepo.modeConfig(it, mode) }
+        val savedMode = editor.editingId?.let { sourceRepo.modeConfig(it, mode) }
         val legacyApiToken = com.dailysatori.service.remotenews.newsTokenForAddress(
             savedAddress = savedMode?.address.orEmpty(),
             savedToken = savedMode?.token.orEmpty(),
-            typedToken = form.activeModeToken,
+            typedToken = editor.activeModeToken,
             targetAddress = baseUrl,
         )
         if (baseUrl.isBlank()) {
             _state.update { it.copy(message = "请先配置远程新闻 RSS 地址", isError = true) }
             return
         }
-        _state.update { it.copy(isTesting = true, message = null, isError = false) }
+        _state.update { it.updateEditor { editor -> editor.copy(isTesting = true) }.copy(message = null, isError = false) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val config = remoteNewsService.configOrFailure(baseUrl, legacyApiToken)
                 val message = when (config) {
                     is RemoteNewsResult.Failure -> config.message to true
-                    is RemoteNewsResult.Success<RemoteNewsConfigValues> -> if (state.value.apiTransport) {
+                    is RemoteNewsResult.Success<RemoteNewsConfigValues> -> if (_state.value.editor.apiTransport) {
                         // API transport: read one bounded page of the documented JSON endpoint.
                         when (val result = remoteNewsService.fetchArticles(config.value, 1, 1)) {
                             is RemoteNewsResult.Success -> "API 连接成功，返回 " + result.value.articles.size + " 篇示例文章" to false
@@ -783,7 +796,7 @@ class RemoteNewsSettingsViewModel(
             } catch (_: Exception) {
                 _state.update { it.copy(message = "无法连接远程新闻服务", isError = true) }
             } finally {
-                _state.update { it.copy(isTesting = false) }
+                _state.update { it.updateEditor { editor -> editor.copy(isTesting = false) } }
             }
         }
     }
@@ -792,32 +805,27 @@ class RemoteNewsSettingsViewModel(
 
     private fun RemoteNewsSettingsState.copyRemoteNewsSyncCounts(): RemoteNewsSettingsState {
         val loadedSources = sourceRepo.getAll()
-        return copy(
-            sources = loadedSources,
-            syncedArticleCount = syncRepo.count(),
-            syncedArticleCountBySourceId = remoteNewsSyncedArticleCountBySourceId(loadedSources, syncRepo),
-            incrementalBySourceId = loadedSources
-                .filterNot { RemoteNewsApiSyncService.isApiTransport(it.transport) }
-                .associate { source ->
-                    source.id to remoteNewsIncrementalUi(
-                        state = syncStateRepo.find(source.id),
-                        sourceEnabled = source.enabled == 1L,
-                        currentSide = isCurrentSyncSide(source.id),
-                    )
-                },
-        )
+        return copy(sources = loadedSources).updateSync { sync ->
+            sync.copy(
+                syncedArticleCount = syncRepo.count(),
+                syncedArticleCountBySourceId = remoteNewsSyncedArticleCountBySourceId(loadedSources, syncRepo),
+                incrementalBySourceId = loadedSources
+                    .filterNot { RemoteNewsApiSyncService.isApiTransport(it.transport) }
+                    .associate { source ->
+                        source.id to remoteNewsIncrementalUi(
+                            state = syncStateRepo.find(source.id),
+                            sourceEnabled = source.enabled == 1L,
+                            currentSide = isCurrentSyncSide(source.id),
+                        )
+                    },
+            )
+        }
     }
 
     private fun observeSyncWork(sourceId: Long) {
         val key = remoteNewsSyncUniqueKey(sourceId)
         if (!observedSyncKeys.add(key)) return
-        viewModelScope.launch {
-            asyncTaskRepo.observeLatestByUniqueKey(key).collect { task ->
-                val workUi = task?.let(::remoteNewsSyncWorkFromAsyncTask)
-                applySyncWorkState(sourceId, workUi)
-                if (workUi?.state in remoteNewsFinishedWorkStates) load()
-            }
-        }
+        observeTask(sourceId, asyncTaskRepo.observeLatestByUniqueKey(key))
     }
 
     /** A source added on this screen must be observed at once; a new id was never subscribed before. */
@@ -831,15 +839,23 @@ class RemoteNewsSettingsViewModel(
         viewModelScope.launch {
             historyRepo.observe(sourceId).collect { stored ->
                 val ui = remoteNewsHistoryUi(stored)
-                _state.update { current -> current.copy(historyBySourceId = current.historyBySourceId + (sourceId to ui)) }
+                _state.update { current ->
+                    current.updateSync { sync ->
+                        sync.copy(historyBySourceId = sync.historyBySourceId + (sourceId to ui))
+                    }
+                }
             }
         }
     }
 
     private fun observeExactSyncTask(sourceId: Long, taskId: Long) {
         if (!observedTaskIds.add(taskId)) return
+        observeTask(sourceId, asyncTaskRepo.observeTaskById(taskId))
+    }
+
+    private fun observeTask(sourceId: Long, tasks: Flow<Async_task?>) {
         viewModelScope.launch {
-            asyncTaskRepo.observeTaskById(taskId).collect { task ->
+            tasks.collect { task ->
                 val workUi = task?.let(::remoteNewsSyncWorkFromAsyncTask)
                 applySyncWorkState(sourceId, workUi)
                 if (workUi?.state in remoteNewsFinishedWorkStates) load()
@@ -955,7 +971,7 @@ internal fun remoteNewsSyncUniqueKey(sourceId: Long): String =
     "remote_article_sync:source:$sourceId"
 
 internal fun remoteNewsHasActiveSync(state: RemoteNewsSettingsState): Boolean =
-    state.syncingSourceId != null || state.syncWorkBySourceId.values.any { it.active }
+    state.sync.active
 
 internal fun remoteNewsDuplicateSyncMessage(): String =
     "远程新闻同步任务正在执行，请稍后再试"
@@ -965,31 +981,17 @@ internal fun remoteNewsApplySyncWorkState(
     sourceId: Long,
     workUi: RemoteNewsSyncWorkUi?,
 ): RemoteNewsSettingsState {
-    val currentWork = state.syncWorkBySourceId[sourceId]
-    val staleFinishedTask = workUi?.state in remoteNewsFinishedWorkStates &&
-        currentWork?.active == true &&
-        when {
-            currentWork.taskId == null -> true
-            currentWork.taskId != workUi?.taskId -> true
-            currentWork.createdAt != null && workUi?.createdAt != null -> workUi.createdAt < currentWork.createdAt
-            else -> false
-        }
-    val nextMap = when {
-        workUi == null && currentWork?.active == true -> state.syncWorkBySourceId
-        workUi == null -> state.syncWorkBySourceId - sourceId
-        staleFinishedTask -> state.syncWorkBySourceId
-        workUi.state in remoteNewsFinishedWorkStates -> state.syncWorkBySourceId - sourceId
-        else -> state.syncWorkBySourceId + (sourceId to workUi)
-    }
-    val nextWork = nextMap[sourceId]
-    return state.copy(
-        syncWorkBySourceId = nextMap,
-        syncingSourceId = when {
-            nextWork?.active == true -> sourceId
-            state.syncingSourceId == sourceId -> null
-            else -> state.syncingSourceId
-        },
+    val sync = state.sync
+    val nextMap = nextSettingsSyncWorkMap(
+        current = sync.workBySourceId,
+        sourceId = sourceId,
+        incoming = workUi,
+        finishedStates = remoteNewsFinishedWorkStates,
     )
+    return state.withSync(sync.copy(
+        workBySourceId = nextMap,
+        syncingSourceId = nextSettingsSyncingSourceId(sync.syncingSourceId, sourceId, nextMap),
+    ))
 }
 
 private fun remoteNewsQueuedSyncWork(): RemoteNewsSyncWorkUi =
@@ -1045,18 +1047,18 @@ data class RemoteNewsSummaryMetric(
 
 fun remoteNewsSummaryMetrics(state: RemoteNewsSettingsState): List<RemoteNewsSummaryMetric> = listOf(
     RemoteNewsSummaryMetric(state.sources.size.toString(), "已连接来源"),
-    RemoteNewsSummaryMetric(state.syncedArticleCount.coerceAtLeast(0).toString(), "一共同步"),
+    RemoteNewsSummaryMetric(state.sync.syncedArticleCount.coerceAtLeast(0).toString(), "一共同步"),
 )
 
 fun remoteNewsSummarySubtitle(state: RemoteNewsSettingsState): String =
     if (state.sources.isEmpty()) {
         "尚未连接远程新闻源"
     } else {
-        "已同步 ${state.syncedArticleCount.coerceAtLeast(0)} 篇远程文章"
+        "已同步 ${state.sync.syncedArticleCount.coerceAtLeast(0)} 篇远程文章"
     }
 
 fun remoteNewsSourceSyncedCountText(source: Remote_news_source, state: RemoteNewsSettingsState): String =
-    "一共同步 ${state.syncedArticleCountBySourceId[source.id]?.coerceAtLeast(0) ?: 0} 条"
+    "一共同步 ${state.sync.syncedArticleCountBySourceId[source.id]?.coerceAtLeast(0) ?: 0} 条"
 
 /** Compact, per-subscription view of the older-document walk. Unknown totals never become a percentage. */
 data class RemoteNewsHistoryUi(

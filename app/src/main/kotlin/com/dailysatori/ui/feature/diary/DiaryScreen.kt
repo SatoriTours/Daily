@@ -119,6 +119,18 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
     var editingTag by remember { mutableStateOf<String?>(null) }
     var continuationRootId by rememberSaveable { mutableStateOf<Long?>(null) }
     var continuationReplyId by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun openEditor(
+        rootId: Long? = null,
+        replyId: Long? = null,
+        diaryId: Long? = null,
+        tag: String? = null,
+    ) {
+        continuationRootId = rootId
+        continuationReplyId = replyId
+        editingId = diaryId
+        editingTag = tag
+        showEditor = true
+    }
     val prepareIdeaCapture: (Diary) -> Unit = { diary ->
         viewModel.viewModelScope.launch {
             val rootId = diary.parent_diary_id ?: diary.id
@@ -219,35 +231,26 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             viewModel.setError("需要麦克风和通知权限才能开始语音日记")
         }
     }
+    fun missingVoicePermissions(): List<String> = buildList {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val requestVoicePermissions: () -> Unit = {
         pendingVoiceAction = PendingVoiceRecordingAction.NewDiary
-        val missingPermissions = buildList {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
+        val missingPermissions = missingVoicePermissions()
         if (missingPermissions.isEmpty()) startVoiceDiaryIfNotificationsVisible()
         else permissionLauncher.launch(missingPermissions.toTypedArray())
     }
     val requestContinuationVoicePermissions: (Long, Long?, DiaryContinuationDraftSnapshot?) -> Unit = { rootId, existingReplyId, draft ->
         pendingVoiceAction = PendingVoiceRecordingAction.Continuation(rootId, existingReplyId, draft)
-        val missingPermissions = buildList {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
+        val missingPermissions = missingVoicePermissions()
         if (missingPermissions.isEmpty()) {
             startContinuationVoiceIfNotificationsVisible(rootId, existingReplyId, draft)
         } else {
@@ -310,11 +313,11 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             return@LaunchedEffect
         }
         val target = resolveDiaryEditorRouteTarget(requestedDiary)
-        continuationRootId = target.continuationRootId
-        continuationReplyId = target.continuationReplyId
-        editingId = target.editingDiary?.id
-        editingTag = null
-        showEditor = true
+        openEditor(
+            rootId = target.continuationRootId,
+            replyId = target.continuationReplyId,
+            diaryId = target.editingDiary?.id,
+        )
         DiaryRecordingOpenRequest.consume(diaryId)
     }
 
@@ -412,31 +415,13 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                                 .map(tagState.vocabulary::canonical).distinct().joinToString(",")),
                             nowMillis = nowMillis,
                             attachments = state.attachmentsByDiary[diary.id].orEmpty(),
-                            onEdit = {
-                                continuationRootId = null
-                                continuationReplyId = null
-                                editingTag = null
-                                editingId = diary.id
-                                showEditor = true
-                            },
+                            onEdit = { openEditor(diaryId = diary.id) },
                             onDelete = { showDeleteDialog = diary },
                             onRetryTranscription = viewModel::retryTranscription,
-                            onTagClick = { tag ->
-                                continuationRootId = null
-                                continuationReplyId = null
-                                editingId = diary.id
-                                editingTag = tag
-                                showEditor = true
-                            },
+                            onTagClick = { tag -> openEditor(diaryId = diary.id, tag = tag) },
                             onCaptureIdea = { prepareIdeaCapture(diary) },
                             threadOverview = state.threadOverviews[diary.id],
-                            onContinue = {
-                                continuationRootId = diary.id
-                                continuationReplyId = null
-                                editingId = null
-                                editingTag = null
-                                showEditor = true
-                            },
+                            onContinue = { openEditor(rootId = diary.id) },
                             onOpenThread = { viewModel.openThread(diary.id) },
                         )
                     }
@@ -453,21 +438,21 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                             val diary = state.diaries.firstOrNull { it.id == id }
                             if (diary != null) {
                                 val target = resolveDiaryEditorRouteTarget(diary)
-                                continuationRootId = target.continuationRootId
-                                continuationReplyId = target.continuationReplyId
-                                editingId = target.editingDiary?.id
-                                editingTag = null
-                                showEditor = true
+                                openEditor(
+                                    rootId = target.continuationRootId,
+                                    replyId = target.continuationReplyId,
+                                    diaryId = target.editingDiary?.id,
+                                )
                             } else {
                                 viewModel.viewModelScope.launch {
                                     val fetched = viewModel.getDiaryById(id)
                                     if (fetched != null) {
                                         val target = resolveDiaryEditorRouteTarget(fetched)
-                                        continuationRootId = target.continuationRootId
-                                        continuationReplyId = target.continuationReplyId
-                                        editingId = target.editingDiary?.id
-                                        editingTag = null
-                                        showEditor = true
+                                        openEditor(
+                                            rootId = target.continuationRootId,
+                                            replyId = target.continuationReplyId,
+                                            diaryId = target.editingDiary?.id,
+                                        )
                                     }
                                 }
                             }
@@ -482,11 +467,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
                 onExpand = { dockEvent(DiaryDockEvent.Expand) },
                 onAdd = {
                     dockEvent(DiaryDockEvent.ActionSelected)
-                    continuationRootId = null
-                    continuationReplyId = null
-                    editingId = null
-                    editingTag = null
-                    showEditor = true
+                    openEditor()
                 },
                 onRecord = {
                     dockEvent(DiaryDockEvent.ActionSelected)
@@ -660,11 +641,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             onContinue = {
                 val rootId = snapshot.root.id
                 viewModel.closeThread()
-                continuationRootId = rootId
-                continuationReplyId = null
-                editingId = null
-                editingTag = null
-                showEditor = true
+                openEditor(rootId = rootId)
             },
             onVoiceContinue = {
                 val rootId = snapshot.root.id
@@ -674,11 +651,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             onEditOriginal = {
                 val root = snapshot.root
                 viewModel.closeThread()
-                continuationRootId = null
-                continuationReplyId = null
-                editingTag = null
-                editingId = root.id
-                showEditor = true
+                openEditor(diaryId = root.id)
             },
             onRetrySummary = {
                 viewModel.retryThreadSummary(snapshot.root.id)

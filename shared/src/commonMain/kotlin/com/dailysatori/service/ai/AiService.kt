@@ -437,15 +437,6 @@ fun parseOpenAiStreamingContentChunk(line: String): String? {
     }.getOrNull()
 }
 
-private fun buildOpenAiStreamingResponse(content: String): JsonObject = buildJsonObject {
-    put("choices", JsonArray(listOf(buildJsonObject {
-        put("message", buildJsonObject {
-            put("role", JsonPrimitive("assistant"))
-            put("content", JsonPrimitive(content))
-        })
-    })))
-}
-
 private val streamingJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
 fun buildOpenAiTextCompletionMessages(prompt: String, systemPrompt: String?): List<JsonObject> = buildList {

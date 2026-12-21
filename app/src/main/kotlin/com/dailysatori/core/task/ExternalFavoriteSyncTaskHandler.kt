@@ -2,7 +2,6 @@ package com.dailysatori.core.task
 
 import com.dailysatori.core.worker.ArticleProcessingScheduler
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
-import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
@@ -25,23 +24,22 @@ data class ExternalFavoriteSyncTaskPayload(
     val historyBatch: Boolean = false,
 )
 
-class ExternalFavoriteSyncTaskHandler(
+internal class ExternalFavoriteSyncTaskHandler(
     private val syncService: FavoriteSyncService,
     private val articleProcessingScheduler: ArticleProcessingScheduler,
     private val syncScheduler: ExternalFavoriteSyncScheduler,
-) : AsyncTaskHandler {
+) : JsonAsyncTaskHandler<ExternalFavoriteSyncTaskPayload>({ decodeTaskPayload(it) }) {
     override val type: String = TYPE
 
-    override suspend fun execute(
+    override fun invalidPayload() =
+        AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "外部收藏同步任务参数无效")
+
+    override suspend fun executeDecoded(
         taskId: Long,
-        payloadJson: String,
+        payload: ExternalFavoriteSyncTaskPayload,
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val payload = runCatching { Json.decodeFromString<ExternalFavoriteSyncTaskPayload>(payloadJson) }
-            .getOrElse {
-                return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "外部收藏同步任务参数无效")
-            }
         val mode = FavoriteSyncMode.entries.firstOrNull { it.name == payload.mode }
             ?: return AsyncTaskExecutionResult.PermanentFailure("invalid_mode", "外部收藏同步模式无效")
         if (payload.sourceId <= 0L) {

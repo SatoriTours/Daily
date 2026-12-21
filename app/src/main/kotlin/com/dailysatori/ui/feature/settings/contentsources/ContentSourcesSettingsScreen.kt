@@ -36,7 +36,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -72,6 +71,7 @@ import com.dailysatori.ui.component.appbar.PageAction
 import com.dailysatori.ui.component.settings.SettingsActionRow
 import com.dailysatori.ui.component.settings.SettingsCard
 import com.dailysatori.ui.component.settings.SettingsScaffold
+import com.dailysatori.ui.component.settings.SettingsTextField
 import com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsScreen
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
@@ -960,12 +960,10 @@ private fun RenameSourceDialog(
         tonalElevation = 0.dp,
         title = { Text(i18n.t("content_sources.rename_title"), style = MaterialTheme.typography.titleMedium) },
         text = {
-            OutlinedTextField(
+            SettingsTextField(
                 value = draft,
                 onValueChange = { draft = it },
                 label = { Text(i18n.t("content_sources.rename_label")) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
             )
         },
         confirmButton = {

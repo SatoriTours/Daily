@@ -84,6 +84,7 @@ import com.dailysatori.service.skill.SkillRegistry
 import com.dailysatori.service.unifiednews.UnifiedNewsSummaryService
 import com.dailysatori.service.weekly.WeeklySummaryService
 import org.koin.core.module.Module
+import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
 val sharedModule: Module = module {
@@ -162,8 +163,10 @@ val sharedModule: Module = module {
     single { RemoteNewsService(get()) }
     single { CrayfishNewsService(get()) }
     single { FavoriteSourceLocks() }
-    single { XFavoritesRssReader(RemoteNewsService(createHttpClient(followRedirects = false))) }
-    single { GitHubStarsRssReader(RemoteNewsService(createHttpClient(followRedirects = false))) }
+    single(named("rssHttpClient")) { createHttpClient(followRedirects = false) }
+    single(named("rssRemoteNewsService")) { RemoteNewsService(get(named("rssHttpClient"))) }
+    single { XFavoritesRssReader(get(named("rssRemoteNewsService"))) }
+    single { GitHubStarsRssReader(get(named("rssRemoteNewsService"))) }
     single { XBookmarksConnector(get(), sourceRepository = get(), rssReader = get(), sourceLocks = get()) }
     single {
         XFavoritesRssSourceService(

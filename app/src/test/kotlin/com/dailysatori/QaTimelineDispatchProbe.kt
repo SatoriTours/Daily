@@ -89,10 +89,10 @@ class QaTimelineDispatchProbe {
                 isAccessible = true
             }.invoke(activity, Intent(Intent.ACTION_VIEW, uri))
             withTimeout(4_000) {
-                while (vm.state.value.timelineAccount != "@fixture" ||
+                while (vm.state.value.editor.timelineAccount != "@fixture" ||
                     tasks.getLatestByUniqueKey("remote_article_sync:source:" + favoriteId) == null) delay(15)
             }
-            assertEquals(favoriteId, vm.state.value.editingId, "remote and bookmarks IDs deliberately collide")
+            assertEquals(favoriteId, vm.state.value.editor.editingId, "remote and bookmarks IDs deliberately collide")
             val accidental = withTimeoutOrNull(1_800) {
                 while (true) {
                     val job = tasks.getLatestByUniqueKey(externalFavoriteSyncUniqueKey(favoriteId, "sync"))

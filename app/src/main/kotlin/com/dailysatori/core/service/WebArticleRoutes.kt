@@ -40,21 +40,7 @@ internal fun Route.setupArticleRoutes() {
             }
             val total = if (favorites) repo.countFavorites() else repo.count()
             call.respondText(respondOk(buildJsonObject {
-                put("items", JsonArray(
-                    articles.map { a -> buildJsonObject {
-                        put("id", JsonPrimitive(a.id))
-                        put("title", JsonPrimitive(a.title ?: ""))
-                        put("url", JsonPrimitive(a.url ?: ""))
-                        put("coverImage", JsonPrimitive(articleCoverUrl(a.cover_image, a.cover_image_url)))
-                        put("aiTitle", JsonPrimitive(a.ai_title ?: ""))
-                        put("aiContent", JsonPrimitive(a.ai_content ?: ""))
-                        put("isFavorite", JsonPrimitive((a.is_favorite ?: 0) > 0))
-                        put("status", JsonPrimitive(a.status ?: ""))
-                        put("createdAt", JsonPrimitive(a.created_at))
-                        put("updatedAt", JsonPrimitive(a.updated_at))
-                        put("version", JsonPrimitive(webVersion(a)))
-                    }}
-                ))
+                put("items", JsonArray(articles.map(::articleListItem)))
                 put("pagination", buildJsonObject {
                     put("page", JsonPrimitive(page))
                     put("pageSize", JsonPrimitive(limit))
@@ -71,21 +57,7 @@ internal fun Route.setupArticleRoutes() {
             val matches = repo.searchSync(query).filter { call.request.queryParameters["favorites"] != "true" || (it.is_favorite ?: 0L) > 0L }
             val results = matches.drop((page - 1) * 20).take(20)
             call.respondText(respondOk(buildJsonObject {
-                put("items", JsonArray(
-                    results.map { a -> buildJsonObject {
-                        put("id", JsonPrimitive(a.id))
-                        put("title", JsonPrimitive(a.title ?: ""))
-                        put("url", JsonPrimitive(a.url ?: ""))
-                        put("coverImage", JsonPrimitive(articleCoverUrl(a.cover_image, a.cover_image_url)))
-                        put("aiTitle", JsonPrimitive(a.ai_title ?: ""))
-                        put("aiContent", JsonPrimitive(a.ai_content ?: ""))
-                        put("isFavorite", JsonPrimitive((a.is_favorite ?: 0) > 0))
-                        put("status", JsonPrimitive(a.status ?: ""))
-                        put("createdAt", JsonPrimitive(a.created_at))
-                        put("updatedAt", JsonPrimitive(a.updated_at))
-                        put("version", JsonPrimitive(webVersion(a)))
-                    }}
-                ))
+                put("items", JsonArray(results.map(::articleListItem)))
                 put("pagination", webPagination(page, matches.size))
             }), ContentType.Application.Json)
         }
@@ -93,40 +65,11 @@ internal fun Route.setupArticleRoutes() {
         get("/{id}") {
             val repo = get<ArticleRepository>(ArticleRepository::class.java)
             val id = call.parameters["id"]?.toLongOrNull() ?: 0L
-            val a = repo.getById(id)
-            if (a != null) {
-                val aiView = articleAiView(a)
-                val aiSummary = aiView?.summary?.takeIf { it.isNotBlank() }
-                val aiTranslation = aiView?.translation?.takeIf { it.isNotBlank() }
-                val remoteNews = a.source_type == ArticleRepository.SOURCE_REMOTE_NEWS
-                call.respondText(respondOk(buildJsonObject {
-                    put("id", JsonPrimitive(a.id))
-                    put("title", JsonPrimitive(a.title ?: ""))
-                    put("url", JsonPrimitive(a.url ?: ""))
-                    // Remote news keeps the smart-reading result authoritative while staying backward compatible.
-                    put("aiContent", JsonPrimitive(if (remoteNews) aiSummary ?: a.ai_content.orEmpty() else a.ai_content.orEmpty()))
-                    put("aiMarkdownContent",
-                        JsonPrimitive(if (remoteNews) aiTranslation ?: a.ai_markdown_content.orEmpty() else a.ai_markdown_content.orEmpty()))
-                    put("articleAiSummary", JsonPrimitive(aiSummary.orEmpty()))
-                    put("articleAiTranslation", JsonPrimitive(aiTranslation.orEmpty()))
-                    put("originalMarkdownContent", JsonPrimitive(a.original_markdown_content ?: ""))
-                    put("sourceType", JsonPrimitive(a.source_type))
-                    put("aiTitle", JsonPrimitive(a.ai_title ?: ""))
-                    put("coverImage", JsonPrimitive(articleCoverUrl(a.cover_image, a.cover_image_url)))
-                    put("isFavorite", JsonPrimitive((a.is_favorite ?: 0) > 0))
-                    put("comment", JsonPrimitive(a.comment ?: ""))
-                    put("status", JsonPrimitive(a.status ?: ""))
-                    put("createdAt", JsonPrimitive(a.created_at))
-                    put("updatedAt", JsonPrimitive(a.updated_at))
-                        put("version", JsonPrimitive(webVersion(a)))
-                }), ContentType.Application.Json)
-            } else {
-                call.respondText(respondFail("Not found"), ContentType.Application.Json, HttpStatusCode.NotFound)
-            }
+            call.respondEntityOrNotFound(id, repo::getById, ::articleDetailJson)
         }
 
         post {
-            try {
+            call.tryWebRequest {
                 val body = call.receive<JsonObject>()
                 val url = body.stringValue("url").trim()
                 if (url.isBlank()) {
@@ -136,25 +79,23 @@ internal fun Route.setupArticleRoutes() {
                 val repo = get<ArticleRepository>(ArticleRepository::class.java)
                 val existing = repo.getByUrl(url)
                 if (existing != null) {
-                    call.respondText(respondOk(buildJsonObject {
+                    call.respondWebOk(buildJsonObject {
                         put("id", JsonPrimitive(existing.id))
                         put("queued", JsonPrimitive(false))
                         put("existing", JsonPrimitive(true))
-                    }), ContentType.Application.Json)
+                    })
                     return@post
                 }
                 get<ArticleProcessingScheduler>(ArticleProcessingScheduler::class.java).enqueueSave(url)
-                call.respondText(respondOk(buildJsonObject {
+                call.respondWebOk(buildJsonObject {
                     put("queued", JsonPrimitive(true))
                     put("existing", JsonPrimitive(false))
-                }), ContentType.Application.Json, HttpStatusCode.Accepted)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "Invalid request"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                }, HttpStatusCode.Accepted)
             }
         }
 
         put("/{id}") {
-            try {
+            call.tryWebRequest {
                 val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                 val repo = get<ArticleRepository>(ArticleRepository::class.java)
                 val article = repo.getById(id)
@@ -169,9 +110,7 @@ internal fun Route.setupArticleRoutes() {
                     body.optionalStringValue("comment", article.comment),
                 )
                 if (!saved) { call.editConflict(); return@put }
-                call.respondText(respondOk(articleSummary(repo.getById(id)!!)), ContentType.Application.Json)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "Invalid request"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                call.respondWebOk(articleSummary(repo.getById(id)!!))
             }
         }
 
@@ -183,7 +122,7 @@ internal fun Route.setupArticleRoutes() {
                 return@post
             }
             repo.toggleFavorite(id)
-            call.respondText(respondOk(articleSummary(repo.getById(id)!!)), ContentType.Application.Json)
+            call.respondWebOk(articleSummary(repo.getById(id)!!))
         }
 
         post("/{id}/reprocess") {
@@ -199,20 +138,61 @@ internal fun Route.setupArticleRoutes() {
                 call.respondText(respondFail("未配置文章 AI"), ContentType.Application.Json, HttpStatusCode.Conflict)
                 return@post
             }
-            call.respondText(respondOk(buildJsonObject { put("queued", JsonPrimitive(true)) }), ContentType.Application.Json)
+            call.respondWebOk(buildJsonObject { put("queued", JsonPrimitive(true)) })
         }
 
         delete("/{id}") {
             val repo = get<ArticleRepository>(ArticleRepository::class.java)
             val id = call.parameters["id"]?.toLongOrNull() ?: 0L
             repo.delete(id)
-            call.respondText(respondOk(), ContentType.Application.Json)
+            call.respondWebOk()
         }
     }
 }
 
 private fun articleCoverUrl(localPath: String?, remoteUrl: String?): String =
     fileUrl(localPath?.takeIf { it.isNotBlank() } ?: remoteUrl)
+
+private fun articleListItem(a: com.dailysatori.shared.db.Article): JsonObject = buildJsonObject {
+    put("id", JsonPrimitive(a.id))
+    put("title", JsonPrimitive(a.title.orEmpty()))
+    put("url", JsonPrimitive(a.url.orEmpty()))
+    put("coverImage", JsonPrimitive(articleCoverUrl(a.cover_image, a.cover_image_url)))
+    put("aiTitle", JsonPrimitive(a.ai_title.orEmpty()))
+    put("aiContent", JsonPrimitive(a.ai_content.orEmpty()))
+    put("isFavorite", JsonPrimitive((a.is_favorite ?: 0) > 0))
+    put("status", JsonPrimitive(a.status.orEmpty()))
+    put("createdAt", JsonPrimitive(a.created_at))
+    put("updatedAt", JsonPrimitive(a.updated_at))
+    put("version", JsonPrimitive(webVersion(a)))
+}
+
+private fun articleDetailJson(a: com.dailysatori.shared.db.Article): JsonObject {
+    val aiView = articleAiView(a)
+    val aiSummary = aiView?.summary?.takeIf { it.isNotBlank() }
+    val aiTranslation = aiView?.translation?.takeIf { it.isNotBlank() }
+    val remoteNews = a.source_type == ArticleRepository.SOURCE_REMOTE_NEWS
+    return buildJsonObject {
+        put("id", JsonPrimitive(a.id))
+        put("title", JsonPrimitive(a.title.orEmpty()))
+        put("url", JsonPrimitive(a.url.orEmpty()))
+        // Remote news keeps the smart-reading result authoritative while staying backward compatible.
+        put("aiContent", JsonPrimitive(if (remoteNews) aiSummary ?: a.ai_content.orEmpty() else a.ai_content.orEmpty()))
+        put("aiMarkdownContent", JsonPrimitive(if (remoteNews) aiTranslation ?: a.ai_markdown_content.orEmpty() else a.ai_markdown_content.orEmpty()))
+        put("articleAiSummary", JsonPrimitive(aiSummary.orEmpty()))
+        put("articleAiTranslation", JsonPrimitive(aiTranslation.orEmpty()))
+        put("originalMarkdownContent", JsonPrimitive(a.original_markdown_content.orEmpty()))
+        put("sourceType", JsonPrimitive(a.source_type))
+        put("aiTitle", JsonPrimitive(a.ai_title.orEmpty()))
+        put("coverImage", JsonPrimitive(articleCoverUrl(a.cover_image, a.cover_image_url)))
+        put("isFavorite", JsonPrimitive((a.is_favorite ?: 0) > 0))
+        put("comment", JsonPrimitive(a.comment.orEmpty()))
+        put("status", JsonPrimitive(a.status.orEmpty()))
+        put("createdAt", JsonPrimitive(a.created_at))
+        put("updatedAt", JsonPrimitive(a.updated_at))
+        put("version", JsonPrimitive(webVersion(a)))
+    }
+}
 
 /** Smart-reading results are optional: an unregistered repository must not break the article API. */
 private fun articleAiView(article: com.dailysatori.shared.db.Article): com.dailysatori.data.repository.ArticleAiView? =

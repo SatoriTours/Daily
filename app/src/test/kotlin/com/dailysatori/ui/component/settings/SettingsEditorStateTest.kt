@@ -5,6 +5,7 @@ import com.dailysatori.service.diary.speechSettingsProviders
 import com.dailysatori.ui.feature.aiconfig.AiConfigDraft
 import com.dailysatori.ui.feature.aiconfig.AiConfigEditState
 import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsDraft
+import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsEditorState
 import com.dailysatori.ui.feature.settings.remotenews.RemoteNewsSettingsState
 import com.dailysatori.ui.feature.settings.speech.SpeechSettingsState
 import kotlin.test.*
@@ -35,15 +36,20 @@ class SettingsEditorStateTest {
     }
 
     @Test fun remoteNewsChecksAllEditableFieldsAndBlocksActionsDuringWork() {
-        val saved = RemoteNewsSettingsState(isEditing = true, name = "Source", baseUrl = "https://example.com",
-            legacyApiToken = "saved-key", savedDraft = RemoteNewsDraft("Source", "https://example.com", true))
-        assertFalse(saved.hasChanges)
-        assertTrue(saved.copy(name = "New source").hasChanges)
-        assertTrue(saved.copy(baseUrl = "https://other.example.com").hasChanges)
+        val saved = RemoteNewsSettingsState(editor = RemoteNewsEditorState(
+            isEditing = true,
+            name = "Source",
+            baseUrl = "https://example.com",
+            legacyApiToken = "saved-key",
+            savedDraft = RemoteNewsDraft("Source", "https://example.com", true),
+        ))
+        assertFalse(saved.editor.hasChanges)
+        assertTrue(saved.copy(editor = saved.editor.copy(name = "New source")).editor.hasChanges)
+        assertTrue(saved.copy(editor = saved.editor.copy(baseUrl = "https://other.example.com")).editor.hasChanges)
         // The legacy token is kept for private feeds but is no longer an editable form field.
-        assertFalse(saved.copy(legacyApiToken = "new-key").hasChanges)
-        assertTrue(saved.copy(enabled = false).hasChanges)
-        assertFalse(saved.copy(isEditing = false, name = "New source").hasChanges)
+        assertFalse(saved.copy(editor = saved.editor.copy(legacyApiToken = "new-key")).editor.hasChanges)
+        assertTrue(saved.copy(editor = saved.editor.copy(enabled = false)).editor.hasChanges)
+        assertFalse(saved.copy(editor = saved.editor.copy(isEditing = false, name = "New source")).editor.hasChanges)
         val scenarios = listOf(
             Triple(false, false, false) to false,
             Triple(true, false, false) to true,
@@ -55,8 +61,11 @@ class SettingsEditorStateTest {
             Triple(true, true, true) to true,
         )
         scenarios.forEach { (flags, expectedBusy) ->
-            assertEquals(expectedBusy, saved.copy(isSaving = flags.first, isTesting = flags.second,
-                isDeleting = flags.third).busy, "saving/testing/deleting=$flags")
+            assertEquals(expectedBusy, saved.copy(editor = saved.editor.copy(
+                isSaving = flags.first,
+                isTesting = flags.second,
+                isDeleting = flags.third,
+            )).editor.busy, "saving/testing/deleting=$flags")
         }
     }
 }

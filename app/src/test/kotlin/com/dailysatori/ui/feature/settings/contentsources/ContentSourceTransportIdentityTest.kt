@@ -72,9 +72,9 @@ class ContentSourceTransportIdentityTest {
                 val vm = newsViewModel(db)
                 vm.openEdit(assertNotNull(news.getById(id)))
 
-                assertFalse(vm.state.value.apiOptionAvailable, "the stored source is RSS-only")
+                assertFalse(vm.state.value.editor.apiOptionAvailable, "the stored source is RSS-only")
                 vm.updateTransport(REMOTE_NEWS_TRANSPORT_API)
-                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, vm.state.value.transport)
+                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, vm.state.value.editor.transport)
             }
         } finally {
             Dispatchers.resetMain()
@@ -97,8 +97,8 @@ class ContentSourceTransportIdentityTest {
                 val vm = newsViewModel(db)
                 vm.openEdit(assertNotNull(news.getById(id)))
 
-                assertTrue(vm.state.value.apiOptionAvailable, "a documented news service keeps the API")
-                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, vm.state.value.transport)
+                assertTrue(vm.state.value.editor.apiOptionAvailable, "a documented news service keeps the API")
+                assertEquals(REMOTE_NEWS_TRANSPORT_RSS, vm.state.value.editor.transport)
             }
         } finally {
             Dispatchers.resetMain()
@@ -118,7 +118,7 @@ class ContentSourceTransportIdentityTest {
                 val vm = newsViewModel(db)
                 vm.openEdit(assertNotNull(news.getById(id)))
 
-                assertTrue(vm.state.value.apiOptionAvailable, "old data is never narrowed by a URL guess")
+                assertTrue(vm.state.value.editor.apiOptionAvailable, "old data is never narrowed by a URL guess")
             }
         } finally {
             Dispatchers.resetMain()

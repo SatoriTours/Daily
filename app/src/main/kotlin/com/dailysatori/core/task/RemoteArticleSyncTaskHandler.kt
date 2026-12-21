@@ -5,7 +5,6 @@ import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
 import com.dailysatori.service.asynctask.AsyncTaskExecutionLease
-import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.diagnostics.DiagnosticCode
 import com.dailysatori.service.diagnostics.DiagnosticLog
@@ -40,7 +39,7 @@ data class RemoteArticleSyncTaskPayload(
     val sourceId: Long? = null,
 )
 
-class RemoteArticleSyncTaskHandler(
+internal class RemoteArticleSyncTaskHandler(
     private val sourceRepo: RemoteNewsSourceRepository,
     private val remoteNewsService: RemoteNewsService,
     private val remoteFeedSyncService: RemoteFeedSourceSyncService,
@@ -58,19 +57,18 @@ class RemoteArticleSyncTaskHandler(
     /** The personal X timeline: its own endpoint and its own credential, never the generic news API. */
     private val xTimelineSyncService: com.dailysatori.service.remotenews.XTimelineSyncService? = null,
     private val onRssSuccess: ((Remote_news_source, Long) -> Unit)? = null,
-) : AsyncTaskHandler {
+) : JsonAsyncTaskHandler<RemoteArticleSyncTaskPayload>({ decodeTaskPayload(it) }) {
     override val type: String = TYPE
 
-    override suspend fun execute(
+    override fun invalidPayload() =
+        AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "远程文章同步任务参数无效")
+
+    override suspend fun executeDecoded(
         taskId: Long,
-        payloadJson: String,
+        payload: RemoteArticleSyncTaskPayload,
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val payload = runCatching { Json.decodeFromString<RemoteArticleSyncTaskPayload>(payloadJson) }
-            .getOrElse {
-                return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "远程文章同步任务参数无效")
-            }
         val sources = (payload.sourceId?.let { sourceId ->
             sourceRepo.getById(sourceId)?.takeIf { it.enabled == 1L }?.let(::listOf).orEmpty()
         } ?: sourceRepo.getEnabled()).filter { source ->
@@ -97,11 +95,9 @@ class RemoteArticleSyncTaskHandler(
         val timelineContinuations = mutableListOf<Long>()
         var gapSources = 0
         val failures = mutableListOf<String>()
-        // Sources whose first-import history stored pages and can continue in another bounded round.
         val historyContinuations = mutableListOf<Long>()
         var historyPendingSources = 0
         var historyTransientSources = 0
-        // Sources whose stored work cannot advance without a user or publisher change.
         var permanentSources = 0
 
         val total = runSources.size.toLong()
@@ -166,29 +162,29 @@ class RemoteArticleSyncTaskHandler(
                         skipped += fetched.skipped
                         failures += fetched.failures
                         if (fetched.failures.isNotEmpty()) syncStage("source_partial", source.id)
-                        if (fetched.transient) transientFailures += 1
-                        if (fetched.pendingCatchUp) pendingCatchUpSources += 1
-                        if (fetched.timelineRetry) timelineRetrySources += 1
-                        if (fetched.gap) gapSources += 1
-                        if (fetched.historyTransient) historyTransientSources += 1
-                        if (fetched.gapBlocked || fetched.historyOversize) permanentSources += 1
+                        if (fetched.transient) transientFailures++
+                        if (fetched.pendingCatchUp) pendingCatchUpSources++
+                        if (fetched.timelineRetry) timelineRetrySources++
+                        if (fetched.gap) gapSources++
+                        if (fetched.historyTransient) historyTransientSources++
+                        if (fetched.gapBlocked || fetched.historyOversize) permanentSources++
                     }
                     NewsSourceFetchShare.Merged -> {
                         syncStage("source_reused", source.id)
-                        successfulSources += 1
+                        successfulSources++
                     }
                     is NewsSourceFetchShare.Failed -> {
                         syncStage("source_failed", source.id)
-                        transientFailures += 1
+                        transientFailures++
                         failures += source.name + ": 同步失败，稍后重试"
                     }
                 }
-                if (continueHistory) historyPendingSources += 1
+                if (continueHistory) historyPendingSources++
                 if (!scheduledBatch) {
                     if (continueTimeline) timelineContinuations += source.id
                     if (continueHistory) historyContinuations += source.id
                 }
-                completed += 1
+                completed++
                 reporter.report(
                     current = completed,
                     total = total,

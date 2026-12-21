@@ -200,14 +200,10 @@ class ContentSourcesSettingsViewModel(
 
     fun setActiveSide(row: LogicalContentSource, side: ContentSourceLinkSide) {
         val linkId = row.linkId ?: return
-        viewModelScope.launch {
-            withContext(ioDispatcher) { linkService.setActiveSide(linkId, side) }
-            load()
-            showNotice(
-                if (side == ContentSourceLinkSide.REMOTE) "content_sources.notice.active_remote"
-                else "content_sources.notice.active_external",
-            )
-        }
+        launchMutation(
+            noticeKey = if (side == ContentSourceLinkSide.REMOTE) "content_sources.notice.active_remote"
+            else "content_sources.notice.active_external",
+        ) { linkService.setActiveSide(linkId, side) }
     }
 
     /**
@@ -314,14 +310,11 @@ class ContentSourcesSettingsViewModel(
     fun removePlatform(platformKey: String) {
         val service = hotNewsService ?: return
         val platform = HotNewsPlatform.entries.firstOrNull { it.key == platformKey } ?: return
-        viewModelScope.launch {
-            val removed = runCatching { withContext(ioDispatcher) { service.remove(platform) } }.isSuccess
-            load()
-            showNotice(
-                if (removed) "content_sources.notice.platform_removed" else "content_sources.notice.platform_failed",
-                platform.displayName.takeIf { removed },
-            )
-        }
+        launchResultMutation(
+            successKey = "content_sources.notice.platform_removed",
+            failureKey = "content_sources.notice.platform_failed",
+            successArg = platform.displayName,
+        ) { service.remove(platform) }
     }
 
     /** The label is only a display name: it never takes part in identifying the source. */
@@ -329,14 +322,10 @@ class ContentSourcesSettingsViewModel(
         val service = hotNewsService ?: return
         val platform = HotNewsPlatform.entries.firstOrNull { it.key == platformKey } ?: return
         val trimmed = name.trim().takeIf { it.isNotBlank() } ?: return
-        viewModelScope.launch {
-            withContext(ioDispatcher) {
-                val config = service.preferences.value.source(platform)
-                // Renaming is a label change only: the stored way of reading the platform is kept.
-                service.configure(platform, config.enabled, config.feedUrl, trimmed, config.mode)
-            }
-            load()
-            showNotice("content_sources.notice.renamed")
+        launchMutation("content_sources.notice.renamed") {
+            val config = service.preferences.value.source(platform)
+            // Renaming is a label change only: the stored way of reading the platform is kept.
+            service.configure(platform, config.enabled, config.feedUrl, trimmed, config.mode)
         }
     }
 
@@ -352,13 +341,9 @@ class ContentSourcesSettingsViewModel(
      */
     fun rename(row: LogicalContentSource, name: String) {
         val trimmed = name.trim().takeIf { it.isNotBlank() } ?: return
-        viewModelScope.launch {
-            withContext(ioDispatcher) {
-                row.externalSourceId?.let { favoriteSourceRepo.rename(it, trimmed) }
-                row.remoteSourceId?.let { remoteNewsSourceRepo.rename(it, trimmed) }
-            }
-            load()
-            showNotice("content_sources.notice.renamed")
+        launchMutation("content_sources.notice.renamed") {
+            row.externalSourceId?.let { favoriteSourceRepo.rename(it, trimmed) }
+            row.remoteSourceId?.let { remoteNewsSourceRepo.rename(it, trimmed) }
         }
     }
 
@@ -367,24 +352,29 @@ class ContentSourcesSettingsViewModel(
      * are marked, and every stored article and favorite item stays; nothing is revived later.
      */
     fun remove(row: LogicalContentSource) {
-        viewModelScope.launch {
-            withContext(ioDispatcher) {
-                // One transaction: the association and both stored sides change together.
-                removalService.remove(row.externalSourceId, row.remoteSourceId)
-            }
-            load()
-            showNotice("content_sources.notice.removed")
+        launchMutation("content_sources.notice.removed") {
+            // One transaction: the association and both stored sides change together.
+            removalService.remove(row.externalSourceId, row.remoteSourceId)
         }
     }
 
     fun unlink(row: LogicalContentSource) {
         val linkId = row.linkId ?: return
-        viewModelScope.launch {
-            withContext(ioDispatcher) { linkRepo.unlink(linkId) }
-            load()
-            showNotice("content_sources.notice.unlinked")
-        }
+        launchMutation("content_sources.notice.unlinked") { linkRepo.unlink(linkId) }
     }
+
+    private fun launchMutation(noticeKey: String, block: suspend () -> Unit) = viewModelScope.launch {
+        withContext(ioDispatcher) { block() }
+        load()
+        showNotice(noticeKey)
+    }
+
+    private fun launchResultMutation(successKey: String, failureKey: String, successArg: String, block: suspend () -> Unit) =
+        viewModelScope.launch {
+            val success = runCatching { withContext(ioDispatcher) { block() } }.isSuccess
+            load()
+            showNotice(if (success) successKey else failureKey, successArg.takeIf { success })
+        }
 
     private fun buildState(): ContentSourcesSettingsState {
         val sources = registry.load()

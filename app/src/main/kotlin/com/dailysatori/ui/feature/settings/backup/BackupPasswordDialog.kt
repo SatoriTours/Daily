@@ -14,6 +14,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.ui.theme.*
+import com.dailysatori.ui.component.settings.SettingsTextField
 import org.koin.compose.koinInject
 
 @Composable
@@ -39,14 +40,12 @@ internal fun BackupPasswordDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
                 Text(description, style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(
+                SettingsTextField(
                     value = password,
                     onValueChange = { password = it },
-                    modifier = Modifier.fillMaxWidth(),
                     label = { Text(label) },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    singleLine = true,
                 )
             }
         },

@@ -137,9 +137,9 @@ class RemoteNewsIncrementalCardTest {
             val viewModel = newsViewModel(db)
             try {
                 val loaded = withTimeout(10_000) {
-                    viewModel.state.first { it.incrementalBySourceId.containsKey(remoteId) }
+                    viewModel.state.first { it.sync.incrementalBySourceId.containsKey(remoteId) }
                 }
-                val ui = assertNotNull(loaded.incrementalBySourceId[remoteId])
+                val ui = assertNotNull(loaded.sync.incrementalBySourceId[remoteId])
                 block(assertNotNull(news.getById(remoteId)), ui)
             } finally {
                 // No long-lived collector keeps the database open after this test.

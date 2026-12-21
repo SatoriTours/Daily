@@ -28,13 +28,14 @@ class PersistentArticleCoverScheduler(
     }
 }
 
-class ArticleCoverDownloadTaskHandler(private val parser: WebpageParserService) : AsyncTaskHandler {
+internal class ArticleCoverDownloadTaskHandler(private val parser: WebpageParserService) :
+    JsonAsyncTaskHandler<ArticleCoverPayload>({ decodeTaskPayload(it) }) {
     override val type = AsyncTaskType.article_cover_download.name
 
-    override suspend fun execute(taskId: Long, payloadJson: String, checkpointJson: String,
+    override fun invalidPayload() = AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "封面任务参数无效")
+
+    override suspend fun executeDecoded(taskId: Long, payload: ArticleCoverPayload, checkpointJson: String,
         reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult {
-        val payload = runCatching { Json.decodeFromString<ArticleCoverPayload>(payloadJson) }.getOrNull()
-            ?: return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "封面任务参数无效")
         if (payload.articleId <= 0) return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "文章编号无效")
         reporter.report(0, 1, "正在下载文章封面")
         parser.downloadArticleCover(payload.articleId)

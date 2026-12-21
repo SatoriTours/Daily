@@ -30,7 +30,7 @@ internal fun Route.setupNewsRoutes(enqueue: (Long) -> Unit) {
             val repo = get<UnifiedNewsSummaryRepository>(UnifiedNewsSummaryRepository::class.java)
             val summary = repo.getLatestSuccessful()
             if (summary == null) {
-                call.respondText(respondOk(buildJsonObject { put("summary", JsonPrimitive("")) }), ContentType.Application.Json)
+                call.respondWebOk(buildJsonObject { put("summary", JsonPrimitive("")) })
                 return@get
             }
             val sources = repo.getSources(summary.id)
@@ -60,7 +60,7 @@ internal fun Route.setupNewsRoutes(enqueue: (Long) -> Unit) {
             // Only this request's real task may answer; a historical terminal task is never reused.
             val taskId = submission.taskId
             if (taskId == null) {
-                call.respondText(respondFail("新闻汇总刷新任务创建失败"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                call.respondWebFail("新闻汇总刷新任务创建失败")
                 return@post
             }
             val completed = withTimeoutOrNull(NEWS_REFRESH_WAIT_MS) {
@@ -81,13 +81,11 @@ internal fun Route.setupNewsRoutes(enqueue: (Long) -> Unit) {
                 summaryStatus = summary?.status,
                 summaryError = summary?.error_message,
             )) {
-                is NewsRefreshOutcome.Completed -> call.respondText(respondOk(buildJsonObject {
+                is NewsRefreshOutcome.Completed -> call.respondWebOk(buildJsonObject {
                     put("status", JsonPrimitive(outcome.status))
-                }), ContentType.Application.Json)
-                is NewsRefreshOutcome.Accepted -> call.respondText(respondAccepted(outcome.status, taskId),
-                    ContentType.Application.Json, HttpStatusCode.Accepted)
-                is NewsRefreshOutcome.Failed -> call.respondText(respondFail(outcome.message),
-                    ContentType.Application.Json, HttpStatusCode.BadRequest)
+                })
+                is NewsRefreshOutcome.Accepted -> call.respondWeb(respondAccepted(outcome.status, taskId), HttpStatusCode.Accepted)
+                is NewsRefreshOutcome.Failed -> call.respondWebFail(outcome.message)
             }
         }
     }
@@ -124,7 +122,7 @@ internal fun Route.setupTaskRoutes(cancelTask: (Long) -> Unit) {
                 return@post
             }
             cancelTask(id)
-            call.respondText(respondOk(), ContentType.Application.Json)
+            call.respondWebOk()
         }
     }
 }

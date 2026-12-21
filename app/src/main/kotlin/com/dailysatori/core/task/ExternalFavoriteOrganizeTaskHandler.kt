@@ -4,34 +4,33 @@ import com.dailysatori.core.worker.ExternalFavoriteSyncScheduler
 import com.dailysatori.data.repository.ExternalFavoriteItemRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
-import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.externalfavorites.ExternalFavoriteAiOrganizer
 import com.dailysatori.service.externalfavorites.FavoriteSyncHttpLogger
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 @Serializable
 data class ExternalFavoriteOrganizePayload(val sourceId: Long)
 
-class ExternalFavoriteOrganizeTaskHandler(
+internal class ExternalFavoriteOrganizeTaskHandler(
     private val organizer: ExternalFavoriteAiOrganizer,
     private val items: ExternalFavoriteItemRepository,
     private val sources: ExternalFavoriteSourceRepository,
     private val scheduler: ExternalFavoriteSyncScheduler,
     private val httpLogger: FavoriteSyncHttpLogger,
     private val leaseIsHeld: (Long, String) -> Boolean = { _, _ -> true },
-) : AsyncTaskHandler {
+) : JsonAsyncTaskHandler<ExternalFavoriteOrganizePayload>({ decodeTaskPayload(it) }) {
     override val type = "external_favorite_organize"
 
-    override suspend fun execute(
+    override fun invalidPayload() =
+        AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "收藏整理参数无效")
+
+    override suspend fun executeDecoded(
         taskId: Long,
-        payloadJson: String,
+        payload: ExternalFavoriteOrganizePayload,
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val payload = runCatching { Json.decodeFromString<ExternalFavoriteOrganizePayload>(payloadJson) }.getOrNull()
-            ?: return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "收藏整理参数无效")
         val source = sources.getById(payload.sourceId)
             ?: return AsyncTaskExecutionResult.PermanentFailure("missing_source", "收藏来源已删除")
         if (source.enabled == 0L) return AsyncTaskExecutionResult.PermanentFailure("source_disabled", "收藏来源已停用")

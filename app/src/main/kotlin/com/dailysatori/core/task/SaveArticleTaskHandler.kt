@@ -1,7 +1,6 @@
 package com.dailysatori.core.task
 
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
-import com.dailysatori.service.asynctask.AsyncTaskHandler
 import com.dailysatori.service.asynctask.AsyncTaskProgressReporter
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.parser.WebpageParserService
@@ -15,22 +14,20 @@ data class SaveArticleTaskPayload(
     val url: String,
 )
 
-class SaveArticleTaskHandler(
+internal class SaveArticleTaskHandler(
     private val parser: WebpageParserService,
     private val taskRepo: AsyncTaskRepository? = null,
-) : AsyncTaskHandler {
+) : JsonAsyncTaskHandler<SaveArticleTaskPayload>({ decodeTaskPayload(it) }) {
     override val type: String = AsyncTaskType.save_article.name
 
-    override suspend fun execute(
+    override fun invalidPayload() = AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "保存文章任务参数无效")
+
+    override suspend fun executeDecoded(
         taskId: Long,
-        payloadJson: String,
+        payload: SaveArticleTaskPayload,
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val payload = runCatching { Json.decodeFromString<SaveArticleTaskPayload>(payloadJson) }
-            .getOrElse {
-                return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "保存文章任务参数无效")
-            }
         if (payload.url.isBlank()) {
             return AsyncTaskExecutionResult.PermanentFailure("invalid_url", "文章链接为空")
         }

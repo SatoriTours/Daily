@@ -499,18 +499,6 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         atMs = row.at,
     )
 
-    private fun historyFlag(): Long = if (historyEnabled()) 1 else 0
-
-    private data class ActivityCore(
-        val runningArticleId: Long?,
-        val runningTitle: String?,
-        val queued: Int,
-        val retrying: Int,
-        val nextAtMs: Long?,
-    )
-
-    private data class ActivityExtra(val blocked: String, val failed: Int, val latest: Long?)
-
     fun candidates(job: Article_ai_job) = (listOf(job.article_id) +
         q.articleAiCandidateIds(job.body_hash).executeAsList()).distinct()
 

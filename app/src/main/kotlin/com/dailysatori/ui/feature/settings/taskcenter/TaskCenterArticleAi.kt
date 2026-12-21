@@ -71,13 +71,16 @@ internal fun ArticleAiFailure.toUi() = ArticleAiFailureUi(
 
 sealed interface TaskCenterPendingItem {
     val sortAt: Long
+    val key: String
 
     data class Task(val item: AsyncTaskListItem, val occurrences: Int = 1) : TaskCenterPendingItem {
         override val sortAt: Long get() = item.updatedAt
+        override val key: String get() = "task-${item.id}"
     }
 
     data class ArticleFailure(val item: ArticleAiFailureUi, val occurrences: Int = 1) : TaskCenterPendingItem {
         override val sortAt: Long get() = item.attemptedAtMs ?: 0L
+        override val key: String get() = "article-ai-failure-${item.jobId}"
     }
 }
 
@@ -142,13 +145,16 @@ internal fun taskCenterIssueKey(task: AsyncTaskListItem): TaskCenterIssueKey? {
 
 sealed interface TaskCenterHistoryItem {
     val sortAt: Long
+    val key: String
 
     data class Task(val item: AsyncTaskListItem) : TaskCenterHistoryItem {
         override val sortAt: Long get() = item.updatedAt
+        override val key: String get() = "task-${item.id}"
     }
 
     data class Article(val item: com.dailysatori.data.repository.ArticleAiHistoryRecord) : TaskCenterHistoryItem {
         override val sortAt: Long get() = item.atMs ?: 0L
+        override val key: String get() = "article-ai-history-${item.jobId}"
     }
 }
 
@@ -173,8 +179,15 @@ internal fun taskCenterArticleHistoryStates(effectiveStatuses: Set<String>): Set
 }
 
 sealed interface TaskCenterCurrentItem {
-    data class Queue(val item: ArticleQueueItem) : TaskCenterCurrentItem
-    data class Task(val item: AsyncTaskListItem) : TaskCenterCurrentItem
+    val key: String
+
+    data class Queue(val item: ArticleQueueItem) : TaskCenterCurrentItem {
+        override val key: String = "article-ai-queue"
+    }
+    data class Task(val item: AsyncTaskListItem) : TaskCenterCurrentItem {
+        override val key: String get() = "task-${item.id}"
+    }
+
 }
 
 /** Current rows: the single queue item first, then the real task rows inside the same page limit. */

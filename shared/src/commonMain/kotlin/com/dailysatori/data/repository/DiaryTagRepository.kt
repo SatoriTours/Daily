@@ -307,8 +307,6 @@ class DiaryTagRepository(
         }
     }
 
-    private fun stateKey(id: Long) = "diary_tag_state_v1_$id"
-
     private companion object {
         const val VOCABULARY_KEY = "diary_tag_vocabulary_v1"
         const val ENABLED_KEY = "diary_auto_tags"

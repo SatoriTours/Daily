@@ -31,18 +31,7 @@ internal fun Route.setupDiaryRoutes() {
             val diaries = repo.getPaginated(limit, offset).first()
             val total = repo.count()
             call.respondText(respondOk(buildJsonObject {
-                put("items", JsonArray(
-                    diaries.map { d -> buildJsonObject {
-                        put("id", JsonPrimitive(d.id))
-                        put("content", JsonPrimitive(d.content ?: ""))
-                        put("mood", JsonPrimitive(d.mood ?: ""))
-                        put("tags", JsonPrimitive(d.tags ?: ""))
-                        put("images", diaryImagesToJson(d.images))
-                        put("createdAt", JsonPrimitive(d.created_at))
-                        put("updatedAt", JsonPrimitive(d.updated_at))
-                        put("version", JsonPrimitive(webVersion(d)))
-                    }}
-                ))
+                put("items", JsonArray(diaries.map(::diaryListItem)))
                 put("pagination", buildJsonObject {
                     put("page", JsonPrimitive(page))
                     put("pageSize", JsonPrimitive(limit))
@@ -59,18 +48,7 @@ internal fun Route.setupDiaryRoutes() {
             val matches = repo.searchSync(query)
             val results = matches.drop((page - 1) * 20).take(20)
             call.respondText(respondOk(buildJsonObject {
-                put("items", JsonArray(
-                    results.map { d -> buildJsonObject {
-                        put("id", JsonPrimitive(d.id))
-                        put("content", JsonPrimitive(d.content ?: ""))
-                        put("mood", JsonPrimitive(d.mood ?: ""))
-                        put("tags", JsonPrimitive(d.tags ?: ""))
-                        put("images", diaryImagesToJson(d.images))
-                        put("updatedAt", JsonPrimitive(d.updated_at))
-                        put("version", JsonPrimitive(webVersion(d)))
-                        put("createdAt", JsonPrimitive(d.created_at))
-                    }}
-                ))
+                put("items", JsonArray(results.map(::diaryListItem)))
                 put("pagination", webPagination(page, matches.size))
             }), ContentType.Application.Json)
         }
@@ -78,37 +56,16 @@ internal fun Route.setupDiaryRoutes() {
         get("/{id}") {
             val repo = get<DiaryRepository>(DiaryRepository::class.java)
             val id = call.parameters["id"]?.toLongOrNull() ?: 0L
-            val d = repo.getById(id)
-            if (d != null) {
-                val attachments = get<DiaryAttachmentRepository>(DiaryAttachmentRepository::class.java).getForDiary(id)
-                call.respondText(respondOk(buildJsonObject {
-                    put("id", JsonPrimitive(d.id))
-                    put("content", JsonPrimitive(d.content ?: ""))
-                    put("mood", JsonPrimitive(d.mood ?: ""))
-                    put("tags", JsonPrimitive(d.tags ?: ""))
-                    put("images", diaryImagesToJson(d.images))
-                    put("attachments", JsonArray(attachments.map { attachment -> buildJsonObject {
-                        put("id", JsonPrimitive(attachment.id))
-                        put("kind", JsonPrimitive(attachment.kind))
-                        put("name", JsonPrimitive(attachment.display_name.ifBlank { attachment.local_path.substringAfterLast('/') }))
-                        put("url", JsonPrimitive(fileUrl(attachment.local_path)))
-                        put("mimeType", JsonPrimitive(attachment.mime_type))
-                        put("sizeBytes", JsonPrimitive(attachment.size_bytes))
-                        put("durationMs", JsonPrimitive(attachment.duration_ms))
-                        put("transcript", JsonPrimitive(attachment.transcript))
-                        put("transcriptStatus", JsonPrimitive(attachment.transcript_status))
-                    } }))
-                    put("createdAt", JsonPrimitive(d.created_at))
-                    put("updatedAt", JsonPrimitive(d.updated_at))
-                        put("version", JsonPrimitive(webVersion(d)))
-                }), ContentType.Application.Json)
-            } else {
-                call.respondText(respondFail("Not found"), ContentType.Application.Json, HttpStatusCode.NotFound)
+            call.respondEntityOrNotFound(id, repo::getById) { diary ->
+                diaryDetailJson(
+                    diary,
+                    get<DiaryAttachmentRepository>(DiaryAttachmentRepository::class.java).getForDiary(id),
+                )
             }
         }
 
         post {
-            try {
+            call.tryWebRequest {
                 val body = call.receive<JsonObject>()
                 val content = (body["content"] as? JsonPrimitive)?.content ?: ""
                 val mood = (body["mood"] as? JsonPrimitive)?.content
@@ -119,14 +76,12 @@ internal fun Route.setupDiaryRoutes() {
                     return@post
                 }
                 val id = repo.create(content, tags, mood, null)
-                call.respondText(respondOk(diaryEditResult(repo.getById(id)!!)), ContentType.Application.Json)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "Invalid request"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                call.respondWebOk(diaryEditResult(repo.getById(id)!!))
             }
         }
 
         put("/{id}") {
-            try {
+            call.tryWebRequest {
                 val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                 val body = call.receive<JsonObject>()
                 val content = (body["content"] as? JsonPrimitive)?.content ?: ""
@@ -146,9 +101,7 @@ internal fun Route.setupDiaryRoutes() {
                 if (!repo.updateIfUnchanged(existing, content, tags, mood)) {
                     call.editConflict(); return@put
                 }
-                call.respondText(respondOk(diaryEditResult(repo.getById(id)!!)), ContentType.Application.Json)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "Invalid request"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                call.respondWebOk(diaryEditResult(repo.getById(id)!!))
             }
         }
 
@@ -156,7 +109,7 @@ internal fun Route.setupDiaryRoutes() {
             val repo = get<DiaryRepository>(DiaryRepository::class.java)
             val id = call.parameters["id"]?.toLongOrNull() ?: 0L
             repo.delete(id)
-            call.respondText(respondOk(), ContentType.Application.Json)
+            call.respondWebOk()
         }
     }
 }
@@ -165,6 +118,42 @@ private fun diaryImagesToJson(images: String?): JsonArray {
     if (images.isNullOrBlank()) return JsonArray(emptyList())
     val list = com.dailysatori.service.diary.parseDiaryImagePaths(images).map { fileUrl(it) }
     return JsonArray(list.map { JsonPrimitive(it) })
+}
+
+private fun diaryListItem(d: com.dailysatori.shared.db.Diary_record): JsonObject = buildJsonObject {
+    put("id", JsonPrimitive(d.id))
+    put("content", JsonPrimitive(d.content.orEmpty()))
+    put("mood", JsonPrimitive(d.mood.orEmpty()))
+    put("tags", JsonPrimitive(d.tags.orEmpty()))
+    put("images", diaryImagesToJson(d.images))
+    put("createdAt", JsonPrimitive(d.created_at))
+    put("updatedAt", JsonPrimitive(d.updated_at))
+    put("version", JsonPrimitive(webVersion(d)))
+}
+
+private fun diaryDetailJson(
+    diary: com.dailysatori.shared.db.Diary_record,
+    attachments: List<com.dailysatori.shared.db.Diary_attachment>,
+): JsonObject = buildJsonObject {
+    put("id", JsonPrimitive(diary.id))
+    put("content", JsonPrimitive(diary.content.orEmpty()))
+    put("mood", JsonPrimitive(diary.mood.orEmpty()))
+    put("tags", JsonPrimitive(diary.tags.orEmpty()))
+    put("images", diaryImagesToJson(diary.images))
+    put("attachments", JsonArray(attachments.map { attachment -> buildJsonObject {
+        put("id", JsonPrimitive(attachment.id))
+        put("kind", JsonPrimitive(attachment.kind))
+        put("name", JsonPrimitive(attachment.display_name.ifBlank { attachment.local_path.substringAfterLast('/') }))
+        put("url", JsonPrimitive(fileUrl(attachment.local_path)))
+        put("mimeType", JsonPrimitive(attachment.mime_type))
+        put("sizeBytes", JsonPrimitive(attachment.size_bytes))
+        put("durationMs", JsonPrimitive(attachment.duration_ms))
+        put("transcript", JsonPrimitive(attachment.transcript))
+        put("transcriptStatus", JsonPrimitive(attachment.transcript_status))
+    } }))
+    put("createdAt", JsonPrimitive(diary.created_at))
+    put("updatedAt", JsonPrimitive(diary.updated_at))
+    put("version", JsonPrimitive(webVersion(diary)))
 }
 
 private fun diaryEditResult(d: com.dailysatori.shared.db.Diary_record): JsonObject = buildJsonObject {

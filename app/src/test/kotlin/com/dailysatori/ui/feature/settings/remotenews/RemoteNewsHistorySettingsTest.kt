@@ -190,7 +190,7 @@ class RemoteNewsHistorySettingsTest {
     fun firstImportRangeIsExplicitForNewSourcesOnly() {
         assertEquals("全部历史", remoteNewsHistoryRangeText(RemoteFeedHistoryStrategy.ALL_HISTORY))
         assertEquals("最近 500 条", remoteNewsHistoryRangeText(RemoteFeedHistoryStrategy.LATEST_500))
-        assertEquals(RemoteFeedHistoryStrategy.ALL_HISTORY, RemoteNewsSettingsState().historyStrategy)
+        assertEquals(RemoteFeedHistoryStrategy.ALL_HISTORY, RemoteNewsSettingsState().editor.historyStrategy)
         assertEquals(RemoteFeedHistoryStrategy.ALL_HISTORY, RemoteNewsDraft().historyStrategy)
 
         val viewModel = settingsViewModelSource()
@@ -205,7 +205,7 @@ class RemoteNewsHistorySettingsTest {
     fun screenWiresHistoryStateAndActionsIntoExistingCards() {
         val screen = settingsScreenSource()
 
-        assertTrue(screen.contains("historyUi = state.historyBySourceId[source.id]"))
+        assertTrue(screen.contains("historyUi = sync.historyBySourceId[source.id]"))
         assertTrue(screen.contains("onStartHistory = { viewModel.startHistory(source.id) }"))
         assertTrue(screen.contains("onPauseHistory = { viewModel.pauseHistory(source.id) }"))
         assertTrue(screen.contains("onResumeHistory = { viewModel.resumeHistory(source.id) }"))

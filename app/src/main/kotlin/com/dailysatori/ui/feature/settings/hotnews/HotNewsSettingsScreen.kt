@@ -18,6 +18,7 @@ import com.dailysatori.core.diagnostics.performanceContent
 import com.dailysatori.service.hotnews.*
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.ui.component.settings.SettingsScaffold
+import com.dailysatori.ui.component.settings.SettingsTextField
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
@@ -75,13 +76,11 @@ private fun FeedEditor(
                 .padding(Spacing.l).performanceContent(),
             verticalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
-            OutlinedTextField(
+            SettingsTextField(
                 value = state.nameDraft,
                 onValueChange = viewModel::updateName,
                 label = { Text(i18n.t("content_sources.rename_label")) },
                 placeholder = { Text(platform.hotListTitle) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
                 enabled = !state.saving,
             )
             if (platform.supportsOfficialRanking) {
@@ -117,13 +116,11 @@ private fun FeedEditor(
                     Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             } else {
-                OutlinedTextField(
+                SettingsTextField(
                     value = state.feedUrlDraft,
                     onValueChange = viewModel::updateFeedUrl,
                     label = { Text(i18n.t("news_sources.feed_address")) },
-                    modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    singleLine = true,
                     enabled = !state.saving,
                     isError = state.editorError != null,
                     supportingText = state.editorError?.let { error -> { Text(error) } },

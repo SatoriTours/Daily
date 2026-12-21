@@ -47,7 +47,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -81,6 +80,7 @@ import com.dailysatori.ui.feature.settings.contentsources.choiceTitleKey
 import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
 import com.dailysatori.ui.component.settings.matchesSettingsQuery
 import com.dailysatori.ui.component.settings.SettingsSearchEmptyState
+import com.dailysatori.ui.component.settings.SettingsTextField
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
@@ -290,24 +290,20 @@ private fun ExternalFavoriteAddServicePage(
             ExternalFavoriteAddHelperCard(editing = editingSource != null)
             if (editingSource == null) {
                 // The name is chosen before saving; it stays a label and never identifies the account.
-                OutlinedTextField(
+                SettingsTextField(
                     value = state.sourceName,
                     onValueChange = viewModel::updateSourceName,
                     label = { Text("显示名称（可选）") },
                     supportingText = { Text("留空时使用账号名；之后也能在内容管理里改名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (showX) {
                 Text("X 收藏 · API", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
+                SettingsTextField(
                     value = state.xOAuthClientId,
                     onValueChange = viewModel::updateXOAuthClientId,
                     label = { Text(externalFavoriteXClientIdLabel()) },
                     supportingText = { Text("授权成功后才会创建来源；已有收藏不会删除") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     onClick = {
@@ -330,13 +326,11 @@ private fun ExternalFavoriteAddServicePage(
             }
             if (githubPublicMode) {
                 Text("GitHub Stars · 公开账号", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
+                SettingsTextField(
                     value = state.gitHubPublicLogin,
                     onValueChange = viewModel::updateGitHubPublicLogin,
                     label = { Text("GitHub 用户名") },
                     supportingText = { Text("只读取该账号公开的 Star 仓库，不需要 Token，也不访问私有数据；受官方未认证频率限制") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     onClick = { viewModel.connectGitHubPublic(onGitHubRssConnected) },
@@ -361,14 +355,12 @@ private fun ExternalFavoriteAddServicePage(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                OutlinedTextField(
+                SettingsTextField(
                     value = state.gitHubToken,
                     onValueChange = viewModel::updateGitHubToken,
                     label = { Text("GitHub Personal Access Token") },
                     supportingText = { Text("验证成功后才会替换原 Token；已有收藏不会删除") },
                     visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 val editingLocalRss = editingSource?.account_id?.startsWith("github-rss-local-") == true
                 if (editingLocalRss) {
@@ -441,21 +433,17 @@ private fun GitHubRssForm(
     onDone: () -> Unit,
 ) {
     val i18n: com.dailysatori.service.i18n.I18nService = org.koin.compose.koinInject()
-    OutlinedTextField(
+    SettingsTextField(
         value = state.gitHubRssUrl,
         onValueChange = viewModel::updateGitHubRssUrl,
         label = { Text(i18n.t("content_sources.gh_rss_url_label")) },
         supportingText = { Text(i18n.t("content_sources.gh_rss_url_hint")) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
     )
-    OutlinedTextField(
+    SettingsTextField(
         value = state.gitHubRssToken,
         onValueChange = viewModel::updateGitHubRssToken,
         label = { Text(i18n.t("content_sources.gh_rss_token_label")) },
         visualTransformation = PasswordVisualTransformation(),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
     )
     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
@@ -520,15 +508,13 @@ private fun ExternalFavoriteTransportSection(
                     )
                     // An RSS subscription never stored a GitHub Token, so it is entered here and only a
                     // verified token may replace the current pull protocol.
-                    OutlinedTextField(
+                    SettingsTextField(
                         value = state.gitHubToken,
                         onValueChange = viewModel::updateGitHubToken,
                         label = { Text("GitHub Personal Access Token") },
                         supportingText = { Text("先验证该 Token，通过后才切换；失败保留当前 RSS 接入") },
                         visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
                         enabled = !state.switchingTransport,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             },
@@ -641,18 +627,6 @@ private fun ExternalFavoriteAddHelperCard(editing: Boolean = false) {
             }
         }
     }
-}
-
-@Composable
-private fun ExternalFavoriteAddNotes() {
-    ExternalFavoriteStepList(
-        steps = listOf(
-            externalFavoriteReadOnlyStepLabel() to "Daily Satori 只请求读取收藏所需权限，不会修改或删除平台收藏。",
-            externalFavoriteXOAuthRedirectUriLabel() to externalFavoriteXOAuthRedirectUri(),
-            "同步" to externalFavoriteAddPageSyncNoteText(),
-            "整理" to externalFavoriteAddPageOrganizeNoteText(),
-        ),
-    )
 }
 
 @Composable

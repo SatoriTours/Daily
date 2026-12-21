@@ -72,12 +72,10 @@ class UnifiedNewsGenerateTaskHandler(
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val payload = runCatching {
-            Json { ignoreUnknownKeys = true }.decodeFromString<UnifiedNewsGenerateTaskPayload>(payloadJson)
-        }
-            .getOrElse {
-                return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "远程新闻任务参数无效")
-            }
+        val payload = decodeTaskPayload<UnifiedNewsGenerateTaskPayload>(
+            payloadJson,
+            Json { ignoreUnknownKeys = true },
+        ) ?: return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "远程新闻任务参数无效")
         val duplicate = duplicateTickDecision(payload)
         if (duplicate != null) {
             // Final guard: a tick that a newer tick replaced, or that already produced a summary,

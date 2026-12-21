@@ -488,32 +488,27 @@ class TaskCenterViewModel(
     }
 
     fun toggleType(type: String) {
-        resetPaging()
-        filter.update {
+        updateFilter {
             it.copy(types = if (type in it.types) it.types - type else it.types + type)
         }
     }
 
     fun clearTypes() {
-        resetPaging()
-        filter.update { it.copy(types = emptySet()) }
+        updateFilter { it.copy(types = emptySet()) }
     }
 
     fun toggleStatus(status: String) {
-        resetPaging()
-        filter.update {
+        updateFilter {
             it.copy(statuses = if (status in it.statuses) it.statuses - status else it.statuses + status)
         }
     }
 
     fun clearStatuses() {
-        resetPaging()
-        filter.update { it.copy(statuses = emptySet()) }
+        updateFilter { it.copy(statuses = emptySet()) }
     }
 
     fun setShowTerminal(show: Boolean) {
-        resetPaging()
-        filter.update { it.copy(showTerminal = show) }
+        updateFilter { it.copy(showTerminal = show) }
     }
 
     fun loadMore() {
@@ -602,26 +597,24 @@ class TaskCenterViewModel(
         }
     }
 
-    private fun runArticleAiCancelAction(action: () -> TaskCenterArticleAiCancelState) {
-        viewModelScope.launch(Dispatchers.IO) {
-            articleAiCancelState.value = try {
-                action()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                TaskCenterArticleAiCancelState.Failed
-            }
-        }
-    }
+    private fun runArticleAiCancelAction(action: () -> TaskCenterArticleAiCancelState) =
+        launchCancelAction(articleAiCancelState, action, TaskCenterArticleAiCancelState.Failed)
 
-    private fun runBulkCancelAction(action: () -> TaskCenterBulkCancelState) {
+    private fun runBulkCancelAction(action: () -> TaskCenterBulkCancelState) =
+        launchCancelAction(bulkCancelState, action, TaskCenterBulkCancelState.Failed)
+
+    private fun <T> launchCancelAction(
+        state: MutableStateFlow<T>,
+        action: () -> T,
+        failure: T,
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
-            bulkCancelState.value = try {
+            state.value = try {
                 action()
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                TaskCenterBulkCancelState.Failed
+                failure
             }
         }
     }
@@ -704,6 +697,11 @@ class TaskCenterViewModel(
 
     private fun resetPaging() {
         pageLimit.value = DEFAULT_TASK_CENTER_PAGE_SIZE
+    }
+
+    private fun updateFilter(transform: (AsyncTaskFilter) -> AsyncTaskFilter) {
+        resetPaging()
+        filter.update(transform)
     }
 }
 

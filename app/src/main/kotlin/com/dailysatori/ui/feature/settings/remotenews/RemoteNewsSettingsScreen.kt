@@ -48,7 +48,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -91,6 +90,7 @@ import com.dailysatori.ui.component.indicator.EmptyState
 import com.dailysatori.ui.component.settings.SettingsScaffold as AppScaffold
 import com.dailysatori.ui.component.settings.matchesSettingsQuery
 import com.dailysatori.ui.component.settings.SettingsSearchEmptyState
+import com.dailysatori.ui.component.settings.SettingsTextField
 import com.dailysatori.ui.theme.*
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
@@ -107,6 +107,7 @@ fun RemoteNewsSettingsScreen(
 ) {
     val viewModel: RemoteNewsSettingsViewModel = koinViewModel()
     val state = viewModel.state.collectAsStateWithLifecycle().value
+    val editor = state.editor
     val shouldOpenAdd = initialOpenAdd || initialTransport != null
     // Entering a new subscription from the content source page must never fall back to the full
     // subscription list (or its library-wide AI controls) when the form closes.
@@ -117,19 +118,19 @@ fun RemoteNewsSettingsScreen(
     LaunchedEffect(shouldOpenAdd, initialTransport) {
         if (shouldOpenAdd && !handledInitialAdd) {
             handledInitialAdd = true
-            if (!state.isEditing) viewModel.openAdd(initialTransport)
+            if (!editor.isEditing) viewModel.openAdd(initialTransport)
         }
     }
 
-    LaunchedEffect(state.isEditing) {
-        if (standaloneForm && state.isEditing) {
+    LaunchedEffect(editor.isEditing) {
+        if (standaloneForm && editor.isEditing) {
             formWasOpened = true
-        } else if (standaloneForm && formWasOpened && !state.isEditing) {
+        } else if (standaloneForm && formWasOpened && !editor.isEditing) {
             onBack()
         }
     }
 
-    if (state.isEditing) {
+    if (editor.isEditing) {
         RemoteNewsSourceEditorPage(state = state, viewModel = viewModel)
     } else {
         RemoteNewsSourceListPage(
@@ -151,6 +152,7 @@ private fun RemoteNewsSourceListPage(
     focusSourceId: Long? = null,
 ) {
     val focused = focusSourceId != null
+    val sync = state.sync
     var query by rememberSaveable { mutableStateOf("") }
     val i18n = koinInject<I18nService>()
     val scopedSources = if (focusSourceId == null) state.sources else state.sources.filter { it.id == focusSourceId }
@@ -209,9 +211,9 @@ private fun RemoteNewsSourceListPage(
                     RemoteNewsSourceRow(
                         source = source,
                         syncedCountText = remoteNewsSourceSyncedCountText(source, state),
-                        syncWork = state.syncWorkBySourceId[source.id],
-                        historyUi = state.historyBySourceId[source.id],
-                        incrementalUi = state.incrementalBySourceId[source.id],
+                        syncWork = sync.workBySourceId[source.id],
+                        historyUi = sync.historyBySourceId[source.id],
+                        incrementalUi = sync.incrementalBySourceId[source.id],
                         onClick = { viewModel.openEdit(source) },
                         onSync = { viewModel.syncSource(source.id) },
                         onCancelSync = { viewModel.cancelSync(source.id) },
@@ -692,7 +694,8 @@ private fun TimelineAuthorizationCard(
     viewModel: RemoteNewsSettingsViewModel,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val account = state.timelineAccount
+    val editor = state.editor
+    val account = editor.timelineAccount
     Surface(
         shape = RoundedCornerShape(Radius.m),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -711,16 +714,14 @@ private fun TimelineAuthorizationCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
-                value = state.xOAuthClientId,
+            SettingsTextField(
+                value = editor.xOAuthClientId,
                 onValueChange = viewModel::updateXClientId,
                 label = { Text("X OAuth Client ID（公开应用配置，不含 secret）") },
-                singleLine = true,
-                enabled = !state.busy,
-                modifier = Modifier.fillMaxWidth(),
+                enabled = !editor.busy,
                 supportingText = { Text("与 X 收藏共用同一个公开 Client ID；这里不需要密码或 secret。") },
             )
-            TextButton(onClick = viewModel::saveXClientId, enabled = !state.busy) {
+            TextButton(onClick = viewModel::saveXClientId, enabled = !editor.busy) {
                 Text("保存 Client ID")
             }
             Button(
@@ -733,7 +734,7 @@ private fun TimelineAuthorizationCard(
                         }.onFailure { viewModel.showMessage("无法打开授权页面，请确认设备已安装浏览器") }
                     }
                 },
-                enabled = !state.busy,
+                enabled = !editor.busy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(if (account.isNullOrBlank()) "授权 X 账号" else "重新授权 X 账号")
@@ -752,20 +753,21 @@ private fun RemoteNewsSourceEditorPage(
     state: RemoteNewsSettingsState,
     viewModel: RemoteNewsSettingsViewModel,
 ) {
-    val requestBack = rememberSettingsEditorBack(state.hasChanges, state.busy, viewModel::closeEditor)
+    val editor = state.editor
+    val requestBack = rememberSettingsEditorBack(editor.hasChanges, editor.busy, viewModel::closeEditor)
     val urlFocusRequester = remember { FocusRequester() }
-    var confirmDelete by rememberSaveable(state.editingId) { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable(editor.editingId) { mutableStateOf(false) }
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         shape = RoundedCornerShape(Radius.xl),
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         title = { Text(stringResource(R.string.settings_delete_source_title), style = MaterialTheme.typography.titleMedium.editorial()) },
-        text = { Text(stringResource(R.string.settings_delete_source_message, state.savedDraft.name)) },
+        text = { Text(stringResource(R.string.settings_delete_source_message, editor.savedDraft.name)) },
         confirmButton = {
-            TextButton(enabled = !state.busy, onClick = {
+            TextButton(enabled = !editor.busy, onClick = {
                 confirmDelete = false
-                state.editingId?.let(viewModel::deleteSource)
+                editor.editingId?.let(viewModel::deleteSource)
             }) { Text(stringResource(R.string.settings_delete), color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = {
@@ -773,13 +775,13 @@ private fun RemoteNewsSourceEditorPage(
         },
     )
     AppScaffold(
-        title = if (state.editingId == null) "新增远程新闻" else "编辑远程新闻",
+        title = if (editor.editingId == null) "新增远程新闻" else "编辑远程新闻",
         onBack = requestBack,
-        pageActions = if (state.editingId == null) emptyList() else listOf(
+        pageActions = if (editor.editingId == null) emptyList() else listOf(
             PageAction(
                 label = "更多",
                 icon = MoreActionsIcon,
-                enabled = !state.busy,
+                enabled = !editor.busy,
                 menuContent = { dismiss ->
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.settings_delete_subscription)) },
@@ -794,7 +796,7 @@ private fun RemoteNewsSourceEditorPage(
                             dismiss()
                             confirmDelete = true
                         },
-                        enabled = !state.busy,
+                        enabled = !editor.busy,
                     )
                 },
                 onClick = {},
@@ -802,10 +804,10 @@ private fun RemoteNewsSourceEditorPage(
         ),
         bottomBar = {
             SettingsEditorBottomBar(
-                canTest = !state.busy && state.baseUrl.isNotBlank(),
-                canSave = !state.busy && state.hasChanges && state.baseUrl.isNotBlank(),
-                isTesting = state.isTesting,
-                isSaving = state.isSaving,
+                canTest = !editor.busy && editor.baseUrl.isNotBlank(),
+                canSave = !editor.busy && editor.hasChanges && editor.baseUrl.isNotBlank(),
+                isTesting = editor.isTesting,
+                isSaving = editor.isSaving,
                 onTest = viewModel::testConnection,
                 onSave = viewModel::save,
             )
@@ -818,55 +820,50 @@ private fun RemoteNewsSourceEditorPage(
                 .padding(horizontal = Spacing.m),
             verticalArrangement = Arrangement.spacedBy(Spacing.s),
         ) {
-            RemoteNewsSourceHint(apiTransport = state.apiTransport)
-            if (state.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
-                state.apiTransport
+            RemoteNewsSourceHint(apiTransport = editor.apiTransport)
+            if (editor.purpose == com.dailysatori.service.contentsource.REMOTE_SOURCE_PURPOSE_X_TIMELINE &&
+                editor.apiTransport
             ) {
                 TimelineAuthorizationCard(state = state, viewModel = viewModel)
             }
-            OutlinedTextField(
-                value = state.name,
+            SettingsTextField(
+                value = editor.name,
                 onValueChange = viewModel::updateName,
                 label = { Text("名称（可选）") },
-                enabled = !state.busy,
-                singleLine = true,
+                enabled = !editor.busy,
                 supportingText = { Text("留空时使用订阅频道标题") },
-                modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = state.baseUrl,
+            SettingsTextField(
+                value = editor.baseUrl,
                 onValueChange = viewModel::updateBaseUrl,
-                label = { Text(if (state.apiTransport) "API Base URL" else "完整 URL") },
-                enabled = !state.busy,
+                label = { Text(if (editor.apiTransport) "API Base URL" else "完整 URL") },
+                enabled = !editor.busy,
                 placeholder = { Text("https://example.com/feed.xml?token=…") },
-                singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 trailingIcon = {
-                    if (state.baseUrl.isNotEmpty()) {
+                    if (editor.baseUrl.isNotEmpty()) {
                         IconButton(
                             onClick = {
                                 viewModel.updateBaseUrl("")
                                 // Keep the field focused so the keyboard stays available for retyping.
                                 urlFocusRequester.requestFocus()
                             },
-                            enabled = !state.busy,
+                            enabled = !editor.busy,
                         ) {
                             Icon(Icons.Default.Clear, contentDescription = "清空地址")
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().focusRequester(urlFocusRequester),
+                modifier = Modifier.focusRequester(urlFocusRequester),
             )
-            if (state.apiTransport) {
-                OutlinedTextField(
-                    value = state.apiToken,
+            if (editor.apiTransport) {
+                SettingsTextField(
+                    value = editor.apiToken,
                     onValueChange = viewModel::updateApiToken,
                     label = { Text("Bearer Token（可选，仅 API 使用）") },
                     visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    enabled = !state.busy,
+                    enabled = !editor.busy,
                     supportingText = { Text("仅随本来源的 API 请求发送；RSS 模式不会使用该 Token") },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             Row(
@@ -875,10 +872,10 @@ private fun RemoteNewsSourceEditorPage(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("启用", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = state.enabled, onCheckedChange = viewModel::updateEnabled, enabled = !state.busy)
+                Switch(checked = editor.enabled, onCheckedChange = viewModel::updateEnabled, enabled = !editor.busy)
             }
             RemoteNewsTransportPicker(state = state, viewModel = viewModel)
-            if (state.apiTransport) {
+            if (editor.apiTransport) {
                 val formI18n: I18nService = koinInject()
                 Text(
                     formI18n.t(
@@ -932,14 +929,15 @@ private fun RemoteNewsTransportPicker(
     state: RemoteNewsSettingsState,
     viewModel: RemoteNewsSettingsViewModel,
 ) {
+    val editor = state.editor
     val i18n: I18nService = koinInject()
-    val selected = if (state.apiTransport) ContentTransportMode.API else ContentTransportMode.RSS
+    val selected = if (editor.apiTransport) ContentTransportMode.API else ContentTransportMode.RSS
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
         // The same picker as the add flow: the protocol is a choice inside one source, and the save
         // action validates the selected protocol before it becomes current.
         ContentTransportPicker(
             // A custom feed address is RSS only; the option list must match what this source can do.
-            transports = if (state.apiOptionAvailable) {
+            transports = if (editor.apiOptionAvailable) {
                 listOf(ContentTransportMode.API, ContentTransportMode.RSS)
             } else {
                 listOf(ContentTransportMode.RSS)
@@ -958,10 +956,10 @@ private fun RemoteNewsTransportPicker(
                     )
                 }
             },
-            enabled = !state.busy,
+            enabled = !editor.busy,
         )
         Text(
-            if (state.apiTransport) i18n.t("content_sources.news_transport_hint_api")
+            if (editor.apiTransport) i18n.t("content_sources.news_transport_hint_api")
             else i18n.t("content_sources.news_transport_hint_rss"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -971,7 +969,8 @@ private fun RemoteNewsTransportPicker(
 
 @Composable
 private fun RemoteNewsHistoryRangePicker(state: RemoteNewsSettingsState, viewModel: RemoteNewsSettingsViewModel) {
-    if (state.editingId != null) {
+    val editor = state.editor
+    if (editor.editingId != null) {
         Text(
             "历史补全请在来源列表中使用“补全历史”，编辑来源不会重新抓取历史。",
             style = MaterialTheme.typography.bodySmall,
@@ -984,9 +983,9 @@ private fun RemoteNewsHistoryRangePicker(state: RemoteNewsSettingsState, viewMod
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalAlignment = Alignment.CenterVertically) {
             RemoteFeedHistoryStrategy.entries.forEach { strategy ->
                 FilterChip(
-                    selected = state.historyStrategy == strategy,
+                    selected = editor.historyStrategy == strategy,
                     onClick = { viewModel.updateHistoryStrategy(strategy) },
-                    enabled = !state.busy,
+                    enabled = !editor.busy,
                     label = { Text(remoteNewsHistoryRangeText(strategy)) },
                 )
             }

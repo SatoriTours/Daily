@@ -381,7 +381,7 @@ private fun TaskCenterTaskList(
                 contentPadding = PaddingValues(bottom = Spacing.l),
             ) {
                 when (state.tab) {
-                    TaskCenterTab.Current -> items(state.currentItems, key = ::taskCenterCurrentItemKey) { item ->
+                    TaskCenterTab.Current -> items(state.currentItems, key = { it.key }) { item ->
                         when (item) {
                             is TaskCenterCurrentItem.Queue -> TaskCenterArticleQueueCard(
                                 item = item.item,
@@ -397,7 +397,7 @@ private fun TaskCenterTaskList(
                         }
                         TaskCenterRowDivider()
                     }
-                    TaskCenterTab.Pending -> items(state.pendingItems, key = ::taskCenterPendingItemKey) { item ->
+                    TaskCenterTab.Pending -> items(state.pendingItems, key = { it.key }) { item ->
                         when (item) {
                             is TaskCenterPendingItem.ArticleFailure -> TaskCenterArticleFailureRow(
                                 failure = item.item,
@@ -415,7 +415,7 @@ private fun TaskCenterTaskList(
                         }
                         TaskCenterRowDivider()
                     }
-                    TaskCenterTab.History -> items(state.historyItems, key = ::taskCenterHistoryItemKey) { item ->
+                    TaskCenterTab.History -> items(state.historyItems, key = { it.key }) { item ->
                         when (item) {
                             is TaskCenterHistoryItem.Task -> TaskCenterTaskRow(
                                 task = item.item,
@@ -554,21 +554,6 @@ internal fun TaskCenterBackgroundStatusContent(
             )
         }
     }
-}
-
-private fun taskCenterCurrentItemKey(item: TaskCenterCurrentItem): String = when (item) {
-    is TaskCenterCurrentItem.Queue -> "article-ai-queue"
-    is TaskCenterCurrentItem.Task -> "task-" + item.item.id
-}
-
-private fun taskCenterPendingItemKey(item: TaskCenterPendingItem): String = when (item) {
-    is TaskCenterPendingItem.ArticleFailure -> "article-ai-failure-" + item.item.jobId
-    is TaskCenterPendingItem.Task -> "task-" + item.item.id
-}
-
-private fun taskCenterHistoryItemKey(item: TaskCenterHistoryItem): String = when (item) {
-    is TaskCenterHistoryItem.Task -> "task-" + item.item.id
-    is TaskCenterHistoryItem.Article -> "article-ai-history-" + item.item.jobId
 }
 
 @Composable

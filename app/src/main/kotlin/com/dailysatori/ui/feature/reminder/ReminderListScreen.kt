@@ -308,17 +308,6 @@ private fun ReminderTopBar(
 }
 
 @Composable
-private fun ReminderSearchField(query: String, onQueryChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        label = { Text(stringResource(R.string.reminder_list_search)) },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m),
-        singleLine = true,
-    )
-}
-
-@Composable
 private fun ReminderHero(summary: ReminderListSummaryUi, today: LocalDate) {
     val i18n: com.dailysatori.service.i18n.I18nService = org.koin.compose.koinInject()
     val date = stringResource(R.string.reminder_date_month_day, today.monthNumber, today.dayOfMonth)
@@ -588,12 +577,6 @@ private fun ReminderStoryRow(
 }
 
 @Composable
-internal fun ReminderPendingDot(modifier: Modifier = Modifier) {
-    val description = stringResource(R.string.my_space_reminder_pending)
-    Badge(modifier.semantics { contentDescription = description }, containerColor = MaterialTheme.colorScheme.error)
-}
-
-@Composable
 private fun DayOfWeek.weekdayLabel(): String = stringResource(
     when (this) {
         DayOfWeek.MONDAY -> R.string.reminder_list_weekday_mon
@@ -629,35 +612,6 @@ private fun ReminderStoryMeta(item: ReminderListItemUi, today: LocalDate, isFini
         repeat?.let { append(" · $it") }
         append(" · $source")
     }, style = MaterialTheme.typography.bodySmall, color = textColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
-}
-
-@Composable
-internal fun ReminderDueBadge(item: ReminderListItemUi) {
-    val overdue = item.dueState == ReminderDueState.OVERDUE
-    val text = when (item.dueState) {
-        ReminderDueState.NONE -> return
-        ReminderDueState.DUE_SOON -> stringResource(R.string.reminder_due_soon, item.dueDate.toString())
-        ReminderDueState.OVERDUE -> if (item.overdueDays > 0) stringResource(R.string.reminder_overdue_days, item.overdueDays)
-            else stringResource(R.string.reminder_overdue)
-    }
-    ReminderMetaChip(
-        text = text,
-        container = if (overdue) MaterialTheme.colorScheme.errorContainer else AppColors.warning.copy(alpha = 0.15f),
-        contentColor = if (overdue) MaterialTheme.colorScheme.error else AppColors.warning,
-    )
-}
-
-@Composable
-private fun ReminderMetaChip(text: String, container: Color, contentColor: Color) {
-    Surface(shape = RoundedCornerShape(Radius.circular), color = container) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = contentColor,
-            modifier = Modifier.padding(horizontal = Spacing.s, vertical = 2.dp),
-        )
-    }
 }
 
 @Composable

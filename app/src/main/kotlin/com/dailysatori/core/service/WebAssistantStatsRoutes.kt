@@ -37,7 +37,7 @@ internal fun Route.setupStatsRoutes() {
             val diaryRepo = get<DiaryRepository>(DiaryRepository::class.java)
             val bookRepo = get<BookRepository>(BookRepository::class.java)
             val tagRepo = get<TagRepository>(TagRepository::class.java)
-            call.respondText(respondOk(buildJsonObject {
+            call.respondWebOk(buildJsonObject {
                 put("totals", buildJsonObject {
                     put("articles", JsonPrimitive(articleRepo.count()))
                     put("diaries", JsonPrimitive(diaryRepo.count()))
@@ -45,13 +45,13 @@ internal fun Route.setupStatsRoutes() {
                     put("tags", JsonPrimitive(tagRepo.count()))
                     put("favoriteArticles", JsonPrimitive(articleRepo.getFavoritesSync().size))
                 })
-            }), ContentType.Application.Json)
+            })
         }
 
         get("/weekly-report") {
             val repo = get<WeeklySummaryRepository>(WeeklySummaryRepository::class.java)
             val reports = try { repo.getAll().first() } catch (_: Exception) { emptyList() }
-            call.respondText(respondOk(buildJsonObject {
+            call.respondWebOk(buildJsonObject {
                 put("reports", JsonArray(
                     reports.map { r -> buildJsonObject {
                         put("id", JsonPrimitive(r.id))
@@ -60,7 +60,7 @@ internal fun Route.setupStatsRoutes() {
                         put("weekEnd", JsonPrimitive(r.week_end_date))
                     }}
                 ))
-            }), ContentType.Application.Json)
+            })
         }
 
         get("/recent") {
@@ -70,7 +70,7 @@ internal fun Route.setupStatsRoutes() {
             val articles = try { articleRepo.getPaginated(10, 0).first() } catch (_: Exception) { emptyList() }
             val diaries = try { diaryRepo.getPaginated(10, 0).first() } catch (_: Exception) { emptyList() }
             val books = try { bookRepo.getAllSync().take(10) } catch (_: Exception) { emptyList() }
-            call.respondText(respondOk(buildJsonObject {
+            call.respondWebOk(buildJsonObject {
                 put("articles", JsonArray(
                     articles.map { a -> buildJsonObject {
                         put("id", JsonPrimitive(a.id))
@@ -96,7 +96,7 @@ internal fun Route.setupStatsRoutes() {
                     put("version", JsonPrimitive(webVersion(b)))
                     }}
                 ))
-            }), ContentType.Application.Json)
+            })
         }
     }
 }
@@ -115,7 +115,7 @@ internal fun Route.setupAiRoutes() {
                     put("updatedAt", JsonPrimitive(latest.created_at))
                 }
             }
-            call.respondText(respondOk(buildJsonObject { put("items", JsonArray(sessions)) }), ContentType.Application.Json)
+            call.respondWebOk(buildJsonObject { put("items", JsonArray(sessions)) })
         }
 
         get("/sessions/{sessionId}") {
@@ -129,21 +129,21 @@ internal fun Route.setupAiRoutes() {
                 put("references", JsonArray(decodeMcpSearchResults(message.search_results).map(::mcpReferenceToJson)))
                 put("steps", JsonArray(message.steps?.lines()?.filter { it.isNotBlank() }.orEmpty().map(::JsonPrimitive)))
             } }
-            call.respondText(respondOk(buildJsonObject { put("items", JsonArray(messages)) }), ContentType.Application.Json)
+            call.respondWebOk(buildJsonObject { put("items", JsonArray(messages)) })
         }
 
         delete("/sessions/{sessionId}") {
             val sessionId = call.parameters["sessionId"].orEmpty()
             get<ChatConversationRepository>(ChatConversationRepository::class.java).deleteBySession(sessionId)
-            call.respondText(respondOk(), ContentType.Application.Json)
+            call.respondWebOk()
         }
 
         post("/chat") {
-            try {
+            call.tryWebRequest("AI request failed") {
                 val body = call.receive<JsonObject>()
                 val query = body.stringValue("query").trim()
                 if (query.isBlank()) {
-                    call.respondText(respondFail("Message is required"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                    call.respondWebFail("Message is required")
                     return@post
                 }
                 val sessionId = body.stringValue("sessionId").trim().ifBlank { "web_${UUID.randomUUID()}" }
@@ -165,7 +165,7 @@ internal fun Route.setupAiRoutes() {
                     steps = steps.takeIf { it.isNotEmpty() }?.joinToString("\n"),
                     createdAt = assistantCreatedAt,
                 )
-                call.respondText(respondOk(buildJsonObject {
+                call.respondWebOk(buildJsonObject {
                     put("sessionId", JsonPrimitive(sessionId))
                     put("message", buildJsonObject {
                         put("role", JsonPrimitive("assistant"))
@@ -174,9 +174,7 @@ internal fun Route.setupAiRoutes() {
                         put("references", JsonArray(result.searchResults.map(::mcpReferenceToJson)))
                         put("steps", JsonArray(steps.map(::JsonPrimitive)))
                     })
-                }), ContentType.Application.Json)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "AI request failed"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                })
             }
         }
     }

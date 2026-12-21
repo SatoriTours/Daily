@@ -18,8 +18,10 @@ class RemoteNewsSettingsTextTest {
         val source = remoteNewsSource(id = 7)
         val state = RemoteNewsSettingsState(
             sources = listOf(source),
-            syncedArticleCount = 42,
-            syncedArticleCountBySourceId = mapOf(source.id to 18),
+            sync = RemoteNewsSyncState(
+                syncedArticleCount = 42,
+                syncedArticleCountBySourceId = mapOf(source.id to 18),
+            ),
         )
 
         assertEquals(
@@ -61,7 +63,7 @@ class RemoteNewsSettingsTextTest {
 
         assertTrue(screen.contains("onSync = { viewModel.syncSource(source.id) }"))
         assertTrue(screen.contains("onCancelSync = { viewModel.cancelSync(source.id) }"))
-        assertTrue(screen.contains("syncWork = state.syncWorkBySourceId[source.id]"))
+        assertTrue(screen.contains("syncWork = sync.workBySourceId[source.id]"))
         assertTrue(screen.contains("RemoteNewsSyncProgressBox(syncWork)"))
         assertTrue(screen.contains("Text(remoteNewsSyncActionLabel(syncWork))"))
         assertTrue(viewModel.contains("RemoteArticleSyncTaskHandler.MODE_MANUAL_SOURCE"))
@@ -141,8 +143,8 @@ class RemoteNewsSettingsTextTest {
             message = "同步中",
         )
 
-        assertTrue(remoteNewsHasActiveSync(RemoteNewsSettingsState(syncingSourceId = 7)))
-        assertTrue(remoteNewsHasActiveSync(RemoteNewsSettingsState(syncWorkBySourceId = mapOf(7L to running))))
+        assertTrue(remoteNewsHasActiveSync(RemoteNewsSettingsState(sync = RemoteNewsSyncState(syncingSourceId = 7))))
+        assertTrue(remoteNewsHasActiveSync(RemoteNewsSettingsState(sync = RemoteNewsSyncState(workBySourceId = mapOf(7L to running)))))
         assertEquals("远程新闻同步任务正在执行，请稍后再试", remoteNewsDuplicateSyncMessage())
     }
 
@@ -159,15 +161,17 @@ class RemoteNewsSettingsTextTest {
 
         val next = remoteNewsApplySyncWorkState(
             state = RemoteNewsSettingsState(
-                syncingSourceId = 7,
-                syncWorkBySourceId = mapOf(7L to queuedPlaceholder),
+                sync = RemoteNewsSyncState(
+                    syncingSourceId = 7,
+                    workBySourceId = mapOf(7L to queuedPlaceholder),
+                ),
             ),
             sourceId = 7,
             workUi = null,
         )
 
-        assertEquals(7, next.syncingSourceId)
-        assertEquals(queuedPlaceholder, next.syncWorkBySourceId[7])
+        assertEquals(7, next.sync.syncingSourceId)
+        assertEquals(queuedPlaceholder, next.sync.workBySourceId[7])
     }
 
     @Test
@@ -179,13 +183,13 @@ class RemoteNewsSettingsTextTest {
         assertTrue(screen.contains("填写完整 RSS 地址"))
         assertTrue(screen.contains("label = { Text(\"名称（可选）\") }"))
         assertTrue(screen.contains("onValueChange = viewModel::updateName"))
-        assertTrue(screen.contains("value = state.name"))
+        assertTrue(screen.contains("value = editor.name"))
         assertTrue(viewModel.contains("fun updateName(value: String)"))
         // The API mode owns an optional masked bearer token; the RSS mode never shows one.
         assertTrue(screen.contains("Bearer Token（可选，仅 API 使用）"))
         assertTrue(screen.contains("PasswordVisualTransformation"))
-        assertTrue(screen.contains("if (state.apiTransport)"))
-        assertFalse(screen.contains("state.legacyApiToken"))
+        assertTrue(screen.contains("if (editor.apiTransport)"))
+        assertFalse(screen.contains("editor.legacyApiToken"))
         assertTrue(viewModel.contains("fun updateApiToken"))
     }
 
@@ -257,7 +261,7 @@ class RemoteNewsSettingsTextTest {
         assertTrue(screen.contains("keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done)"))
         assertTrue(screen.contains("MoreActionsIcon"))
         assertTrue(screen.contains("R.string.settings_delete_subscription"))
-        assertTrue(screen.contains("if (state.editingId == null) emptyList()"))
+        assertTrue(screen.contains("if (editor.editingId == null) emptyList()"))
         assertTrue(screen.contains("settings_delete_source_title"))
         assertFalse(screen.contains("TextButton(\n                    onClick = { confirmDelete = true }"))
         assertTrue(viewModel.lines().first { it.contains("fun updateBaseUrl") }.trim().startsWith("fun updateBaseUrl(value: String)"))
@@ -266,7 +270,7 @@ class RemoteNewsSettingsTextTest {
 
     @Test
     fun customNameIsKeptWhileBlankNameFallsBackToTheFeedHost() {
-        val editing = RemoteNewsSettingsState(
+        val editing = RemoteNewsSettingsState(editor = RemoteNewsEditorState(
             isEditing = true,
             editingId = 7,
             name = "我的订阅",
@@ -274,11 +278,12 @@ class RemoteNewsSettingsTextTest {
             savedDraft = RemoteNewsDraft("我的订阅", "https://example.com/feed.xml", true),
             savedModeAddress = "https://example.com/feed.xml",
             savedModeToken = "",
-        )
-        assertEquals("我的订阅", remoteNewsSourceName(editing.name.trim(), editing.baseUrl))
-        assertEquals("example.com", remoteNewsSourceName(editing.copy(name = "   ").name.trim(), editing.baseUrl))
-        assertFalse(editing.hasChanges)
-        assertTrue(editing.copy(name = "改名后的订阅").hasChanges)
+        ))
+        assertEquals("我的订阅", remoteNewsSourceName(editing.editor.name.trim(), editing.editor.baseUrl))
+        val blankName = editing.copy(editor = editing.editor.copy(name = "   "))
+        assertEquals("example.com", remoteNewsSourceName(blankName.editor.name.trim(), blankName.editor.baseUrl))
+        assertFalse(editing.editor.hasChanges)
+        assertTrue(editing.copy(editor = editing.editor.copy(name = "改名后的订阅")).editor.hasChanges)
     }
 
     @Test
@@ -333,7 +338,7 @@ class RemoteNewsSettingsTextTest {
         assertTrue(viewModel.contains("newsTokenForAddress("))
         assertTrue(viewModel.contains("sourceRepo.modeConfig(it, mode)"))
         assertTrue(viewModel.contains("sourceRepo.saveModeChecked("))
-        assertTrue(viewModel.contains("form.activeModeToken"))
+        assertTrue(viewModel.contains("editor.activeModeToken"))
     }
 
     private fun remoteNewsSource(id: Long): Remote_news_source =

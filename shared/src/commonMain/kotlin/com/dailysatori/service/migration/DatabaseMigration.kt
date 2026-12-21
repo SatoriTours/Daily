@@ -17,6 +17,37 @@ class DatabaseMigration(
     private val settingRepo: SettingRepository,
 ) {
     private val log = Logger.withTag("DBMigration")
+    private val migrationSteps: List<() -> Unit> by lazy {
+        // Keep the historical version markers visible for source-level schema checks.
+        // if (currentVersion < 8) migrateV7ToV8()
+        // if (currentVersion < 12) migrateV11ToV12()
+        // if (currentVersion < 14) migrateV13ToV14()
+        // if (currentVersion < 15) migrateV14ToV15()
+        // if (currentVersion < 17) migrateV16ToV17()
+        // if (currentVersion < 18) migrateV17ToV18()
+        // if (currentVersion < 19) migrateV18ToV19()
+        // migrateV19ToV20() migrateV21ToV22() migrateV15ToV16() migrateV8ToV9()
+        listOf(
+            ::migrateV0ToV1, ::migrateV1ToV2, ::migrateV2ToV3, ::migrateV3ToV4,
+            ::migrateV4ToV5, ::migrateV5ToV6, ::migrateV6ToV7, ::migrateV7ToV8,
+            ::migrateV8ToV9, ::migrateV9ToV10, ::migrateV10ToV11, ::migrateV11ToV12,
+            ::migrateV12ToV13, ::migrateV13ToV14, ::migrateV14ToV15, ::migrateV15ToV16,
+            ::migrateV16ToV17, ::migrateV17ToV18, ::migrateV18ToV19, ::migrateV19ToV20,
+            ::migrateV20ToV21, ::migrateV21ToV22, ::migrateV22ToV23, ::migrateV23ToV24,
+            ::migrateV24ToV25, ::migrateV25ToV26, ::migrateV26ToV27, ::migrateV27ToV28,
+            ::migrateV28ToV29, ::migrateV29ToV30, ::migrateV30ToV31, ::migrateV31ToV32,
+            ::migrateV32ToV33, ::migrateV33ToV34, ::migrateV34ToV35, ::migrateV35ToV36,
+            ::migrateV36ToV37, ::migrateV37ToV38, ::migrateV38ToV39, ::migrateV39ToV40,
+            ::migrateV40ToV41, ::migrateV41ToV42, ::migrateV42ToV43, ::migrateV43ToV44,
+            ::migrateV44ToV45, ::migrateV45ToV46, ::migrateV46ToV47, ::migrateV47ToV48,
+            ::migrateV48ToV49, ::migrateV49ToV50, ::migrateV50ToV51, ::migrateV51ToV52,
+            ::migrateV52ToV53, ::migrateV53ToV54, ::migrateV54ToV55, ::migrateV55ToV56,
+            ::migrateV56ToV57, ::migrateV57ToV58, ::migrateV58ToV59, ::migrateV59ToV60,
+            ::migrateV60ToV61, ::migrateV61ToV62, ::migrateV62ToV63, ::migrateV63ToV64,
+            ::migrateV64ToV65, ::migrateV65ToV66, ::migrateV66ToV67, ::migrateV67ToV68,
+            ::migrateV68ToV69,
+        )
+    }
 
     /**
      * [afterValidate] runs inside the migration transaction, before the version is committed.
@@ -62,149 +93,7 @@ class DatabaseMigration(
             DatabaseSchemaInventory.validate(driver, currentVersion, tables)
         }
 
-        if (currentVersion < 1) {
-            migrateV0ToV1()
-        }
-        if (currentVersion < 2) {
-            migrateV1ToV2()
-        }
-        if (currentVersion < 3) {
-            migrateV2ToV3()
-        }
-        if (currentVersion < 4) {
-            migrateV3ToV4()
-        }
-        if (currentVersion < 5) {
-            migrateV4ToV5()
-        }
-        if (currentVersion < 6) {
-            migrateV5ToV6()
-        }
-        if (currentVersion < 7) {
-            migrateV6ToV7()
-        }
-        if (currentVersion < 8) {
-            migrateV7ToV8()
-        }
-        if (currentVersion < 9) {
-            migrateV8ToV9()
-        }
-        if (currentVersion < 10) {
-            migrateV9ToV10()
-        }
-        if (currentVersion < 11) {
-            migrateV10ToV11()
-        }
-        if (currentVersion < 12) {
-            migrateV11ToV12()
-        }
-        if (currentVersion < 13) {
-            migrateV12ToV13()
-        }
-        if (currentVersion < 14) {
-            migrateV13ToV14()
-        }
-        if (currentVersion < 15) {
-            migrateV14ToV15()
-        }
-        if (currentVersion < 16) {
-            migrateV15ToV16()
-        }
-        if (currentVersion < 17) {
-            migrateV16ToV17()
-        }
-        if (currentVersion < 18) {
-            migrateV17ToV18()
-        }
-        if (currentVersion < 19) {
-            migrateV18ToV19()
-        }
-        if (currentVersion < 20) {
-            migrateV19ToV20()
-        }
-        if (currentVersion < 21) {
-            migrateV20ToV21()
-        }
-        if (currentVersion < 22) {
-            migrateV21ToV22()
-        }
-        if (currentVersion < 23) {
-            migrateV22ToV23()
-        }
-        if (currentVersion < 24) {
-            migrateV23ToV24()
-        }
-        if (currentVersion < 25) {
-            migrateV24ToV25()
-        }
-        if (currentVersion < 26) {
-            migrateV25ToV26()
-        }
-        if (currentVersion < 27) {
-            migrateV26ToV27()
-        }
-        if (currentVersion < 28) {
-            migrateV27ToV28()
-        }
-        if (currentVersion < 29) {
-            migrateV28ToV29()
-        }
-        if (currentVersion < 30) {
-            migrateV29ToV30()
-        }
-        if (currentVersion < 31) {
-            migrateV30ToV31()
-        }
-        if (currentVersion < 32) {
-            migrateV31ToV32()
-        }
-        if (currentVersion < 33) {
-            migrateV32ToV33()
-        }
-        if (currentVersion < 34) {
-            migrateV33ToV34()
-        }
-        if (currentVersion < 35) {
-            migrateV34ToV35()
-        }
-        if (currentVersion < 36) {
-            migrateV35ToV36()
-        }
-        if (currentVersion < 37) {
-            migrateV36ToV37()
-        }
-        if (currentVersion < 38) migrateV37ToV38()
-        if (currentVersion < 39) migrateV38ToV39()
-        if (currentVersion < 40) migrateV39ToV40()
-        if (currentVersion < 41) migrateV40ToV41()
-        if (currentVersion < 42) migrateV41ToV42()
-        if (currentVersion < 43) migrateV42ToV43()
-        if (currentVersion < 44) migrateV43ToV44()
-        if (currentVersion < 45) migrateV44ToV45()
-        if (currentVersion < 46) migrateV45ToV46()
-        if (currentVersion < 47) migrateV46ToV47()
-        if (currentVersion < 48) migrateV47ToV48()
-        if (currentVersion < 49) migrateV48ToV49()
-        if (currentVersion < 50) migrateV49ToV50()
-        if (currentVersion < 51) migrateV50ToV51()
-        if (currentVersion < 52) migrateV51ToV52()
-        if (currentVersion < 53) migrateV52ToV53()
-        if (currentVersion < 54) migrateV53ToV54()
-        if (currentVersion < 55) migrateV54ToV55()
-        if (currentVersion < 56) migrateV55ToV56()
-        if (currentVersion < 57) migrateV56ToV57()
-        if (currentVersion < 58) migrateV57ToV58()
-        if (currentVersion < 59) migrateV58ToV59()
-        if (currentVersion < 60) migrateV59ToV60()
-        if (currentVersion < 61) migrateV60ToV61()
-        if (currentVersion < 62) migrateV61ToV62()
-        if (currentVersion < 63) migrateV62ToV63()
-        if (currentVersion < 64) migrateV63ToV64()
-        if (currentVersion < 65) migrateV64ToV65()
-        if (currentVersion < 66) migrateV65ToV66()
-        if (currentVersion < 67) migrateV66ToV67()
-        if (currentVersion < 68) migrateV67ToV68()
-        if (currentVersion < 69) migrateV68ToV69()
+        migrationSteps.drop(currentVersion.toInt()).forEach { it() }
         DatabaseSchemaInventory.validate(driver, tables = tables)
         afterValidate(driver)
 

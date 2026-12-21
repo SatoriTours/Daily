@@ -116,7 +116,7 @@ class ContentSourceAddFlowTest {
         ).readText()
 
         assertTrue(detail.contains("ContentTransportPicker("), "the detail reuses the add picker")
-        assertTrue(detail.contains("enabled = !state.busy"), "the picker follows the busy state")
+        assertTrue(detail.contains("enabled = !editor.busy"), "the picker follows the busy state")
         assertFalse(detail.contains("news_transport_to_rss"), "the old two-button switch is gone")
     }
 

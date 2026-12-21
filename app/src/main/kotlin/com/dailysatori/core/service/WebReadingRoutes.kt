@@ -26,69 +26,35 @@ internal fun Route.setupBookRoutes() {
             val repo = get<BookRepository>(BookRepository::class.java)
             val books = try { repo.getAllSync() } catch (_: Exception) { emptyList() }
             call.respondText(respondOk(buildJsonObject {
-                put("items", JsonArray(
-                    books.map { b -> buildJsonObject {
-                        put("id", JsonPrimitive(b.id))
-                        put("title", JsonPrimitive(b.title))
-                        put("author", JsonPrimitive(b.author))
-                        put("category", JsonPrimitive(b.category))
-                        put("coverImage", JsonPrimitive(b.cover_image))
-                        put("introduction", JsonPrimitive(b.introduction))
-                        put("createdAt", JsonPrimitive(b.created_at))
-                    put("version", JsonPrimitive(webVersion(b)))
-                    }}
-                ))
+                put("items", JsonArray(books.map(::bookToJson)))
             }), ContentType.Application.Json)
         }
 
         get("/{id}") {
             val repo = get<BookRepository>(BookRepository::class.java)
             val id = call.parameters["id"]?.toLongOrNull() ?: 0L
-            val b = repo.getById(id)
-            if (b != null) {
-                call.respondText(respondOk(buildJsonObject {
-                    put("id", JsonPrimitive(b.id))
-                    put("title", JsonPrimitive(b.title))
-                    put("author", JsonPrimitive(b.author))
-                    put("category", JsonPrimitive(b.category))
-                    put("coverImage", JsonPrimitive(b.cover_image))
-                    put("introduction", JsonPrimitive(b.introduction))
-                    put("createdAt", JsonPrimitive(b.created_at))
-                    put("version", JsonPrimitive(webVersion(b)))
-                }), ContentType.Application.Json)
-            } else {
-                call.respondText(respondFail("Not found"), ContentType.Application.Json, HttpStatusCode.NotFound)
-            }
+            call.respondEntityOrNotFound(id, repo::getById, ::bookToJson)
         }
 
         get("/search") {
             val query = call.request.queryParameters["q"].orEmpty()
             val books = get<BookRepository>(BookRepository::class.java).searchSync(query)
-            call.respondText(respondOk(buildJsonObject {
+            call.respondWebOk(buildJsonObject {
                 put("items", JsonArray(books.map { book -> bookToJson(book) }))
-            }), ContentType.Application.Json)
+            })
         }
 
         get("/{id}/viewpoints") {
             val vpRepo = get<BookViewpointRepository>(BookViewpointRepository::class.java)
             val bookId = call.parameters["id"]?.toLongOrNull() ?: 0L
             val viewpoints = try { vpRepo.getByBookSync(bookId) } catch (_: Exception) { emptyList() }
-            call.respondText(respondOk(buildJsonObject {
-                put("items", JsonArray(
-                    viewpoints.map { v -> buildJsonObject {
-                        put("id", JsonPrimitive(v.id))
-                        put("title", JsonPrimitive(v.title))
-                        put("content", JsonPrimitive(v.content))
-                        put("example", JsonPrimitive(v.example))
-                        put("createdAt", JsonPrimitive(v.created_at))
-                        put("version", JsonPrimitive(webVersion(v)))
-                    }}
-                ))
-            }), ContentType.Application.Json)
+            call.respondWebOk(buildJsonObject {
+                put("items", JsonArray(viewpoints.map(::viewpointToJson)))
+            })
         }
 
         post {
-            try {
+            call.tryWebRequest {
                 val body = call.receive<JsonObject>()
                 val title = body.stringValue("title").trim()
                 if (title.isBlank()) {
@@ -103,14 +69,12 @@ internal fun Route.setupBookRoutes() {
                     coverImage = body.stringValue("coverImage").trim(),
                     introduction = body.stringValue("introduction").trim(),
                 )
-                call.respondText(respondOk(buildJsonObject { put("id", JsonPrimitive(id)) }), ContentType.Application.Json)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "Invalid request"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                call.respondWebOk(buildJsonObject { put("id", JsonPrimitive(id)) })
             }
         }
 
         put("/{id}") {
-            try {
+            call.tryWebRequest {
                 val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                 val repo = get<BookRepository>(BookRepository::class.java)
                 val existing = repo.getById(id)
@@ -133,14 +97,12 @@ internal fun Route.setupBookRoutes() {
                     body.optionalStringValue("introduction", existing.introduction).orEmpty(),
                 )
                 if (!saved) { call.editConflict(); return@put }
-                call.respondText(respondOk(bookToJson(repo.getById(id)!!)), ContentType.Application.Json)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "Invalid request"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                call.respondWebOk(bookToJson(repo.getById(id)!!))
             }
         }
 
         post("/{id}/viewpoints") {
-            try {
+            call.tryWebRequest {
                 val bookId = call.parameters["id"]?.toLongOrNull() ?: 0L
                 if (get<BookRepository>(BookRepository::class.java).getById(bookId) == null) {
                     call.respondText(respondFail("Book not found"), ContentType.Application.Json, HttpStatusCode.NotFound)
@@ -158,24 +120,17 @@ internal fun Route.setupBookRoutes() {
                     content = body.stringValue("content").trim(),
                     example = body.stringValue("example").trim(),
                 )
-                call.respondText(respondOk(), ContentType.Application.Json)
-            } catch (e: Exception) {
-                call.respondText(respondFail(e.message ?: "Invalid request"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                call.respondWebOk()
             }
         }
 
         get("/viewpoints/{viewpointId}") {
             val id = call.parameters["viewpointId"]?.toLongOrNull() ?: 0L
-            val existing = get<BookViewpointRepository>(BookViewpointRepository::class.java).getById(id)
-            if (existing == null) {
-                call.respondText(respondFail("Not found"), ContentType.Application.Json, HttpStatusCode.NotFound)
-            } else call.respondText(respondOk(buildJsonObject {
-                put("id", JsonPrimitive(existing.id))
-                put("title", JsonPrimitive(existing.title))
-                put("content", JsonPrimitive(existing.content))
-                put("example", JsonPrimitive(existing.example))
-                put("version", JsonPrimitive(webVersion(existing)))
-            }), ContentType.Application.Json)
+            call.respondEntityOrNotFound(
+                id,
+                get<BookViewpointRepository>(BookViewpointRepository::class.java)::getById,
+                ::viewpointToJson,
+            )
         }
 
         put("/viewpoints/{viewpointId}") {
@@ -198,7 +153,7 @@ internal fun Route.setupBookRoutes() {
                 body.optionalStringValue("example", existing.example).orEmpty(),
             )
             if (!saved) { call.editConflict(); return@put }
-            call.respondText(respondOk(), ContentType.Application.Json)
+            call.respondWebOk()
         }
 
         delete("/viewpoints/{viewpointId}") {
@@ -209,7 +164,7 @@ internal fun Route.setupBookRoutes() {
                 return@delete
             }
             repo.delete(id)
-            call.respondText(respondOk(), ContentType.Application.Json)
+            call.respondWebOk()
         }
 
         delete("/{id}") {
@@ -230,4 +185,13 @@ private fun bookToJson(book: com.dailysatori.shared.db.Book): JsonObject = build
     put("introduction", JsonPrimitive(book.introduction))
     put("createdAt", JsonPrimitive(book.created_at))
     put("version", JsonPrimitive(webVersion(book)))
+}
+
+private fun viewpointToJson(viewpoint: com.dailysatori.shared.db.Book_viewpoint): JsonObject = buildJsonObject {
+    put("id", JsonPrimitive(viewpoint.id))
+    put("title", JsonPrimitive(viewpoint.title))
+    put("content", JsonPrimitive(viewpoint.content))
+    put("example", JsonPrimitive(viewpoint.example))
+    viewpoint.created_at?.let { put("createdAt", JsonPrimitive(it)) }
+    put("version", JsonPrimitive(webVersion(viewpoint)))
 }
