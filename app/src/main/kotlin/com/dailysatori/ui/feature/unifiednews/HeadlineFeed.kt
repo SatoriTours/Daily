@@ -18,8 +18,11 @@ import kotlinx.coroutines.launch
 internal suspend fun observeHeadlineFeed(repo: UnifiedNewsSummaryRepository, historyMode: Flow<Boolean>,
     state: MutableStateFlow<UnifiedNewsState>, published: () -> Unit = {}) = coroutineScope {
     launch { observeHeadlineSummaries(repo, historyMode, state, published) }
-    launch { observeHomeHeadlineSnapshots(repo, historyMode, state) }
-    launch { observeHistorySources(repo, historyMode, state) }
+    // Publish the body independently, then let only the active mode own citations.
+    state.first { it.initialSummariesLoaded }
+    historyMode.distinctUntilChanged().collectLatest { history ->
+        if (history) observeHistorySources(repo, state) else observeHomeHeadlineSnapshots(repo, state)
+    }
 }
 
 private suspend fun observeHeadlineSummaries(
@@ -50,46 +53,24 @@ private suspend fun observeHeadlineSummaries(
 
 private suspend fun observeHomeHeadlineSnapshots(
     repo: UnifiedNewsSummaryRepository,
-    historyMode: Flow<Boolean>,
     state: MutableStateFlow<UnifiedNewsState>,
-) = coroutineScope {
-    val historyActive = MutableStateFlow(false)
-    launch { historyMode.collect { historyActive.value = it } }
-    merge(
-        repo.observeHomeHeadlineSignals(),
-        historyMode.filter { !it }.map {},
-    ).conflate().collect {
-        if (historyActive.value) return@collect
+) {
+    repo.observeHomeHeadlineSignals().conflate().collect {
         val retained = state.value.lastSuccessfulSummary ?: state.value.displayedHeadline
         val result = repo.readHomeHeadlineSnapshot(retained)
         currentCoroutineContext().ensureActive()
-        if (historyActive.value) return@collect
         state.update { current ->
-            if (historyActive.value) current
-            else when {
-                result.isFailure -> current.copy(citationReadFailed = true)
-                else -> {
-                    val snapshot = result.getOrNull()
-                    if (snapshot == null) {
-                        current.withHomeHeadlineSnapshot(HomeHeadlineSnapshot(null, null, emptyList()))
-                    } else {
-                        current.withHomeHeadlineSnapshot(snapshot)
-                    }
-                }
-            }
+            if (result.isFailure) current.copy(citationReadFailed = true)
+            else current.withHomeHeadlineSnapshot(result.getOrNull() ?: HomeHeadlineSnapshot(null, null, emptyList()))
         }
     }
 }
 
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private suspend fun observeHistorySources(
     repo: UnifiedNewsSummaryRepository,
-    historyMode: Flow<Boolean>,
     state: MutableStateFlow<UnifiedNewsState>,
 ) {
-    historyMode.distinctUntilChanged().flatMapLatest { history ->
-        if (history) repo.observeAllSources() else emptyFlow()
-    }.collect { read ->
+    repo.observeAllSources().collect { read ->
         state.update { current ->
             val rows = read.getOrNull()
             if (rows == null) {

@@ -109,7 +109,11 @@ class ReminderEntryRenderTest {
         val app = RuntimeEnvironment.getApplication() as EditorTestApplication
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         AndroidSqliteDriver(DailySatoriDatabase.Schema, app, null).use { driver ->
-            val db = DailySatoriDatabase(driver)
+            // Keep the IO transaction pending until all clicks in this frame have run.
+            val frame = Any()
+            val db = DailySatoriDatabase(object : SqlDriver by driver {
+                override fun newTransaction() = synchronized(frame) { driver.newTransaction() }
+            })
             val tasks = AsyncTaskRepository(db)
             val vm = editorViewModel(db, app, ReminderRepository(db, TimeZone.UTC))
             val opened = ConcurrentLinkedQueue<String>()
@@ -128,19 +132,29 @@ class ReminderEntryRenderTest {
                 compose.onAllNodes(hasSetTextAction())[1].performTextInput("不应保存")
                 val ai = clickAction("AI 解析")
                 val save = clickAction("保存提醒")
-                compose.runOnIdle { ai(); ai(); save() }
+                compose.runOnIdle { synchronized(frame) { ai(); ai(); save() } }
                 awaitUi { opened.size == 1 }
                 val first = requireNotNull(ReminderAiBatchRepository(db).getBatch(opened.single()))
                 assertEquals("明天去开会", first.originalInput)
                 compose.onAllNodes(hasSetTextAction())[0].performTextInput("后天去还书")
                 val second = clickAction("AI 解析")
                 val back = compose.onNodeWithContentDescription("返回").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
-                compose.runOnIdle { second(); current = Any(); back(); second(); save() }
+                compose.runOnIdle {
+                    synchronized(frame) {
+                        second()
+                        assertTrue(vm.state.value.aiParse.isInterpreting)
+                        back()
+                        assertTrue(current !== owner)
+                        second()
+                        save()
+                    }
+                }
                 awaitUi { vm.state.value.aiParse.prompt.isEmpty() && !vm.state.value.aiParse.isInterpreting }
                 val id = db.dailySatoriQueries.selectActiveReminderAiBatch("后天去还书",
                     TimeZone.currentSystemDefault().id, kotlinx.datetime.Clock.System.todayIn(TimeZone.currentSystemDefault()).toString())
                     .executeAsOne().task_id!!
                 awaitUi { WorkManager.getInstance(app).getWorkInfosForUniqueWork("async-task-$id").get(2, java.util.concurrent.TimeUnit.SECONDS).isNotEmpty() }
+                compose.waitForIdle()
                 assertEquals(listOf(first.id), opened.toList())
                 assertTrue(db.dailySatoriQueries.selectAllReminders().executeAsList().isEmpty())
             } finally {

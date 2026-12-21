@@ -15,7 +15,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 
 /** Keep the invalidation listener after a failed read. Retry only when the database notifies again. */
@@ -49,11 +48,9 @@ class UnifiedNewsSummaryRepository(private val db: DailySatoriDatabase) {
     fun observeHomeHeadline(): Flow<List<Unified_news_summary>> =
         q.selectHomeHeadline(whitespace).asFlow().mapToList(Dispatchers.IO)
 
-    /** Summary and source changes are refresh signals only; the read transaction owns the pair. */
-    fun observeHomeHeadlineSignals(): Flow<Unit> = merge(
-        q.selectHomeHeadline(whitespace).asFlow().mapToList(Dispatchers.IO).map {},
-        q.selectHomeHeadlineSources(whitespace).asFlow().mapToList(Dispatchers.IO).map {},
-    )
+    /** The subquery watches summaries too. Only the snapshot transaction reads the rows. */
+    fun observeHomeHeadlineSignals(): Flow<Unit> =
+        q.selectHomeHeadlineSources(whitespace).asFlow().map {}
 
     suspend fun readHomeHeadlineSnapshot(retained: Unified_news_summary?): Result<HomeHeadlineSnapshot?> =
         withContext(Dispatchers.IO) {

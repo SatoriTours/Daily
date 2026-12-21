@@ -23,10 +23,11 @@ class HeadlineReadRecoveryTest {
             val state = MutableStateFlow(UnifiedNewsState())
             val job = launch(Dispatchers.IO) { observeHeadlineFeed(UnifiedNewsSummaryRepository(db), flowOf(history), state) }
             try {
-                state.await { it.sourcesBySummaryId[1]?.size == 1 }
+                state.await { it.historyLoaded == history && it.sourcesBySummaryId[1]?.size == 1 }
                 fail.set(true)
                 insert("R2")
                 val previous = state.await { it.hasReadIssue() }
+                assertFalse(fail.get(), "The failed citation read must consume the injected failure")
                 assertEquals(listOf("R1"), previous.sourcesBySummaryId[1]?.map { it.ref_key })
                 assertEquals("visible", previous.summaries.single().content)
                 assertNull(previous.error, "An auxiliary failure must not open a business detail error surface")

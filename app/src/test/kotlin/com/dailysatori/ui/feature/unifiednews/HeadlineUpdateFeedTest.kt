@@ -187,7 +187,7 @@ class HeadlineUpdateFeedTest {
             val db = DailySatoriDatabase(object : SqlDriver by raw {
                 override fun <R> executeQuery(identifier: Int?, sql: String, mapper: (SqlCursor) -> QueryResult<R>,
                     parameters: Int, binders: (SqlPreparedStatement.() -> Unit)?): QueryResult<R> {
-                    if ("FROM unified_news_source " in sql && fail.getAndSet(false)) error("injected source read failure")
+                    if ("FROM unified_news_source " in sql && fail.get()) error("injected source read failure")
                     return raw.executeQuery(identifier, sql, mapper, parameters, binders)
                 }
             })
@@ -195,6 +195,7 @@ class HeadlineUpdateFeedTest {
             val job = launch(Dispatchers.IO) { observeHeadlineFeed(UnifiedNewsSummaryRepository(db), flowOf(false), state) }
             try {
                 state.await { it.displayedHeadline?.content == "旧正文 [R1]" && it.displayedHeadlineSources.size == 1 }
+                // Both notifications belong to the same outage, even if read separately.
                 fail.set(true)
                 raw.execute(null, "UPDATE unified_news_summary SET content='新正文 [R1]',generated_at=200,updated_at=200 WHERE id=1", 0)
                 raw.execute(null, "UPDATE unified_news_source SET source_url='https://new.example/r1' WHERE id=1", 0)
@@ -206,8 +207,10 @@ class HeadlineUpdateFeedTest {
                 assertNull(failed.pendingHeadline)
 
                 raw.execute(null, "UPDATE unified_news_source SET title='恢复来源' WHERE id=1", 0)
+                fail.set(false)
                 raw.notifyListeners("unified_news_source")
                 val ready = state.await { !it.citationReadFailed && it.pendingHeadline?.content == "新正文 [R1]" }
+                assertEquals("恢复来源", ready.pendingHeadlineSources.single().title)
                 assertEquals("https://new.example/r1", ready.pendingHeadlineSources.single().source_url)
                 assertTrue(ready.displayedHeadlineSources.single().source_url == "https://old.example/r1")
             } finally { job.cancelAndJoin() }
