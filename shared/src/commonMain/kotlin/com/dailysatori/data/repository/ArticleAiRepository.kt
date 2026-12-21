@@ -13,6 +13,7 @@ import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 class ArticleAiRepository(private val db: DailySatoriDatabase, private val settings: SettingRepository) {
@@ -436,6 +437,7 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     fun observeFailures(limit: Int): Flow<List<ArticleAiFailure>> =
         combine(q.articleAiFailedJobs(limit.coerceAtLeast(1).toLong()).asFlow().mapToList(Dispatchers.IO),
             observeResultChanges()) { rows, _ -> pendingFailures(rows) }
+            .flowOn(Dispatchers.IO)
 
     private fun pendingFailures(rows: List<com.dailysatori.shared.db.ArticleAiFailedJobs>): List<ArticleAiFailure> =
         rows.mapNotNull { row ->

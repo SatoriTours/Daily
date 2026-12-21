@@ -13,7 +13,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -87,6 +90,31 @@ class ArticleAiActivityTest {
         tasks.finishSuccess(wake, "{}")
         assertNull(queue.activity(), "the wake finishing does not create queue activity")
         assertEquals(1, repo.failureCount(), "the wake succeeding must not hide the failed article")
+    }
+
+    @Test
+    fun observingFailuresKeepsArticleBodyReadsOffTheCollectorThread() = withArticleAiFixture {
+        val id = save("failed", "This English article really failed after a paid request.")
+        queue.onNewBody(articles.getById(id)!!)
+        val failed = assertNotNull(repo.pick(0))
+        repo.finish(failed, "failed", "http_500")
+        resetCounters()
+        val collectorName = "taskcenter-collector"
+        val executor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, collectorName) }
+        try {
+            val failures = withContext(executor.asCoroutineDispatcher()) {
+                repo.observeFailures(10).first()
+            }
+            assertEquals(1, failures.size)
+            val threads = bodyReadThreads()
+            assertTrue(threads.isNotEmpty(), "the failure check must read the article body")
+            assertTrue(
+                threads.none { it.startsWith(collectorName) },
+                "article failure reads must run off the collector thread, ran on: $threads",
+            )
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     @Test

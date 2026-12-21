@@ -71,6 +71,9 @@ internal class ArticleAiQueueFixture(val driver: JdbcSqliteDriver) {
     /** Executed reads of one article body; each input() call performs exactly one of them. */
     fun bodyReads(): Int = counted.sourceReads()
 
+    /** Threads that executed one article body read; proves the read stayed off the caller thread. */
+    fun bodyReadThreads(): List<String> = counted.sourceReadThreads()
+
     fun resetCounters() = counted.reset()
 
     /** Distinct statements executed so far with their execution counts, for query-shape assertions. */
@@ -212,6 +215,7 @@ internal fun ArticleAiQueueFixture.sharedWakeRows(): List<ArticleAiWakeRow> = dr
  */
 internal class CountingSqlDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
     private val counts = mutableMapOf<String, Int>()
+    private val sourceReadThreads = mutableListOf<String>()
 
     override fun execute(
         identifier: Int?,
@@ -230,7 +234,7 @@ internal class CountingSqlDriver(private val delegate: SqlDriver) : SqlDriver by
         parameters: Int,
         binders: (SqlPreparedStatement.() -> Unit)?,
     ): QueryResult<R> {
-        record(sql)
+        record(sql, if (sql.contains("FROM article_ai_source WHERE article_id")) Thread.currentThread().name else null)
         return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
     }
 
@@ -239,9 +243,17 @@ internal class CountingSqlDriver(private val delegate: SqlDriver) : SqlDriver by
         counts.entries.sumOf { (sql, count) -> if (sql.contains("FROM article_ai_source WHERE article_id")) count else 0 }
     }
 
-    fun reset() = synchronized(counts) { counts.clear() }
+    fun reset() = synchronized(counts) {
+        counts.clear()
+        sourceReadThreads.clear()
+    }
 
     fun statements(): Map<String, Int> = synchronized(counts) { counts.toMap() }
 
-    private fun record(sql: String) = synchronized(counts) { counts[sql] = (counts[sql] ?: 0) + 1 }
+    fun sourceReadThreads(): List<String> = synchronized(counts) { sourceReadThreads.toList() }
+
+    private fun record(sql: String, sourceThread: String? = null) = synchronized(counts) {
+        counts[sql] = (counts[sql] ?: 0) + 1
+        sourceThread?.let { sourceReadThreads += it }
+    }
 }
