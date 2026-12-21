@@ -103,15 +103,15 @@ internal fun SettingsHomeEntryRow(
     val check = item.action == SettingsAction.CHECK_UPDATE
     val warning = item.action == SettingsAction.REMINDER_ACCESS && label != null ||
         item.action == SettingsAction.BACKUP && home.backup.error != null
-    Row(Modifier.fillMaxWidth().heightIn(min = Height.touchTarget + Spacing.xl),
+    Row(Modifier.fillMaxWidth().heightIn(min = Height.listItem + Spacing.s),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(enabled = !check || enabled, role = Role.Button, onClick = if (check) action else open)
-            .heightIn(min = Height.touchTarget + Spacing.xl).padding(start = Spacing.m, end = Spacing.s, top = Spacing.s, bottom = Spacing.s),
+            .heightIn(min = Height.listItem + Spacing.s).padding(start = Spacing.m, end = Spacing.s, top = Spacing.xs, bottom = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.m - Spacing.xxs)) {
             HomeIcon(item.destination)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                Text(home.i18n.t(item.homeTitle()), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-                Text(home.subtitle(item), style = MaterialTheme.typography.bodyMedium,
+                Text(home.i18n.t(item.homeTitle()), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(home.subtitle(item), style = MaterialTheme.typography.bodySmall,
                     color = if (warning) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (label == null) Icon(Icons.AutoMirrored.Outlined.ArrowForwardIos, null,

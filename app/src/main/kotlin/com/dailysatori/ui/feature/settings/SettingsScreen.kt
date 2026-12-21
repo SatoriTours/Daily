@@ -22,7 +22,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.koin.androidx.compose.koinViewModel
 import com.dailysatori.ui.feature.settings.reminder.ReminderSettingsViewModel
+import com.dailysatori.ui.feature.settings.reminder.ReminderSettingsState
 import com.dailysatori.ui.feature.settings.backup.BackupSettingsViewModel
+import com.dailysatori.ui.feature.settings.backup.BackupSettingsState
 import com.dailysatori.ui.feature.settings.backup.DeviceTransferScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,10 @@ fun SettingsScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val i18n: I18nService = koinInject()
+    val reminders = koinViewModel<ReminderSettingsViewModel>()
+    val reminder by reminders.state.collectAsStateWithLifecycle()
+    val backups = koinViewModel<BackupSettingsViewModel>()
+    val backup by backups.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val tokenResetMessage = stringResource(R.string.settings_token_reset_done)
     LaunchedEffect(state.webServerMessage) {
@@ -109,7 +115,9 @@ fun SettingsScreen(
         MeasuredUi(tab ?: parent) {
         when (currentPage) {
             SettingsPage.MAIN -> mainState.SaveableStateProvider("home") {
-                SettingsMainPage(state, scrollState, navigate, onBack, viewModel, diagnostics)
+                val homeSummary = rememberHomeSummary(reminders, backup.isBackingUp, i18n)
+                SettingsMainPage(state, scrollState, navigate, onBack, viewModel, diagnostics,
+                    homeSummary, reminders, reminder, backup, backups)
             }
             SettingsPage.AI_CONFIG, SettingsPage.SPEECH -> AiConfigScreen(onBack = childBack)
             SettingsPage.DIARY_TAGS -> com.dailysatori.ui.feature.diary.DiaryTagSettingsScreen(onBack = childBack)
@@ -151,18 +159,18 @@ private fun SettingsMainPage(
     onBack: (() -> Unit)?,
     viewModel: SettingsViewModel,
     diagnostics: DiagnosticExportAccess,
+    summary: HomeSummary,
+    reminders: ReminderSettingsViewModel,
+    reminder: ReminderSettingsState,
+    backup: BackupSettingsState,
+    backups: BackupSettingsViewModel,
 ) {
     val i18n: I18nService = koinInject()
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     BackHandler(enabled = searching) { searching = false; query = "" }
     val results = remember(query, i18n) { searchSettings(query) { i18n.t(it) } }
-    val reminders = koinViewModel<ReminderSettingsViewModel>()
-    val reminder by reminders.state.collectAsStateWithLifecycle()
     val access = reminder.deliveryAccess
-    val backups = koinViewModel<BackupSettingsViewModel>()
-    val backup by backups.state.collectAsStateWithLifecycle()
-    val summary = rememberHomeSummary(reminders, backup.isBackingUp, i18n)
     val context = LocalContext.current
     var permissions by rememberSaveable { mutableStateOf(false) }
     val openReminderAccess = {

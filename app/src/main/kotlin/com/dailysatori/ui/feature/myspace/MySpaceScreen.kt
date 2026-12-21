@@ -385,8 +385,6 @@ private fun MyReminderRow(item: ReminderListItemUi, today: LocalDate, sourceKey:
             .padding(vertical = Spacing.s), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
             MyReminderBody(item, today, sourceKey, Modifier.weight(1f))
-            if (item.deadlineAt == null) Text(item.displayTime, style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -404,7 +402,7 @@ private fun MyReminderBody(item: ReminderListItemUi, today: LocalDate, sourceKey
     val timing = when {
         item.deadlineAt != null -> i18n.t("sms.deadline") + " " +
             com.dailysatori.ui.feature.settings.sms.formatSmsTime(item.deadlineAt)
-        else -> if (item.daysUntil == 0) "" else date
+        else -> listOfNotNull(date.takeIf { item.daysUntil != 0 }, item.displayTime).joinToString(" ")
     }
     val repeat = if (!item.isSingleDate) reminderRepeatText(item.repeatLabel()) else null
     val source = sourceKey?.let { i18n.t(it) }
@@ -412,8 +410,8 @@ private fun MyReminderBody(item: ReminderListItemUi, today: LocalDate, sourceKey
     val metadata = listOfNotNull(timing.takeIf { it.isNotBlank() }, repeat, source,
         stringResource(R.string.reminder_overdue).takeIf { overdue }).joinToString(" · ")
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        Text(item.content,
-            style = MaterialTheme.typography.bodyLarge)
+        Text(item.content, style = MaterialTheme.typography.bodyMedium,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.bodySmall,
             color = if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
     }

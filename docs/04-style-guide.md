@@ -108,13 +108,13 @@ Daily Satori 采用「衬线标题 × 无衬线正文/UI」双角色排版：
 
 ```kotlin
 MaterialTheme.typography.headlineLarge // 26sp / 34sp, Editorial Serif, 一级页头与详情大标题
-MaterialTheme.typography.headlineSmall // 20sp / 28sp, Editorial Serif, 杂志总览与分区题头
-MaterialTheme.typography.titleMedium   // 17sp / 24sp, UI 标题、卡片标题（阅读题头可叠 EditorialFontFamily）
-MaterialTheme.typography.titleSmall    // 15sp / 21sp, 次级标题/标签页/设置项标题
+MaterialTheme.typography.headlineSmall // 19sp / 27sp, Editorial Serif, 杂志总览与分区题头
+MaterialTheme.typography.titleMedium   // 16sp / 23sp, UI 标题、卡片标题（阅读题头可叠 EditorialFontFamily）
+MaterialTheme.typography.titleSmall    // 14sp / 20sp, 次级标题/标签页/设置项标题
 MaterialTheme.typography.bodyLarge     // 17sp / 30sp, 长文阅读正文
-MaterialTheme.typography.bodyMedium    // 15sp / 24sp, 普通正文与摘要
-MaterialTheme.typography.bodySmall     // 13sp / 19sp, 元信息/辅助说明
-MaterialTheme.typography.labelMedium   // 12sp / 17sp, 标签/操作链接/徽章
+MaterialTheme.typography.bodyMedium    // 14sp / 22sp, 普通正文与摘要
+MaterialTheme.typography.bodySmall     // 12sp / 18sp, 元信息/辅助说明
+MaterialTheme.typography.labelMedium   // 11sp / 16sp, 标签/操作链接/徽章
 ```
 
 ## 页面容器与卡片层级规范
