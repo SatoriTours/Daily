@@ -58,12 +58,12 @@ private suspend fun observeHomeHeadlineSnapshots(
     merge(
         repo.observeHomeHeadlineSignals(),
         historyMode.filter { !it }.map {},
-    ).conflate().collectLatest {
-        if (historyActive.value) return@collectLatest
+    ).conflate().collect {
+        if (historyActive.value) return@collect
         val retained = state.value.lastSuccessfulSummary ?: state.value.displayedHeadline
         val result = repo.readHomeHeadlineSnapshot(retained)
         currentCoroutineContext().ensureActive()
-        if (historyActive.value) return@collectLatest
+        if (historyActive.value) return@collect
         state.update { current ->
             if (historyActive.value) current
             else when {

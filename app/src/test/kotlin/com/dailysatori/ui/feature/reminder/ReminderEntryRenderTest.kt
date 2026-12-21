@@ -135,7 +135,7 @@ class ReminderEntryRenderTest {
                 compose.onAllNodes(hasSetTextAction())[0].performTextInput("后天去还书")
                 val second = clickAction("AI 解析")
                 val back = compose.onNodeWithContentDescription("返回").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
-                compose.runOnIdle { second(); back(); second(); save() }
+                compose.runOnIdle { second(); current = Any(); back(); second(); save() }
                 awaitUi { vm.state.value.aiParse.prompt.isEmpty() && !vm.state.value.aiParse.isInterpreting }
                 val id = db.dailySatoriQueries.selectActiveReminderAiBatch("后天去还书",
                     TimeZone.currentSystemDefault().id, kotlinx.datetime.Clock.System.todayIn(TimeZone.currentSystemDefault()).toString())
