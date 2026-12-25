@@ -11,7 +11,7 @@
     <string name="management_news_count">已同步 %1$d 篇 · %2$d 个来源</string>
     <string name="management_no_sources">尚未配置来源</string>
     <string name="management_tasks">同步与任务</string>
-    <string name="management_task_status">进行中 %1$d · 近24小时失败 %2$d</string>
+    <string name="management_task_status">执行中 %1$d · 待处理 %2$d</string>
     <string name="management_failed_tasks">查看失败任务</string>
     <string name="management_general">通用设置</string>
     <string name="management_general_hint">AI、提醒、网络与备份</string>

@@ -43,21 +43,73 @@ class ProfileStateTest {
 
     @Test
     fun taskProjectionExposesProgressAndFailureForTheProfile() {
-        val summary = profileTaskSummary(AsyncTaskOverview(1, 1, 2, 5))
+        val summary = profileTaskSummary(AsyncTaskOverview(1, 1, 2, 5), dbRunningCount = 1)
 
-        assertEquals(1, summary.activeCount)
-        assertEquals(1, summary.failedCount)
+        assertEquals(1, summary.runningCount)
+        assertEquals(0, summary.queuedCount)
+        assertEquals(0, summary.pausedCount)
+        assertEquals(1, summary.pendingCount)
         assertEquals("2/5", summary.progressLabel)
         assertTrue(summary.canOpenFailedTasks)
     }
 
     @Test
     fun emptyOverviewHidesFailureActionAndProgress() {
-        val summary = profileTaskSummary(AsyncTaskOverview(0, 0, 0, 0))
+        val summary = profileTaskSummary(AsyncTaskOverview(0, 0, 0, 0), dbRunningCount = 0)
         assertEquals(null, summary.progressLabel)
 
-        assertEquals(0, summary.failedCount)
+        assertEquals(0, summary.pendingCount)
+        assertEquals(0, summary.runningCount)
+        assertEquals(0, summary.queuedCount)
+        assertEquals(0, summary.pausedCount)
         assertFalse(summary.canOpenFailedTasks)
+    }
+
+    @Test
+    fun taskProjectionUsesTheSamePendingTotalAndQueueRowAsTaskCenter() {
+        val summary = profileTaskSummary(
+            AsyncTaskOverview(4, 9, 1, 4),
+            dbRunningCount = 1,
+            pendingTotal = 2,
+            queuePhase = com.dailysatori.ui.feature.settings.taskcenter.ArticleQueuePhase.Paused,
+        )
+
+        assertEquals(1, summary.runningCount)
+        assertEquals(3, summary.queuedCount)
+        assertEquals(1, summary.pausedCount)
+        assertEquals(2, summary.pendingCount)
+        assertEquals("1/4", summary.progressLabel)
+        assertTrue(summary.canOpenFailedTasks)
+    }
+
+    @Test
+    fun pausedQueueIsNeverReportedAsRunningAndRealRunningIsSeparate() {
+        val pausedOnly = profileTaskSummary(
+            AsyncTaskOverview(0, 0, 0, 0),
+            dbRunningCount = 0,
+            queuePhase = com.dailysatori.ui.feature.settings.taskcenter.ArticleQueuePhase.Paused,
+        )
+        assertEquals(0, pausedOnly.runningCount)
+        assertEquals(0, pausedOnly.queuedCount)
+        assertEquals(1, pausedOnly.pausedCount)
+
+        val queuedOnly = profileTaskSummary(
+            AsyncTaskOverview(1, 0, 0, 0),
+            dbRunningCount = 0,
+            queuePhase = com.dailysatori.ui.feature.settings.taskcenter.ArticleQueuePhase.Queued,
+        )
+        assertEquals(0, queuedOnly.runningCount)
+        assertEquals(2, queuedOnly.queuedCount)
+        assertEquals(0, queuedOnly.pausedCount)
+
+        val running = profileTaskSummary(
+            AsyncTaskOverview(1, 0, 0, 0),
+            dbRunningCount = 1,
+            queuePhase = com.dailysatori.ui.feature.settings.taskcenter.ArticleQueuePhase.Running,
+        )
+        assertEquals(2, running.runningCount)
+        assertEquals(0, running.queuedCount)
+        assertEquals(0, running.pausedCount)
     }
 
     @Test

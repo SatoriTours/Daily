@@ -75,9 +75,9 @@ internal class SettingsHomeState(
             SettingsPage.BACKUP_SETTINGS -> when {
                 backup.error != null -> i18n.t("settings_home.backup_error")
                 backup.backupDirectory.isBlank() || !backup.hasBackupPassword -> i18n.t("settings_home.unconfigured")
-                else -> summary.labels[page] ?: i18n.t("settings_home.loading")
+                else -> summary.labels[page] ?: i18n.t(item.description)
             }
-            else -> summary.labels[page] ?: i18n.t("settings_home.loading")
+            else -> summary.labels[page] ?: i18n.t(item.description)
         }
     }
 

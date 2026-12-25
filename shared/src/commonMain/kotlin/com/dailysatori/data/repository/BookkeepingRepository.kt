@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.update
 import kotlinx.datetime.Clock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -16,37 +15,77 @@ class BookkeepingRepository(private val db: DailySatoriDatabase) {
     private val q get() = db.dailySatoriQueries
     private val engine = LedgerEngine()
     private val json = Json { encodeDefaults = true }
+    private val publishLock = Any()
+    private val sequenceLock = Any()
+    private var nextWriteSequence = 0L
+    private class Published(val state: LedgerState?, val version: Long)
+    private val published = MutableStateFlow(Published(state = null, version = 0))
+    private var categoriesBackfillChecked = false
 
     fun snapshot(): LedgerState = rowsToState(q.selectBookkeepingEntries().executeAsList())
 
-    // All application ledger writes pass through this singleton. Notify only after the
-    // enclosing transaction commits (phone intake can wrap our transaction in its own).
-    private data class Changes(
-        val version: Long = 0,
-        val fullRefresh: Long = 0,
-        val lastEditById: Map<String, Long> = emptyMap(),
-    )
-    private val changes = MutableStateFlow(Changes())
-
-    private fun invalidate(id: String?) = changes.update {
-        val version = it.version + 1
-        if (id == null) Changes(version, fullRefresh = version)
-        else it.copy(version = version, lastEditById = it.lastEditById + (id to version))
-    }
+    /** Last committed ledger for immediate re-entry; only commit publishers write it. */
+    fun cachedSnapshot(): LedgerState? = published.value.state
 
     fun observe(): Flow<LedgerState> = flow {
-        var seen = -1L
-        var state = LedgerState()
-        changes.collect { change ->
-            state = if (seen < change.fullRefresh) snapshot() else {
-                val refreshed = change.lastEditById.filterValues { it > seen }.keys
-                    .mapNotNull(::getEntry).associateBy { it.id }
-                state.copy(entries = state.entries.map { refreshed[it.id] ?: it })
-            }
-            seen = change.version
-            emit(state)
+        var last: LedgerState? = null
+        published.collect { change ->
+            val next = change.state ?: loadInitialState(change.version) ?: return@collect
+            if (next === last) return@collect
+            last = next
+            emit(next)
         }
     }.flowOn(Dispatchers.IO)
+
+    private fun loadInitialState(expectedVersion: Long): LedgerState? {
+        published.value.state?.let { return it }
+        val loaded = snapshot()
+        synchronized(publishLock) {
+            val current = published.value
+            if (current.state != null) return current.state
+            if (current.version != expectedVersion) return null
+            published.value = Published(state = loaded, version = current.version)
+            return loaded
+        }
+    }
+
+    private fun nextSequence(): Long = synchronized(sequenceLock) { ++nextWriteSequence }
+
+    private fun publishFull(sequence: Long, state: LedgerState) {
+        synchronized(publishLock) {
+            val current = published.value
+            if (sequence <= current.version) return
+            published.value = Published(state = state, version = sequence)
+        }
+    }
+
+    private fun publishEntry(sequence: Long, id: String, entry: LedgerEntry) {
+        var needsReload = false
+        synchronized(publishLock) {
+            val current = published.value
+            if (sequence <= current.version) return
+            val base = current.state
+            if (base != null && sequence == current.version + 1 && base.entries.any { it.id == id }) {
+                published.value = Published(
+                    state = base.copy(entries = base.entries.map { if (it.id == id) entry else it }),
+                    version = sequence,
+                )
+                return
+            }
+            needsReload = true
+        }
+        if (needsReload) reloadAfterGap(sequence)
+    }
+
+    /** A skipped or delayed sequence cannot patch safely; publish a committed DB snapshot with a version guard. */
+    private fun reloadAfterGap(sequence: Long) {
+        val loaded = snapshot()
+        synchronized(publishLock) {
+            val current = published.value
+            if (sequence <= current.version) return
+            published.value = Published(state = loaded, version = sequence)
+        }
+    }
 
     fun ingest(source: String, eventKey: String, text: String, receivedAt: Long,
         rules: CategoryRules = CategoryRules()): LedgerState =
@@ -78,12 +117,12 @@ class BookkeepingRepository(private val db: DailySatoriDatabase) {
     private fun updateIfPresent(id: String, transform: (LedgerEntry) -> LedgerEntry): LedgerEntry? = q.transactionWithResult {
         val row = q.selectBookkeepingEntry(id).executeAsOneOrNull() ?: return@transactionWithResult null
         val before = decode(row)
-        transform(before).also {
-            if (it != before) {
-                q.upsertBookkeepingEntry(id, json.encodeToString(it), row.created_at, Clock.System.now().toEpochMilliseconds())
-                afterCommit { invalidate(id) }
-            }
-        }
+        val after = transform(before)
+        if (after == before) return@transactionWithResult after
+        q.upsertBookkeepingEntry(id, json.encodeToString(after), row.created_at, Clock.System.now().toEpochMilliseconds())
+        val sequence = nextSequence()
+        afterCommit { publishEntry(sequence, id, after) }
+        after
     }
 
     fun clearText(id: String) = updateIfPresent(id) { it.copy(text = "") }
@@ -107,6 +146,15 @@ class BookkeepingRepository(private val db: DailySatoriDatabase) {
         })
     }.changed
 
+    /** Legacy categories need one background pass per repository instance, never one per screen entry. */
+    @Synchronized
+    fun backfillCategoriesOnce(): Boolean {
+        if (categoriesBackfillChecked) return false
+        val changed = backfillCategories()
+        categoriesBackfillChecked = true
+        return changed
+    }
+
     private fun rowsToState(rows: List<com.dailysatori.shared.db.Bookkeeping_entry>): LedgerState =
         LedgerState(entries = rows.map(::decode))
 
@@ -118,6 +166,7 @@ class BookkeepingRepository(private val db: DailySatoriDatabase) {
     private fun update(transform: (LedgerState) -> LedgerState): Update = q.transactionWithResult {
         val before = snapshot()
         val after = transform(before)
+        if (after == before) return@transactionWithResult Update(after, false)
         val old = before.entries.associateBy { it.id }
         val retained = after.entries.map { it.id }.toSet()
         before.entries.filterNot { it.id in retained }.forEach { q.deleteBookkeepingEntry(it.id) }
@@ -125,7 +174,8 @@ class BookkeepingRepository(private val db: DailySatoriDatabase) {
         after.entries.filter { it != old[it.id] }.forEach {
             q.upsertBookkeepingEntry(it.id, json.encodeToString(it), now, now)
         }
-        if (after != before) afterCommit { invalidate(null) }
-        Update(after, after != before)
+        val sequence = nextSequence()
+        afterCommit { publishFull(sequence, after) }
+        Update(after, true)
     }
 }

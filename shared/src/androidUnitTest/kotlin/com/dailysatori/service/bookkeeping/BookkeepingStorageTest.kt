@@ -9,13 +9,191 @@ import com.dailysatori.service.migration.DiaryLegacyFieldsFixture
 import com.dailysatori.service.security.*
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlin.test.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 class BookkeepingStorageTest {
+    @Test fun delayedEarlierFullCallbackCannotOverwriteLaterCommittedFullSnapshot() = runBlocking {
+        withDatabase { db, _ ->
+            val repo = BookkeepingRepository(db)
+            val base = repo.ingest("bank", "base", "消费10元", 100)
+            val baseId = base.entries.single().id
+            val paused = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val failure = AtomicReference<Throwable?>()
+            val writerA = thread(name = "bookkeeping-delayed-a") {
+                try {
+                    db.dailySatoriQueries.transactionWithResult {
+                        afterCommit {
+                            paused.countDown()
+                            check(release.await(5, TimeUnit.SECONDS))
+                        }
+                        repo.ingest("bank", "a", "消费11元", 200)
+                    }
+                } catch (error: Throwable) {
+                    failure.set(error)
+                    paused.countDown()
+                }
+            }
+            try {
+                assertTrue(paused.await(5, TimeUnit.SECONDS), "A must commit and pause before publishing")
+                assertEquals(1, repo.cachedSnapshot()?.entries?.size, "A's publish callback must still be paused")
+                val later = repo.ingest("bank", "b", "消费22元", 300)
+                val expected = later.entries.associate { it.id to it.amountMinor }
+                assertEquals(3, expected.size)
+                assertTrue(baseId in expected)
+                assertEquals(expected, repo.cachedSnapshot()?.entries?.associate { it.id to it.amountMinor })
+            } finally {
+                release.countDown()
+                writerA.join(5_000)
+            }
+            assertNull(failure.get())
+            val expected = repo.snapshot().entries.associate { it.id to it.amountMinor }
+            assertEquals(3, expected.size)
+            assertEquals(expected, repo.cachedSnapshot()?.entries?.associate { it.id to it.amountMinor },
+                "the delayed older callback must not overwrite the newer full snapshot")
+        }
+    }
+
+    @Test fun incrementalGapReloadsCommittedSnapshotAndKeepsContiguousPatchFast() = runBlocking {
+        withDatabase { db, _ ->
+            val repo = BookkeepingRepository(db)
+            val base = repo.ingest("bank", "base", "消费10元", 100)
+            val baseId = base.entries.single().id
+            val paused = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val failure = AtomicReference<Throwable?>()
+            val writerA = thread(name = "bookkeeping-delayed-gap-a") {
+                try {
+                    db.dailySatoriQueries.transactionWithResult {
+                        afterCommit {
+                            paused.countDown()
+                            check(release.await(5, TimeUnit.SECONDS))
+                        }
+                        repo.ingest("bank", "a", "消费11元", 200)
+                    }
+                } catch (error: Throwable) {
+                    failure.set(error)
+                    paused.countDown()
+                }
+            }
+            try {
+                assertTrue(paused.await(5, TimeUnit.SECONDS), "A must commit and pause before publishing")
+                assertEquals(1, repo.cachedSnapshot()?.entries?.size, "A's publish callback must still be paused")
+                repo.setNote(baseId, "after-b")
+                val reloaded = repo.cachedSnapshot()
+                assertNotNull(reloaded)
+                assertEquals(setOf(baseId, "bank:a"), reloaded.entries.map { it.id }.toSet())
+                assertEquals("after-b", reloaded.entries.single { it.id == baseId }.note)
+            } finally {
+                release.countDown()
+                writerA.join(5_000)
+            }
+            assertNull(failure.get())
+            val afterRelease = repo.cachedSnapshot()
+            assertNotNull(afterRelease)
+            assertEquals(repo.snapshot().entries.associate { it.id to it.amountMinor },
+                afterRelease.entries.associate { it.id to it.amountMinor })
+            assertEquals("after-b", afterRelease.entries.single { it.id == baseId }.note,
+                "the delayed earlier full callback must be ignored")
+
+            // The gap reload advanced the version; the next single-row edit is contiguous again.
+            db.dailySatoriQueries.upsertBookkeepingEntry("bad", "unreadable", 1, 1)
+            repo.setNote(baseId, "after-c")
+            assertEquals("after-c", repo.cachedSnapshot()?.entries?.single { it.id == baseId }?.note)
+            db.dailySatoriQueries.deleteBookkeepingEntry("bad")
+        }
+    }
+
+    @Test fun freshSubscriberUsesCachedLedgerWithoutRequeryingTable() = runBlocking {
+        withDatabase { db, driver ->
+            val repo = BookkeepingRepository(db)
+            assertNull(repo.cachedSnapshot())
+            val state = repo.ingest("bank", "one", "消费56元", 1000)
+            val id = state.entries.single().id
+            assertEquals(state, repo.cachedSnapshot())
+            val raw = db.dailySatoriQueries.selectBookkeepingEntries().executeAsOne().encrypted_payload
+            driver.execute(null, "UPDATE bookkeeping_entry SET encrypted_payload='broken' WHERE id=?", 1) {
+                bindString(0, id)
+            }
+            assertEquals(state, repo.observe().first(), "re-entry must present the cached ledger without a table decode")
+            driver.execute(null, "UPDATE bookkeeping_entry SET encrypted_payload=? WHERE id=?", 2) {
+                bindString(0, raw)
+                bindString(1, id)
+            }
+            repo.setNote(id, "updated")
+            assertEquals("updated", repo.cachedSnapshot()?.entries?.single()?.note)
+        }
+    }
+
+    @Test fun rollbackDoesNotPublishCacheAndLaterCommitStillNotifies() = runBlocking {
+        withDatabase { db, _ ->
+            val repo = BookkeepingRepository(db)
+            val base = repo.ingest("bank", "base", "消费55元", 500)
+            val states = Channel<LedgerState>(Channel.UNLIMITED)
+            val observer = launch { repo.observe().collect { states.send(it) } }
+            try {
+                assertEquals(base, withTimeout(5_000) { states.receive() })
+                assertFailsWith<IllegalStateException> {
+                    db.dailySatoriQueries.transactionWithResult {
+                        repo.ingest("bank", "rolled", "消费56元", 1000)
+                        error("rollback")
+                    }
+                }
+                assertEquals(base, repo.cachedSnapshot())
+                val committed = repo.ingest("bank", "kept", "消费57元", 2000)
+                assertEquals(committed, repo.cachedSnapshot())
+                assertEquals(committed, withTimeout(5_000) { states.receive() })
+            } finally {
+                observer.cancel()
+            }
+        }
+    }
+
+    @Test fun concurrentSubscriberAndWritesNeverOverwriteNewerPublishedCache() = runBlocking {
+        withDatabase { db, _ ->
+            val repo = BookkeepingRepository(db)
+            val states = Channel<LedgerState>(Channel.UNLIMITED)
+            val observer = launch(Dispatchers.Default) { repo.observe().collect { states.send(it) } }
+            try {
+                val firstId = repo.ingest("bank", "one", "消费56元", 1000).entries.single().id
+                withTimeout(5_000) {
+                    var next = states.receive()
+                    while (next.entries.none { it.id == firstId }) next = states.receive()
+                }
+                launch(Dispatchers.Default) {
+                    repeat(20) { index -> repo.ingest("bank", "w$index", "消费${index + 10}元", 2000L + index) }
+                }.join()
+                val latest = repo.snapshot()
+                val expected = latest.entries.associate { it.id to it.amountMinor }
+                withTimeout(5_000) {
+                    while (repo.cachedSnapshot()?.entries?.associate { it.id to it.amountMinor } != expected) delay(10)
+                }
+                assertEquals(expected, repo.cachedSnapshot()?.entries?.associate { it.id to it.amountMinor })
+                withTimeout(5_000) {
+                    var next = states.receive()
+                    while (next.entries.associate { it.id to it.amountMinor } != expected) next = states.receive()
+                    assertEquals(expected, next.entries.associate { it.id to it.amountMinor })
+                }
+                val hot = withTimeout(5_000) { repo.observe().first() }
+                assertEquals(expected, hot.entries.associate { it.id to it.amountMinor })
+            } finally {
+                observer.cancel()
+            }
+        }
+    }
+
     @Test fun bareDollarWaitsForCurrencyAndCanBeEnriched() = runBlocking {
         withDatabase { db, _ ->
             val repo = BookkeepingRepository(db)
@@ -152,6 +330,22 @@ class BookkeepingStorageTest {
             val unknown = repo.ingest("bank", "two", "消费12元，商户：某某科技", 2000).entries.last()
             repo.setCategory(unknown.id, LedgerCategory.OTHER)
             assertFalse(repo.backfillCategories())
+        }
+    }
+
+    @Test fun categoryBackfillRunsOnlyOncePerRepository() = runBlocking {
+        withDatabase { db, _ ->
+            val repo = BookkeepingRepository(db)
+            val entry = repo.ingest("bank", "one", "消费56元，商户：美团外卖", 1000).entries.single()
+            assertEquals(LedgerCategory.FOOD, entry.category)
+            repo.setCategory(entry.id, LedgerCategory.OTHER)
+
+            assertTrue(repo.backfillCategoriesOnce())
+            repo.setCategory(entry.id, LedgerCategory.OTHER)
+            assertFalse(repo.backfillCategoriesOnce())
+
+            assertEquals(LedgerCategory.OTHER, repo.cachedSnapshot()?.entries?.single()?.category,
+                "subsequent screen entries must not rescan the whole ledger")
         }
     }
 

@@ -5,6 +5,7 @@ import com.dailysatori.ui.component.appbar.PageAction
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.ui.geometry.Offset
@@ -40,8 +41,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.input.pointer.pointerInput
 import com.dailysatori.ui.feature.article.openArticleUrl
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +67,8 @@ import com.dailysatori.ui.feature.reminder.ReminderViewModel
 import com.dailysatori.ui.feature.reminder.repeatLabel
 import com.dailysatori.ui.feature.reminder.ReminderDueState
 import com.dailysatori.service.i18n.I18nService
+import com.dailysatori.ui.feature.settings.taskcenter.TaskCountBreakdown
+import com.dailysatori.ui.feature.settings.taskcenter.TaskCountCategory
 import org.koin.compose.koinInject
 import com.dailysatori.ui.theme.*
 import kotlinx.datetime.Clock
@@ -99,7 +104,7 @@ fun MySpaceScreen(
     val profile: ProfileViewModel = koinViewModel()
     val profileState by profile.state.collectAsStateWithLifecycle()
     val thoughtState by thoughts.state.collectAsStateWithLifecycle()
-    val allReminders by reminders.reminders.collectAsStateWithLifecycle()
+    val allReminders by reminders.displayReminders.collectAsStateWithLifecycle()
     val today by remember { localDayTicker() }.collectAsState(initial = Clock.System.todayIn(TimeZone.currentSystemDefault()))
     val phoneMessages: PhoneMessageRepository = koinInject()
     val intake by produceState(initialValue = emptyList<com.dailysatori.service.phone.PhoneMessage>(), key1 = Unit) {
@@ -170,7 +175,8 @@ fun MySpaceScreen(
 private fun MyLedger(today: LocalDate, onLedger: () -> Unit, onPending: () -> Unit) {
     val i18n = koinInject<I18nService>()
     val repository = koinInject<BookkeepingRepository>()
-    val ledger by remember(repository) { repository.observe() }.collectAsStateWithLifecycle(initialValue = null)
+    val cached = remember(repository) { repository.cachedSnapshot() }
+    val ledger by remember(repository) { repository.observe() }.collectAsStateWithLifecycle(initialValue = cached)
     val state = ledger
     MySectionCard {
         MySectionHeading(i18n.t("ledger.title"), onLedger)
@@ -251,38 +257,88 @@ private fun mySpaceWeekdayMeta(today: LocalDate, locale: Locale): String = if (l
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MyQuickActions(
+internal fun MyQuickActions(
     state: ProfileUiState,
     onAddReminder: () -> Unit,
     onChat: () -> Unit,
     onFavorites: () -> Unit,
     onTasks: () -> Unit,
 ) {
-    val taskStatus = stringResource(R.string.management_task_status, state.activeTaskCount, state.failedTaskCount)
     val i18n: I18nService = koinInject()
-    val attentionStatus = i18n.t("attention.task_count", state.taskAttentionCount)
+    val taskCounts = TaskCountBreakdown(
+        pending = state.pendingTaskCount,
+        running = state.runningTaskCount,
+        queued = state.queuedTaskCount,
+        paused = state.pausedTaskCount,
+    )
+    val statuses = taskCounts.nonZeroCategories(includePending = true).map { category ->
+        val text = i18n.t(
+            when (category) {
+                TaskCountCategory.Pending -> "attention.task_pending_compact"
+                TaskCountCategory.Running -> "attention.task_active_compact"
+                TaskCountCategory.Queued -> "attention.task_queued_compact"
+                TaskCountCategory.Paused -> "attention.task_paused_compact"
+            },
+            taskCounts.count(category),
+        )
+        MyTaskQuickStatus(category, text)
+    }
+    val separator = if (i18n.getCurrentLanguage() == "en") ", " else "，"
+    val taskStatus = statuses.joinToString(separator) { it.text }
+        .ifEmpty { i18n.t("attention.task_none_compact") }
     val columns = if (LocalDensity.current.fontScale > 1.3f) 2 else 4
-    FlowRow(Modifier.fillMaxWidth().padding(vertical = Spacing.s), maxItemsInEachRow = columns,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
-        MyQuickAction(Icons.Outlined.ChatBubbleOutline, stringResource(R.string.my_space_chat_shortcut), onChat, Modifier.weight(1f))
-        MyQuickAction(Icons.Outlined.BookmarkBorder, stringResource(R.string.my_space_favorites_shortcut), onFavorites, Modifier.weight(1f))
-        MyQuickAction(Icons.Default.Add, stringResource(R.string.my_space_add_reminder), onAddReminder, Modifier.weight(1f))
-        MyQuickAction(Icons.Outlined.TaskAlt, stringResource(R.string.personal_settings_tasks), onTasks,
-            Modifier.weight(1f).semantics { stateDescription = "$taskStatus · $attentionStatus" },
-            activeTaskCount = state.activeTaskCount, attentionCount = state.taskAttentionCount)
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = Spacing.s),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
+        FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = columns,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+            verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            MyQuickAction(Icons.Outlined.ChatBubbleOutline, stringResource(R.string.my_space_chat_shortcut), onChat, Modifier.weight(1f))
+            MyQuickAction(Icons.Outlined.BookmarkBorder, stringResource(R.string.my_space_favorites_shortcut), onFavorites, Modifier.weight(1f))
+            MyQuickAction(Icons.Default.Add, stringResource(R.string.my_space_add_reminder), onAddReminder, Modifier.weight(1f))
+            MyQuickAction(Icons.Outlined.TaskAlt, stringResource(R.string.personal_settings_tasks), onTasks,
+                Modifier.weight(1f).semantics { stateDescription = taskStatus },
+                attentionCount = state.taskAttentionCount)
+        }
+        if (statuses.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                statuses.forEach { status ->
+                    Text(
+                        status.text,
+                        modifier = Modifier
+                            .semantics { hideFromAccessibility() }
+                            .pointerInput(status, onTasks) { detectTapGestures(onTap = { onTasks() }) },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (status.category == TaskCountCategory.Pending) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        softWrap = false,
+                    )
+                }
+            }
+        }
     }
 }
+
+private data class MyTaskQuickStatus(val category: TaskCountCategory, val text: String)
 
 @Composable
 private fun MyQuickAction(
     icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier,
-    activeTaskCount: Long = 0, attentionCount: Int = 0,
+    attentionCount: Int = 0,
 ) {
-    val i18n: I18nService = koinInject()
     Column(modifier.clip(RoundedCornerShape(Radius.m)).clickable(role = Role.Button, onClick = onClick).padding(vertical = Spacing.xs),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
         BadgedBox(badge = {
-            if (attentionCount > 0) Badge(containerColor = MaterialTheme.colorScheme.secondary) { Text(attentionCount.toString()) }
+            if (attentionCount > 0) Badge(containerColor = MaterialTheme.colorScheme.secondary)
         }) {
             Surface(shape = RoundedCornerShape(Radius.circular), color = MaterialTheme.colorScheme.primaryContainer) {
                 Box(Modifier.size(Height.touchTarget), contentAlignment = Alignment.Center) {
@@ -291,8 +347,6 @@ private fun MyQuickAction(
             }
         }
         Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
-        if (activeTaskCount > 0) Text(i18n.t("attention.task_active", activeTaskCount),
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
     }
 }
 

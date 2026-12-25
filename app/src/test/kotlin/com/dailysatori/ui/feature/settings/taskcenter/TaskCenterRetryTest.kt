@@ -234,6 +234,43 @@ class TaskCenterRetryTest {
         assertNull(state.updatedSince)
     } }
 
+    @Test
+    fun entryRecentFailureFilterDoesNotEmptyCurrentAfterSwitchingTabs() = runBlocking { withDatabase { db ->
+        val repository = AsyncTaskRepository(db)
+        val activeIds = (1..9).map { index ->
+            repository.enqueue(AsyncTaskType.remote_news_fetch.name, "{}", "entry-active-$index")
+        }.toSet()
+        val failedIds = (1..3).map { index ->
+            repository.enqueue(AsyncTaskType.remote_news_fetch.name, "{}", "entry-failed-$index").also { claimAndFail(repository, it) }
+        }
+        val viewModel = viewModel(db, repository)
+
+        viewModel.applyEntryFilter(recentFailures = true)
+        val pendingEntry = viewModel.state.first { it.tasksLoaded && it.tab == TaskCenterTab.Pending }
+        assertEquals(emptySet(), pendingEntry.statuses, "entry must not write failed into the user filter")
+        assertEquals(9L, pendingEntry.activeTotal, "Current total must be ready on entry")
+        assertEquals(3L, pendingEntry.pendingTotal, "Pending total must be ready on entry")
+        assertEquals(failedIds.toSet(), pendingEntry.pendingItems.filterIsInstance<TaskCenterPendingItem.Task>().map { it.item.id }.toSet())
+        assertTrue(pendingEntry.currentItems.isEmpty(), "Pending tab keeps its own list separate from Current")
+
+        viewModel.selectTab(TaskCenterTab.Current)
+        val current = viewModel.state.first { it.tab == TaskCenterTab.Current && it.tasksLoaded }
+
+        assertEquals(emptySet(), current.statuses)
+        assertEquals(activeIds, current.currentItems.filterIsInstance<TaskCenterCurrentItem.Task>().map { it.item.id }.toSet())
+        assertEquals(9L, current.activeTotal)
+        assertEquals(3L, current.pendingTotal)
+        viewModel.toggleType(AsyncTaskType.remote_news_fetch.name)
+        viewModel.selectTab(TaskCenterTab.Pending)
+        viewModel.selectTab(TaskCenterTab.Current)
+        val preserved = assertNotNull(withTimeoutOrNull(3_000) {
+            viewModel.state.first {
+                it.tab == TaskCenterTab.Current && it.tasksLoaded && it.types == setOf(AsyncTaskType.remote_news_fetch.name)
+            }
+        }, "real user filters survive tab switches")
+        assertEquals(setOf(AsyncTaskType.remote_news_fetch.name), preserved.types)
+    } }
+
     private suspend fun awaitTask(repository: AsyncTaskRepository, originalId: Long, attempts: Int = 100): Async_task? {
         var found: Async_task? = null
         withTimeoutOrNull(3_000) {

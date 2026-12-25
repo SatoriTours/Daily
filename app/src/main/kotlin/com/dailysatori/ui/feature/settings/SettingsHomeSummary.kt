@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dailysatori.config.SettingKeys
 import com.dailysatori.config.findProvider
 import com.dailysatori.core.bookkeeping.hasNotificationListenerAccess
@@ -21,9 +22,17 @@ import com.dailysatori.ui.feature.settings.contentsources.ContentSourcesSettings
 import com.dailysatori.ui.feature.settings.reminder.ReminderDeliveryAccess
 import com.dailysatori.ui.feature.settings.reminder.ReminderSettingsViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import java.text.DateFormat
@@ -36,6 +45,60 @@ internal data class HomeSummary(
     val smsEnabled: Boolean = false,
     val notificationEnabled: Boolean = false,
 )
+
+/** Retains the last loaded settings summary across entries while one background refresh runs. */
+internal class HomeSummaryCache {
+    private val _summary = MutableStateFlow<HomeSummary?>(null)
+    val summary: StateFlow<HomeSummary?> = _summary.asStateFlow()
+    private val lock = Any()
+    private var loadJob: Job? = null
+    private var pendingLoader: (suspend () -> HomeSummary)? = null
+
+    fun refresh(scope: CoroutineScope, loader: suspend () -> HomeSummary): Job {
+        val job = synchronized(lock) {
+            val active = loadJob
+            if (active?.isActive == true) {
+                pendingLoader = loader
+                return active
+            }
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) { run(loader) }.also { loadJob = it }
+        }
+        job.start()
+        return job
+    }
+
+    private suspend fun run(initial: suspend () -> HomeSummary) {
+        val self = coroutineContext[Job]
+        var loader = initial
+        try {
+            while (true) {
+                val loaded = try {
+                    loader()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                val next = synchronized(lock) {
+                    if (loaded != null) _summary.value = loaded
+                    val pending = pendingLoader
+                    pendingLoader = null
+                    if (pending == null) loadJob = null
+                    pending
+                }
+                if (next == null) return
+                loader = next
+            }
+        } finally {
+            synchronized(lock) {
+                if (loadJob === self) {
+                    loadJob = null
+                    pendingLoader = null
+                }
+            }
+        }
+    }
+}
 
 internal fun ReminderDeliveryAccess.problem(): String? = when {
     !notificationsAllowed -> "notify_missing"
@@ -67,23 +130,35 @@ private fun I18nService.intakeLabel(
 
 @Composable
 internal fun rememberHomeSummary(
-    reminders: ReminderSettingsViewModel, backingUp: Boolean, i18n: I18nService,
+    viewModel: SettingsViewModel,
+    reminders: ReminderSettingsViewModel,
+    backingUp: Boolean,
+    i18n: I18nService,
 ): HomeSummary {
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val sources = koinViewModel<ContentSourcesSettingsViewModel>()
+    val summary by viewModel.homeSummary.collectAsStateWithLifecycle()
     val reader = HomeSummaryReader(
         context, i18n, sources, koinInject(), koinInject(), koinInject(),
         koinInject(), koinInject(), koinInject(), koinInject(),
     )
-    var summary by remember { mutableStateOf(HomeSummary()) }
-    LaunchedEffect(owner, backingUp) {
+    LaunchedEffect(owner, viewModel) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             reminders.refreshDeliveryAccess()
-            summary = withContext(Dispatchers.IO) { reader.load() }
+            viewModel.refreshHomeSummary { reader.load() }
         }
     }
-    return summary
+    var backupWasRunning by remember { mutableStateOf(false) }
+    LaunchedEffect(backingUp) {
+        if (backingUp) {
+            backupWasRunning = true
+        } else if (backupWasRunning) {
+            backupWasRunning = false
+            viewModel.refreshHomeSummary { reader.load() }
+        }
+    }
+    return summary ?: HomeSummary()
 }
 
 private class HomeSummaryReader(

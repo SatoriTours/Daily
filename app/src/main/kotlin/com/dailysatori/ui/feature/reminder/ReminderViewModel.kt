@@ -48,8 +48,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.DayOfWeek
@@ -403,7 +405,12 @@ data class ReminderUiState(
     val completionUndo: ReminderCompletionSnapshot? = null,
     val completionError: ReminderCompletionError? = null,
     val completingIds: Set<String> = emptySet(),
+    /** Completion already shown in the list; cleared once the stored row or a failure is observed. */
+    val optimisticallyCompletedIds: Set<String> = emptySet(),
 )
+
+internal fun displayReminders(reminders: List<Reminder>, ui: ReminderUiState): List<Reminder> =
+    if (ui.optimisticallyCompletedIds.isEmpty()) reminders else reminders.filterNot { it.id in ui.optimisticallyCompletedIds }
 
 class ReminderViewModel(
     private val savedStateHandle: SavedStateHandle,
@@ -414,6 +421,8 @@ class ReminderViewModel(
     private val asyncTaskRepository: AsyncTaskRepository,
     private val taskScheduler: AsyncTaskScheduler,
     private val context: Context,
+    private val completeAction: suspend (String, Long?) -> ReminderCompletionSnapshot? =
+        { id, expectedVersion -> coordinator.completeUndoable(id, expectedVersion) },
 ) : ViewModel() {
     private val _state = MutableStateFlow(
         ReminderUiState(aiParse = decodeReminderBatchState(savedStateHandle[REMINDER_BATCH_STATE_KEY]) ?: ReminderAiParseState()),
@@ -431,11 +440,15 @@ class ReminderViewModel(
         .map { custom -> builtInProfiles() + custom }
         .withUiObservationError { _state.update { it.copy(error = context.getString(R.string.reminder_profiles_load_failed)) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), builtInProfiles())
-    val visibleReminders: StateFlow<List<Reminder>> = combine(reminders, state) { items, ui -> filterReminders(items, ui.filter) }
+    val displayReminders: StateFlow<List<Reminder>> = combine(reminders, state) { items, ui -> displayReminders(items, ui) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val visibleReminders: StateFlow<List<Reminder>> = combine(reminders, state) { items, ui ->
+        filterReminders(displayReminders(items, ui), ui.filter)
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val listState: StateFlow<ReminderListState> by lazy {
         combine(reminders, state, com.dailysatori.ui.feature.profile.localDayTicker()) { items, ui, today ->
-            buildReminderListState(items, today, ui.listMode, ui.listFilter)
+            buildReminderListState(displayReminders(items, ui), today, ui.listMode, ui.listFilter)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), buildReminderListState(emptyList(), Clock.System.todayIn(TimeZone.currentSystemDefault()), ReminderListMode.RECENT, ReminderListFilter()))
     }
 
@@ -651,36 +664,76 @@ class ReminderViewModel(
 
     fun pause(id: String) = mutateAndRecompute(id) { repository.pause(id) }
     fun resume(id: String) = mutateAndRecompute(id) { repository.resume(id) }
-    fun complete(id: String, expectedVersion: Long? = null) = viewModelScope.launch {
-        if (id in _state.value.completingIds) return@launch
-        _state.update { it.copy(completingIds = it.completingIds + id, completionError = null) }
-        try {
-            val undo = withContext(Dispatchers.IO) { coordinator.completeUndoable(id, expectedVersion) }
-            _state.update { it.copy(completionUndo = undo ?: it.completionUndo,
-                completionError = if (undo == null) ReminderCompletionError.COMPLETE else null) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            _state.update { it.copy(completionError = ReminderCompletionError.COMPLETE) }
-        } finally {
-            _state.update { it.copy(completingIds = it.completingIds - id) }
+    fun complete(id: String, expectedVersion: Long? = null): Job {
+        var accepted = false
+        _state.update { current ->
+            if (id in current.completingIds || id in current.optimisticallyCompletedIds) current else {
+                accepted = true
+                current.copy(
+                    completingIds = current.completingIds + id,
+                    optimisticallyCompletedIds = current.optimisticallyCompletedIds + id,
+                    completionError = null,
+                )
+            }
+        }
+        if (!accepted) return Job().apply { complete() }
+        return viewModelScope.launch {
+            try {
+                val undo = withContext(Dispatchers.IO) { completeAction(id, expectedVersion) }
+                _state.update {
+                    it.copy(
+                        completingIds = it.completingIds - id,
+                        completionUndo = undo ?: it.completionUndo,
+                        completionError = if (undo == null) ReminderCompletionError.COMPLETE else null,
+                    )
+                }
+                if (undo != null) {
+                    val completedVersion = undo.reminder.version + 1
+                    withTimeoutOrNull(2_000) {
+                        reminders.first { items ->
+                            items.firstOrNull { it.id == id }?.version?.let { it >= completedVersion } == true
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _state.update {
+                    it.copy(completingIds = it.completingIds - id, completionError = ReminderCompletionError.COMPLETE)
+                }
+            } finally {
+                _state.update {
+                    it.copy(
+                        completingIds = it.completingIds - id,
+                        optimisticallyCompletedIds = it.optimisticallyCompletedIds - id,
+                    )
+                }
+            }
         }
     }
 
-    fun undoCompletion(snapshot: ReminderCompletionSnapshot) = viewModelScope.launch {
+    fun undoCompletion(snapshot: ReminderCompletionSnapshot): Job {
         val id = snapshot.reminder.id
-        if (_state.value.completionUndo != snapshot || id in _state.value.completingIds) return@launch
-        _state.update { it.copy(completingIds = it.completingIds + id) }
-        try {
-            val restored = withContext(Dispatchers.IO) { coordinator.undoCompletion(snapshot) }
-            _state.update { it.copy(completionUndo = it.completionUndo.takeUnless { token -> token == snapshot },
-                completionError = if (restored) null else ReminderCompletionError.UNDO) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            _state.update { it.copy(completionError = ReminderCompletionError.UNDO) }
-        } finally {
-            _state.update { it.copy(completingIds = it.completingIds - id) }
+        var accepted = false
+        _state.update { current ->
+            if (current.completionUndo != snapshot || id in current.completingIds) current else {
+                accepted = true
+                current.copy(completingIds = current.completingIds + id)
+            }
+        }
+        if (!accepted) return Job().apply { complete() }
+        return viewModelScope.launch {
+            try {
+                val restored = withContext(Dispatchers.IO) { coordinator.undoCompletion(snapshot) }
+                _state.update { it.copy(completionUndo = it.completionUndo.takeUnless { token -> token == snapshot },
+                    completionError = if (restored) null else ReminderCompletionError.UNDO) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _state.update { it.copy(completionError = ReminderCompletionError.UNDO) }
+            } finally {
+                _state.update { it.copy(completingIds = it.completingIds - id) }
+            }
         }
     }
 

@@ -42,32 +42,204 @@ data class LedgerUiState(
         bucket.totals.firstOrNull { it.currency == currency }?.expense ?: 0L
 }
 
-class LedgerViewModel(
+internal data class LedgerSelection(
+    val tab: LedgerTab = LedgerTab.DETAIL,
+    val detail: LedgerPeriod = LedgerPeriod.DAY,
+    val analysis: LedgerPeriod = LedgerPeriod.MONTH,
+    val anchor: LocalDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date,
+)
+
+internal data class LedgerProjection(
+    val ledger: LedgerState,
+    val primaryCurrency: String,
+    val buckets: List<LedgerBucket>,
+    val totals: List<LedgerTotal>,
+    val previousExpense: Long,
+    val trend: List<LedgerBucket>,
+    val categories: List<LedgerCategoryTotal>,
+    val merchants: List<LedgerMerchantTotal>,
+    val pending: List<LedgerEntry>,
+)
+
+internal fun projectLedger(
+    selection: LedgerSelection,
+    ledger: LedgerState,
+    zone: TimeZone = TimeZone.currentSystemDefault(),
+    engine: LedgerEngine = LedgerEngine(),
+): LedgerProjection {
+    val scope = if (selection.tab == LedgerTab.DETAIL) selection.detail else selection.analysis
+    val (from, to) = engine.range(scope, selection.anchor, zone)
+    val totals = engine.totals(ledger, from, to)
+    val currency = totals.maxByOrNull { it.expense }?.takeIf { it.expense > 0L }?.currency
+        ?: totals.firstOrNull()?.currency ?: "CNY"
+    val buckets = if (selection.tab == LedgerTab.DETAIL) {
+        engine.buckets(ledger, selection.detail, selection.anchor, zone).filter { it.entries.isNotEmpty() }
+    } else {
+        emptyList()
+    }
+    val trend = if (selection.tab == LedgerTab.ANALYSIS) {
+        when (selection.analysis) {
+            LedgerPeriod.QUARTER -> engine.buckets(ledger, LedgerPeriod.WEEK, selection.anchor, zone, count = 13)
+            LedgerPeriod.YEAR -> engine.buckets(ledger, LedgerPeriod.MONTH, selection.anchor, zone, count = 12)
+            else -> engine.buckets(ledger, LedgerPeriod.DAY, selection.anchor, zone, count = selection.anchor.dayOfMonth)
+        }.reversed()
+    } else {
+        emptyList()
+    }
+    return LedgerProjection(
+        ledger = ledger,
+        primaryCurrency = currency,
+        buckets = buckets,
+        totals = totals,
+        previousExpense = engine.previousExpense(ledger, scope, selection.anchor, zone, currency),
+        trend = trend,
+        categories = if (selection.tab == LedgerTab.ANALYSIS) {
+            engine.categoryTotals(ledger, selection.analysis, selection.anchor, zone, currency)
+        } else {
+            emptyList()
+        },
+        merchants = if (selection.tab == LedgerTab.ANALYSIS) {
+            engine.merchantTotals(ledger, selection.analysis, selection.anchor, zone, limit = 5, currency = currency)
+        } else {
+            emptyList()
+        },
+        pending = ledger.entries.filter { it.status == LedgerStatus.PENDING }.sortedByDescending { it.receivedAt },
+    )
+}
+
+private data class CachedProjection(val ledger: LedgerState, val projection: LedgerProjection)
+
+private object LedgerProjectionCache {
+    private val entries = mutableMapOf<LedgerSelection, CachedProjection>()
+
+    fun get(selection: LedgerSelection, ledger: LedgerState): LedgerProjection? = synchronized(entries) {
+        entries[selection]?.takeIf { it.ledger === ledger }?.projection
+    }
+
+    fun put(selection: LedgerSelection, ledger: LedgerState, projection: LedgerProjection) = synchronized(entries) {
+        if (entries.size > 16) entries.clear()
+        entries[selection] = CachedProjection(ledger, projection)
+    }
+}
+
+private fun LedgerUiState.applyProjection(selection: LedgerSelection, projection: LedgerProjection): LedgerUiState = copy(
+    tab = selection.tab,
+    detail = selection.detail,
+    analysis = selection.analysis,
+    anchor = selection.anchor,
+    ledger = projection.ledger,
+    primaryCurrency = projection.primaryCurrency,
+    buckets = projection.buckets,
+    totals = projection.totals,
+    previousExpense = projection.previousExpense,
+    trend = projection.trend,
+    categories = projection.categories,
+    merchants = projection.merchants,
+    pending = projection.pending,
+    entry = entry?.let { open -> projection.ledger.entries.firstOrNull { it.id == open.id } },
+    failed = false,
+    loaded = true,
+)
+
+class LedgerViewModel internal constructor(
     private val repository: BookkeepingRepository,
     private val service: BookkeepingService,
     private val phone: PhoneAssistantService,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val projector: suspend (LedgerSelection, LedgerState) -> LedgerProjection = { selection, ledger ->
+        projectLedger(selection, ledger)
+    },
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(LedgerUiState())
-    val state = mutableState.asStateFlow()
     private val engine = LedgerEngine()
+    private val initialSelection = LedgerSelection()
+    private val initialLedger = repository.cachedSnapshot()
+    private val initialProjection = initialLedger?.let { LedgerProjectionCache.get(initialSelection, it) }
+    private val mutableState = MutableStateFlow(
+        if (initialProjection != null) {
+            LedgerUiState(
+                tab = initialSelection.tab,
+                detail = initialSelection.detail,
+                analysis = initialSelection.analysis,
+                anchor = initialSelection.anchor,
+            ).applyProjection(initialSelection, initialProjection)
+        } else {
+            LedgerUiState(
+                tab = initialSelection.tab,
+                detail = initialSelection.detail,
+                analysis = initialSelection.analysis,
+                anchor = initialSelection.anchor,
+            )
+        },
+    )
+    val state = mutableState.asStateFlow()
+
+    private class RecomputeRequest(
+        val selection: LedgerSelection,
+        val ledger: LedgerState?,
+        val loaded: Boolean,
+    )
+
+    private val requests = MutableStateFlow(
+        RecomputeRequest(initialSelection, initialLedger, initialLedger != null),
+    )
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { repository.backfillCategories() }
+        viewModelScope.launch(computeDispatcher) {
+            requests.collectLatest { request ->
+                val ledger = request.ledger ?: return@collectLatest
+                val selection = request.selection
+                val projection = projector(selection, ledger)
+                currentCoroutineContext().ensureActive()
+                if (repository.cachedSnapshot() === ledger) {
+                    LedgerProjectionCache.put(selection, ledger, projection)
+                }
+                mutableState.update { current -> current.applyProjection(selection, projection) }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            repository.observe().catch { mutableState.update { it.copy(failed = true) } }
-                .collect { ledger -> mutableState.update { summary(it, ledger) } }
+            var backfillStarted = false
+            repository.observe()
+                .catch { mutableState.update { it.copy(failed = true) } }
+                .collect { ledger ->
+                    requests.update { current ->
+                        if (current.ledger === ledger && current.loaded) current
+                        else RecomputeRequest(current.selection, ledger, loaded = true)
+                    }
+                    if (!backfillStarted) {
+                        backfillStarted = true
+                        viewModelScope.launch(Dispatchers.IO) { repository.backfillCategoriesOnce() }
+                    }
+                }
         }
     }
 
-    fun selectTab(tab: LedgerTab) = mutableState.update { summary(it.copy(tab = tab), it.ledger) }
-
-    fun selectPeriod(period: LedgerPeriod) = mutableState.update {
-        val next = if (it.tab == LedgerTab.DETAIL) it.copy(detail = period) else it.copy(analysis = period)
-        summary(next, it.ledger)
+    private fun updateSelection(transform: (LedgerSelection) -> LedgerSelection) {
+        requests.update { current ->
+            val next = transform(current.selection)
+            if (next == current.selection) current else RecomputeRequest(next, current.ledger, current.loaded)
+        }
     }
 
-    fun shift(delta: Int) = mutableState.update {
-        summary(it.copy(anchor = engine.shift(it.anchor, it.period, delta)), it.ledger)
+    fun selectTab(tab: LedgerTab) = updateSelection { it.copy(tab = tab) }
+
+    fun selectPeriod(sourceTab: LedgerTab, period: LedgerPeriod) {
+        val allowed = if (sourceTab == LedgerTab.DETAIL) DETAIL_PERIODS else ANALYSIS_PERIODS
+        if (period !in allowed) return
+        updateSelection { selection ->
+            if (selection.tab != sourceTab) selection
+            else if (sourceTab == LedgerTab.DETAIL) selection.copy(detail = period)
+            else selection.copy(analysis = period)
+        }
+    }
+
+    fun shift(sourceTab: LedgerTab, delta: Int) {
+        updateSelection { selection ->
+            if (selection.tab != sourceTab) selection
+            else {
+                val scope = if (sourceTab == LedgerTab.DETAIL) selection.detail else selection.analysis
+                selection.copy(anchor = engine.shift(selection.anchor, scope, delta))
+            }
+        }
     }
 
     fun openEntry(id: String) = mutableState.update { it.copy(entry = it.ledger.entries.firstOrNull { entry -> entry.id == id }) }
@@ -98,40 +270,10 @@ class LedgerViewModel(
         mutableState.update { it.copy(entry = null) }
     }
 
-    fun refresh() = action { mutableState.update { summary(it, repository.snapshot()) } }
-
-    /** Everything the list, the summary card and the analysis tab need for the current anchors. */
-    private fun summary(state: LedgerUiState, ledger: LedgerState): LedgerUiState {
-        val zone = TimeZone.currentSystemDefault()
-        val scope = if (state.tab == LedgerTab.DETAIL) state.detail else state.analysis
-        val (from, to) = engine.range(scope, state.anchor, zone)
-        val totals = engine.totals(ledger, from, to)
-        val currency = totals.maxByOrNull { it.expense }?.takeIf { it.expense > 0L }?.currency
-            ?: totals.firstOrNull()?.currency ?: "CNY"
-        return state.copy(
-            ledger = ledger,
-            primaryCurrency = currency,
-            // Only days/weeks/months that actually have entries are listed.
-            buckets = if (state.tab == LedgerTab.DETAIL)
-                engine.buckets(ledger, state.detail, state.anchor, zone).filter { it.entries.isNotEmpty() } else emptyList(),
-            trend = if (state.tab == LedgerTab.ANALYSIS) trend(ledger, state.analysis, state.anchor, zone) else emptyList(),
-            totals = totals,
-            previousExpense = engine.previousExpense(ledger, scope, state.anchor, zone, currency),
-            categories = if (state.tab == LedgerTab.ANALYSIS) engine.categoryTotals(ledger, state.analysis, state.anchor, zone, currency) else emptyList(),
-            merchants = if (state.tab == LedgerTab.ANALYSIS) engine.merchantTotals(ledger, state.analysis, state.anchor, zone, limit = 5, currency = currency) else emptyList(),
-            pending = ledger.entries.filter { it.status == LedgerStatus.PENDING }.sortedByDescending { it.receivedAt },
-            entry = state.entry?.let { open -> ledger.entries.firstOrNull { it.id == open.id } },
-            failed = false,
-            loaded = true,
-        )
+    fun refresh() = action {
+        val ledger = repository.snapshot()
+        requests.update { current -> RecomputeRequest(current.selection, ledger, loaded = true) }
     }
-
-    /** Oldest-first buckets for the bar chart: a month shows days, a quarter weeks, a year months. */
-    private fun trend(ledger: LedgerState, period: LedgerPeriod, anchor: LocalDate, zone: TimeZone): List<LedgerBucket> = when (period) {
-        LedgerPeriod.QUARTER -> engine.buckets(ledger, LedgerPeriod.WEEK, anchor, zone, count = 13)
-        LedgerPeriod.YEAR -> engine.buckets(ledger, LedgerPeriod.MONTH, anchor, zone, count = 12)
-        else -> engine.buckets(ledger, LedgerPeriod.DAY, anchor, zone, count = anchor.dayOfMonth)
-    }.reversed()
 
     private fun action(block: suspend () -> Unit) {
         if (state.value.busy) return

@@ -2,6 +2,7 @@ package com.dailysatori.ui.feature.settings.taskcenter
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import co.touchlab.kermit.Logger
 import com.dailysatori.core.task.AsyncTaskLogStore
 import com.dailysatori.data.repository.AsyncTaskCancellationSnapshot
 import com.dailysatori.data.repository.AsyncTaskCancellationTarget
@@ -14,7 +15,6 @@ import com.dailysatori.service.asynctask.AsyncTaskFilter
 import com.dailysatori.service.asynctask.AsyncTaskListItem
 import com.dailysatori.service.asynctask.AsyncTaskOverview
 import com.dailysatori.service.asynctask.RECENT_TASK_FAILURE_WINDOW_MS
-import com.dailysatori.service.asynctask.recentFailedTaskFilter
 import com.dailysatori.service.asynctask.recentTaskFailureCutoffs
 import com.dailysatori.service.articleai.ArticleAiQueue
 import com.dailysatori.service.asynctask.AsyncTaskType
@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -94,6 +95,10 @@ data class TaskCenterState(
     val tab: TaskCenterTab = TaskCenterTab.Current,
     /** Count of the same filtered, user-visible items the list can show. */
     val activeTotal: Long? = null,
+    /** Current-tab visible rows split by real state; never counts queued or paused as running. */
+    val runningTotal: Long = 0,
+    val queuedTotal: Long = 0,
+    val pausedTotal: Long = 0,
     /** One real reading-queue item, only while it has queued or running work and matches the filter. */
     val articleQueue: ArticleQueueItem? = null,
     val articleFailures: List<ArticleAiFailureUi> = emptyList(),
@@ -107,7 +112,10 @@ data class TaskCenterState(
     val articleAiActivity: ArticleAiActivity? = null,
     val pendingTotal: Long? = null,
     val filtersExpanded: Boolean = false,
-)
+) {
+    internal val currentCountBreakdown: TaskCountBreakdown
+        get() = TaskCountBreakdown(running = runningTotal, queued = queuedTotal, paused = pausedTotal)
+}
 
 private data class SelectedTaskState(
     val task: Async_task?,
@@ -153,6 +161,7 @@ private data class TaskCenterQueryResult(
     val page: AsyncTaskCenterPage,
     val attentionTasks: List<AsyncTaskListItem>,
     val currentCount: Long,
+    val runningCount: Long,
     val articleAiActivity: ArticleAiActivity?,
     val articleFailures: List<com.dailysatori.data.repository.ArticleAiFailure>,
     val articleHistory: List<com.dailysatori.data.repository.ArticleAiHistoryRecord>,
@@ -164,6 +173,7 @@ private data class TaskCenterCoreFacts(
     val page: AsyncTaskCenterPage,
     val attention: List<AsyncTaskListItem>,
     val currentCount: Long,
+    val runningCount: Long,
 )
 
 private data class TaskCenterQueueFacts(
@@ -183,6 +193,14 @@ private data class TaskCenterQuery(
     val limit: Int,
     val tab: TaskCenterTab,
     val filtersExpanded: Boolean,
+    val failureCutoff: Long,
+)
+
+private data class TaskCenterFilterState(
+    val effective: AsyncTaskFilter,
+    val user: AsyncTaskFilter,
+    val tab: TaskCenterTab,
+    val failureCutoff: Long,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -219,6 +237,8 @@ class TaskCenterViewModel(
     private var entryFilterApplied = false
     private val pageLimit = MutableStateFlow(DEFAULT_TASK_CENTER_PAGE_SIZE)
     private val tab = MutableStateFlow(TaskCenterTab.Current)
+    private val failureCutoff = recentTaskFailureCutoffs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Clock.System.now().toEpochMilliseconds() - RECENT_TASK_FAILURE_WINDOW_MS)
     private val filtersExpanded = MutableStateFlow(false)
     private val selectedTaskId = MutableStateFlow<Long?>(null)
     private val assistantResumeBlocked = MutableStateFlow(false)
@@ -247,32 +267,34 @@ class TaskCenterViewModel(
     }
 
     /**
-     * The tab decides which statuses are in play; a user status filter narrows that set instead of
-     * overriding it, so switching tabs can never silently show statuses the tab excludes.
+     * Entry intent only selects the Pending tab; Pending itself owns its 24h failure window.
+     * The user's type/status filter stays untouched, and Current/History never inherit that window.
      */
-    private val effectiveFilter = combine(filter, tab, recentTaskFailureCutoffs()) { current, currentTab, cutoff ->
-        AsyncTaskFilter(
-            types = current.types,
-            statuses = taskCenterEffectiveStatuses(current.statuses, currentTab),
-            showTerminal = true,
-            updatedSince = current.updatedSince?.let { cutoff },
+    private val filterState = combine(filter, tab, failureCutoff) { current, currentTab, cutoff ->
+        val userSince = current.updatedSince?.let { cutoff }
+        TaskCenterFilterState(
+            effective = AsyncTaskFilter(
+                types = current.types,
+                statuses = taskCenterEffectiveStatuses(current.statuses, currentTab),
+                showTerminal = true,
+                updatedSince = if (currentTab == TaskCenterTab.Pending) userSince ?: cutoff else userSince,
+            ),
+            user = current,
+            tab = currentTab,
+            failureCutoff = cutoff,
         )
     }.distinctUntilChanged()
 
-    val state: StateFlow<TaskCenterState> = combine(
-        effectiveFilter,
-        filter,
+    private val queryState: StateFlow<TaskCenterState> = combine(
+        filterState,
         pageLimit,
-        tab,
         filtersExpanded,
-    ) { effective, user, limit, currentTab, expanded ->
-        TaskCenterQuery(effective, user, limit, currentTab, expanded)
+    ) { filters, limit, expanded ->
+        TaskCenterQuery(filters.effective, filters.user, limit, filters.tab, expanded, filters.failureCutoff)
     }
         .flatMapLatest { query ->
             val isHistory = query.tab == TaskCenterTab.History
-            val attention = recentTaskFailureCutoffs().flatMapLatest { cutoff ->
-                repository.observeTasksNeedingAttention(cutoff, excludeArticleAiWakes = true)
-            }
+            val attention = repository.observeTasksNeedingAttention(query.failureCutoff, excludeArticleAiWakes = true)
             // Pending rows come from the attention query so acknowledged/superseded failures stay hidden.
             val page = if (query.tab == TaskCenterTab.Pending) {
                 flowOf(AsyncTaskCenterPage(emptyList(), 0, query.limit))
@@ -284,15 +306,30 @@ class TaskCenterViewModel(
                 )
             }
             // The Current badge uses the same filtered rows as its list, never a global unfiltered total.
+            val currentStatuses = taskCenterEffectiveStatuses(query.userFilter.statuses, TaskCenterTab.Current)
+            val currentUpdatedSince = query.userFilter.updatedSince?.let { query.failureCutoff }
             val currentCount = repository.observeTaskCenterCount(
                 AsyncTaskFilter(
                     types = query.userFilter.types,
-                    statuses = taskCenterEffectiveStatuses(query.userFilter.statuses, TaskCenterTab.Current),
+                    statuses = currentStatuses,
                     showTerminal = true,
-                    updatedSince = query.effectiveFilter.updatedSince,
+                    updatedSince = currentUpdatedSince,
                 ),
                 excludeArticleAiWakes = true,
             )
+            val runningCount = if (AsyncTaskStatus.running.name in currentStatuses) {
+                repository.observeTaskCenterCount(
+                    AsyncTaskFilter(
+                        types = query.userFilter.types,
+                        statuses = setOf(AsyncTaskStatus.running.name),
+                        showTerminal = true,
+                        updatedSince = currentUpdatedSince,
+                    ),
+                    excludeArticleAiWakes = true,
+                )
+            } else {
+                flowOf(0L)
+            }
             // The queue and per-article failures are observed directly, so a new job or a pause flag
             // refreshes the card without waiting for an unrelated task row to change.
             val activity = articleAiQueue?.observeActivity() ?: flowOf(null)
@@ -330,8 +367,8 @@ class TaskCenterViewModel(
             } else {
                 flowOf(0L)
             }
-            val core = combine(page, attention, currentCount) { taskPage, attentionTasks, count ->
-                TaskCenterCoreFacts(taskPage, attentionTasks, count)
+            val core = combine(page, attention, currentCount, runningCount) { taskPage, attentionTasks, count, running ->
+                TaskCenterCoreFacts(taskPage, attentionTasks, count, running)
             }
             val queue = combine(activity, failures) { queueActivity, failureRows ->
                 TaskCenterQueueFacts(queueActivity, failureRows)
@@ -344,6 +381,7 @@ class TaskCenterViewModel(
                     page = coreFacts.page,
                     attentionTasks = coreFacts.attention,
                     currentCount = coreFacts.currentCount,
+                    runningCount = coreFacts.runningCount,
                     articleAiActivity = queueFacts.activity,
                     articleFailures = queueFacts.failures,
                     articleHistory = historyFacts.articles,
@@ -352,6 +390,10 @@ class TaskCenterViewModel(
                 )
             }.combine(selected) { result, selectedTask ->
                 buildTaskCenterState(query, result, selectedTask)
+            }.catch { error ->
+                if (error is CancellationException || error !is Exception) throw error
+                Logger.withTag("TaskCenter").w { "Task center query failed (${error::class.simpleName})" }
+                emit(emptyQueryState(query))
             }
         }
         .combine(sourceNames) { state, names -> state.copy(sourceNames = names) }
@@ -362,6 +404,38 @@ class TaskCenterViewModel(
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskCenterState())
+
+    val state: StateFlow<TaskCenterState> = combine(tab, queryState) { selectedTab, loaded ->
+        if (loaded.tab == selectedTab) loaded else loaded.awaitingTab(selectedTab)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskCenterState())
+
+    private fun TaskCenterState.awaitingTab(selectedTab: TaskCenterTab): TaskCenterState = copy(
+        tab = selectedTab,
+        updatedSince = null,
+        tasks = emptyList(),
+        hasMore = false,
+        loadedCount = 0,
+        tasksLoaded = false,
+        attentionOnly = selectedTab == TaskCenterTab.Pending,
+        articleQueue = null,
+        currentItems = emptyList(),
+        pendingItems = emptyList(),
+        historyItems = emptyList(),
+    )
+
+    private fun emptyQueryState(query: TaskCenterQuery): TaskCenterState = TaskCenterState(
+        types = query.userFilter.types,
+        statuses = query.userFilter.statuses,
+        showTerminal = true,
+        updatedSince = when (query.tab) {
+            TaskCenterTab.Pending -> query.failureCutoff
+            else -> query.userFilter.updatedSince?.let { query.failureCutoff }
+        },
+        tasksLoaded = false,
+        requestedLimit = query.limit,
+        tab = query.tab,
+        filtersExpanded = query.filtersExpanded,
+    )
 
     private fun buildTaskCenterState(
         query: TaskCenterQuery,
@@ -374,7 +448,7 @@ class TaskCenterViewModel(
             activity = result.articleAiActivity,
             types = query.userFilter.types,
             userStatuses = query.userFilter.statuses,
-            updatedSince = query.effectiveFilter.updatedSince,
+            updatedSince = query.userFilter.updatedSince?.let { query.failureCutoff },
             nowMs = now,
         )
         // The Pending badge is real even while another tab is open, so it is always computed from the
@@ -384,10 +458,15 @@ class TaskCenterViewModel(
             failures = failures,
             types = query.userFilter.types,
             effectiveStatuses = taskCenterEffectiveStatuses(query.userFilter.statuses, TaskCenterTab.Pending),
-            updatedSince = query.effectiveFilter.updatedSince,
+            updatedSince = query.failureCutoff,
             limit = if (query.tab == TaskCenterTab.Pending) query.limit else 1,
         )
-        val currentTotal = result.currentCount + if (queue != null) 1 else 0
+        val currentCounts = taskCenterCurrentBreakdown(
+            dbRunning = result.runningCount,
+            dbCurrentTotal = result.currentCount,
+            queuePhase = queue?.phase,
+        )
+        val currentTotal = currentCounts.currentTotal
         val currentItems = if (query.tab == TaskCenterTab.Current) {
             taskCenterCurrentItems(queue, result.page.tasks, query.limit)
         } else {
@@ -414,7 +493,10 @@ class TaskCenterViewModel(
             types = query.userFilter.types,
             statuses = query.userFilter.statuses,
             showTerminal = true,
-            updatedSince = query.userFilter.updatedSince,
+            updatedSince = when (query.tab) {
+                TaskCenterTab.Pending -> query.failureCutoff
+                else -> query.userFilter.updatedSince?.let { query.failureCutoff }
+            },
             tasks = result.page.tasks,
             hasMore = if (total != null) total > loaded else result.page.hasMore,
             loadedCount = loaded,
@@ -429,6 +511,9 @@ class TaskCenterViewModel(
             attentionOnly = query.tab == TaskCenterTab.Pending,
             tab = query.tab,
             activeTotal = currentTotal,
+            runningTotal = currentCounts.running,
+            queuedTotal = currentCounts.queued,
+            pausedTotal = currentCounts.paused,
             articleQueue = if (query.tab == TaskCenterTab.Current) queue else null,
             articleFailures = failures,
             currentItems = currentItems,
@@ -446,7 +531,7 @@ class TaskCenterViewModel(
         if (recentFailures) {
             resetPaging()
             tab.value = TaskCenterTab.Pending
-            filter.value = recentFailedTaskFilter(Clock.System.now().toEpochMilliseconds())
+            filter.value = AsyncTaskFilter()
         } else if (initialType != null) {
             resetPaging()
             tab.value = TaskCenterTab.Current

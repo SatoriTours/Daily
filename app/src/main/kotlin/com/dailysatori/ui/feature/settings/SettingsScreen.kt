@@ -115,7 +115,7 @@ fun SettingsScreen(
         MeasuredUi(tab ?: parent) {
         when (currentPage) {
             SettingsPage.MAIN -> mainState.SaveableStateProvider("home") {
-                val homeSummary = rememberHomeSummary(reminders, backup.isBackingUp, i18n)
+                val homeSummary = rememberHomeSummary(viewModel, reminders, backup.isBackingUp, i18n)
                 SettingsMainPage(state, scrollState, navigate, onBack, viewModel, diagnostics,
                     homeSummary, reminders, reminder, backup, backups)
             }

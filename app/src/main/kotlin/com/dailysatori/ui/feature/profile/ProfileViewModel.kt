@@ -7,8 +7,19 @@ import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
+import com.dailysatori.service.articleai.ArticleAiQueue
+import com.dailysatori.service.asynctask.AsyncTaskFilter
 import com.dailysatori.service.asynctask.AsyncTaskOverview
+import com.dailysatori.service.asynctask.AsyncTaskStatus
 import com.dailysatori.service.asynctask.recentTaskFailureCutoffs
+import com.dailysatori.ui.feature.settings.taskcenter.TASK_CENTER_ARTICLE_FAILURE_CAP
+import com.dailysatori.ui.feature.settings.taskcenter.ArticleQueuePhase
+import com.dailysatori.ui.feature.settings.taskcenter.TaskCenterTab
+import com.dailysatori.ui.feature.settings.taskcenter.articleQueueItem
+import com.dailysatori.ui.feature.settings.taskcenter.taskCenterCurrentBreakdown
+import com.dailysatori.ui.feature.settings.taskcenter.taskCenterEffectiveStatuses
+import com.dailysatori.ui.feature.settings.taskcenter.taskCenterPendingPage
+import com.dailysatori.ui.feature.settings.taskcenter.toUi
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flatMapLatest
 import com.dailysatori.service.reminder.ReminderSummary
@@ -18,6 +29,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.datetime.Clock
 import kotlinx.datetime.TimeZone
@@ -37,15 +49,24 @@ data class ProfileUiState(
     val enabledExternalSourceCount: Int = 0,
     val remoteNewsArticleCount: Long = 0,
     val enabledRemoteNewsSourceCount: Long = 0,
-    val activeTaskCount: Long = 0,
-    val failedTaskCount: Long = 0,
+    val runningTaskCount: Long = 0,
+    val queuedTaskCount: Long = 0,
+    val pausedTaskCount: Long = 0,
+    val pendingTaskCount: Long = 0,
     val taskAttentionCount: Int = 0,
     val taskProgressLabel: String? = null,
     val destinations: List<ProfileDestination> = profileDestinations,
 )
 
 data class ProfileReminderSummary(val count: Int, val nextContent: String?, val nextTime: String?)
-data class ProfileTaskSummary(val activeCount: Long, val failedCount: Long, val progressLabel: String?, val canOpenFailedTasks: Boolean)
+data class ProfileTaskSummary(
+    val runningCount: Long,
+    val queuedCount: Long,
+    val pausedCount: Long,
+    val pendingCount: Long,
+    val progressLabel: String?,
+    val canOpenFailedTasks: Boolean,
+)
 private data class ProfileExternalFavorites(val itemCount: Int, val enabledSourceCount: Int)
 private data class ProfileRemoteNews(val articleCount: Long, val enabledSourceCount: Long)
 
@@ -58,12 +79,22 @@ fun profileReminderSummary(reminders: List<Reminder>, today: LocalDate): Profile
     return ProfileReminderSummary(pending.size, next?.content, next?.firstReminderTime?.toString())
 }
 
-fun profileTaskSummary(overview: AsyncTaskOverview): ProfileTaskSummary = ProfileTaskSummary(
-    activeCount = overview.activeCount,
-    failedCount = overview.failedCount,
-    progressLabel = overview.progressTotal.takeIf { it > 0 }?.let { "${overview.progressCurrent}/$it" },
-    canOpenFailedTasks = overview.failedCount > 0,
-)
+fun profileTaskSummary(
+    overview: AsyncTaskOverview,
+    dbRunningCount: Long,
+    pendingTotal: Long = overview.failedCount,
+    queuePhase: ArticleQueuePhase? = null,
+): ProfileTaskSummary {
+    val current = taskCenterCurrentBreakdown(dbRunningCount, overview.activeCount, queuePhase)
+    return ProfileTaskSummary(
+        runningCount = current.running,
+        queuedCount = current.queued,
+        pausedCount = current.paused,
+        pendingCount = pendingTotal,
+        progressLabel = overview.progressTotal.takeIf { it > 0 }?.let { "${overview.progressCurrent}/$it" },
+        canOpenFailedTasks = pendingTotal > 0,
+    )
+}
 
 fun localDayTicker(): Flow<LocalDate> = flow {
     while (true) {
@@ -92,6 +123,7 @@ class ProfileViewModel(
     remoteNewsSources: RemoteNewsSourceRepository,
     remoteArticleSync: RemoteArticleSyncRepository,
     tasks: AsyncTaskRepository,
+    private val articleAiQueue: ArticleAiQueue? = null,
 ) : ViewModel() {
 
     private val externalFavorites = combine(articles.getExternalFavorites(), externalSources.observeEnabled()) { items, sources ->
@@ -101,9 +133,40 @@ class ProfileViewModel(
         ProfileRemoteNews(articleCount, sourceCount)
     }
 
+    private data class TaskProjection(
+        val overview: AsyncTaskOverview,
+        val dbRunningCount: Long,
+        val pendingTotal: Long,
+        val queuePhase: ArticleQueuePhase?,
+    )
+
     private val taskOverview = recentTaskFailureCutoffs().flatMapLatest { cutoff ->
-        combine(tasks.observeTaskOverview(cutoff), tasks.observeTasksNeedingAttention(cutoff)) { overview, attention ->
-            overview to attention.size
+        combine(
+            tasks.observeTaskOverview(cutoff, excludeArticleAiWakes = true),
+            tasks.observeTaskCenterCount(
+                AsyncTaskFilter(statuses = setOf(AsyncTaskStatus.running.name), showTerminal = true),
+                excludeArticleAiWakes = true,
+            ),
+            tasks.observeTasksNeedingAttention(cutoff, excludeArticleAiWakes = true),
+            articleAiQueue?.observeActivity() ?: flowOf(null),
+            articleAiQueue?.observeFailures(TASK_CENTER_ARTICLE_FAILURE_CAP) ?: flowOf(emptyList()),
+        ) { overview, dbRunningCount, attention, queueActivity, failures ->
+            val pending = taskCenterPendingPage(
+                attention = attention,
+                failures = failures.map { it.toUi() },
+                types = emptySet(),
+                effectiveStatuses = taskCenterEffectiveStatuses(emptySet(), TaskCenterTab.Pending),
+                updatedSince = cutoff,
+                limit = 1,
+            ).total.toLong()
+            val queuePhase = articleQueueItem(
+                activity = queueActivity,
+                types = emptySet(),
+                userStatuses = emptySet(),
+                updatedSince = null,
+                nowMs = Clock.System.now().toEpochMilliseconds(),
+            )?.phase
+            TaskProjection(overview, dbRunningCount, pending, queuePhase)
         }
     }
 
@@ -113,17 +176,23 @@ class ProfileViewModel(
         remoteNews,
         taskOverview,
     ) { favoriteItems, externalFavoriteItems, remoteNews, taskState ->
-        val (overview, attentionCount) = taskState
-        val tasks = profileTaskSummary(overview)
+        val tasks = profileTaskSummary(
+            taskState.overview,
+            taskState.dbRunningCount,
+            taskState.pendingTotal,
+            taskState.queuePhase,
+        )
         ProfileUiState(
             favoriteCount = favoriteItems.size,
             externalFavoriteCount = externalFavoriteItems.itemCount,
             enabledExternalSourceCount = externalFavoriteItems.enabledSourceCount,
             remoteNewsArticleCount = remoteNews.articleCount,
             enabledRemoteNewsSourceCount = remoteNews.enabledSourceCount,
-            activeTaskCount = tasks.activeCount,
-            failedTaskCount = tasks.failedCount,
-            taskAttentionCount = attentionCount,
+            runningTaskCount = tasks.runningCount,
+            queuedTaskCount = tasks.queuedCount,
+            pausedTaskCount = tasks.pausedCount,
+            pendingTaskCount = tasks.pendingCount,
+            taskAttentionCount = taskState.pendingTotal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             taskProgressLabel = tasks.progressLabel,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProfileUiState())

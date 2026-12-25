@@ -332,16 +332,31 @@ private fun TaskCenterTaskList(
             modifier = Modifier.fillMaxWidth().padding(start = Spacing.m, end = Spacing.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                when (state.tab) {
-                    TaskCenterTab.Current -> copy.sectionCurrent
-                    TaskCenterTab.Pending -> copy.sectionPending
-                    TaskCenterTab.History -> copy.sectionHistory
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+                Text(
+                    when (state.tab) {
+                        TaskCenterTab.Current -> copy.sectionCurrent
+                        TaskCenterTab.Pending -> copy.sectionPending
+                        TaskCenterTab.History -> copy.sectionHistory
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.tab == TaskCenterTab.Current) {
+                    val summary = taskCountSummaryText(
+                        counts = state.currentCountBreakdown,
+                        includePending = false,
+                        separator = " · ",
+                    )
+                    if (summary.isNotBlank()) {
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             TextButton(onClick = viewModel::toggleFilters) {
                 Text(if (state.filtersExpanded) copy.filterCollapse else copy.filter)
             }

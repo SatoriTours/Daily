@@ -70,6 +70,8 @@ class SettingsViewModel(
     private val _state = MutableStateFlow(SettingsState())
     private val webServerOperation = Mutex()
     val state: StateFlow<SettingsState> = _state.asStateFlow()
+    internal val homeSummaryCache = HomeSummaryCache()
+    internal val homeSummary: StateFlow<HomeSummary?> = homeSummaryCache.summary
     private val updatePreferences = viewModelScope.async(Dispatchers.IO) {
         val channel = UpdateChannel.fromId(settingRepo.get("update_channel") ?: BuildConfig.UPDATE_CHANNEL)
         _state.update { it.copy(updateChannel = channel, updateChannelLoaded = true) }
@@ -77,6 +79,10 @@ class SettingsViewModel(
 
     init {
         loadWebServiceInfo()
+    }
+
+    internal fun refreshHomeSummary(loader: suspend () -> HomeSummary) {
+        homeSummaryCache.refresh(viewModelScope, loader)
     }
 
     private fun loadWebServiceInfo() {

@@ -23,14 +23,18 @@ import com.dailysatori.service.reminder.ReminderStatus
 import com.dailysatori.service.reminder.ReminderSummary
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDate
@@ -56,6 +60,8 @@ class ReminderCompletionTest {
     private val scheduled = mutableMapOf<String, Instant>()
     private val posted = mutableListOf<ReminderNotificationPost>()
     private val cancelled = mutableListOf<String>()
+    private var completeGate: CompletableDeferred<Unit>? = null
+    private var completeFailure: Exception? = null
 
     @Before
     fun setUp() {
@@ -81,6 +87,11 @@ class ReminderCompletionTest {
         viewModel = ReminderViewModel(
             SavedStateHandle(), repository, coordinator, SettingRepository(db),
             ReminderAiBatchRepository(db), AsyncTaskRepository(db), AsyncTaskScheduler(context), context,
+            completeAction = { id, expectedVersion ->
+                completeGate?.await()
+                completeFailure?.let { throw it }
+                coordinator.completeUndoable(id, expectedVersion)
+            },
         )
     }
 
@@ -259,6 +270,49 @@ class ReminderCompletionTest {
             coordinator.deliver(reminder.id, reminder.version)
             assertTrue(posted.isEmpty())
         }
+    }
+
+    @Test
+    fun optimisticRecurringCompletionHidesTodayAtOnceThenShowsNextCycle() = runBlocking {
+        val reminder = create(ReminderRecurrence.Monthly(2))
+        coordinator.recompute(reminder.id)
+        val before = listOfNotNull(repository.get(reminder.id))
+        assertEquals(listOf(reminder.id), displayReminders(before, viewModel.state.value).map { it.id })
+        val gate = CompletableDeferred<Unit>()
+        completeGate = gate
+
+        val job = viewModel.complete(reminder.id, reminder.version)
+        assertEquals(setOf(reminder.id), viewModel.state.value.optimisticallyCompletedIds)
+        assertEquals(emptyList(), displayReminders(before, viewModel.state.value),
+            "the completed occurrence must leave the list immediately, before persistence finishes")
+        val duplicate = viewModel.complete(reminder.id, reminder.version)
+        duplicate.join()
+
+        gate.complete(Unit)
+        job.join()
+        assertEquals(emptySet(), viewModel.state.value.optimisticallyCompletedIds)
+        assertEquals(reminder.version + 1, repository.get(reminder.id)?.version, "a duplicate tap must not persist twice")
+        val updated = listOfNotNull(repository.get(reminder.id))
+        assertEquals(listOf(reminder.id), displayReminders(updated, viewModel.state.value).map { it.id })
+        val nextList = buildReminderListState(updated, today, ReminderListMode.RECENT, ReminderListFilter())
+        assertTrue(nextList.sections.flatMap { it.items }.any { it.id == reminder.id && it.occurrenceDate == LocalDate(2026, 10, 2) },
+            "recurring work must reappear at its next occurrence")
+        completeGate = null
+    }
+
+    @Test
+    fun failedCompletionRollsBackTheOptimisticRemoval() = runBlocking {
+        val reminder = create(ReminderRecurrence.Once)
+        coordinator.recompute(reminder.id)
+        completeFailure = IllegalStateException("disk")
+
+        viewModel.complete(reminder.id, reminder.version).join()
+
+        assertEquals(emptySet(), viewModel.state.value.optimisticallyCompletedIds)
+        assertEquals(emptySet(), viewModel.state.value.completingIds)
+        assertEquals(ReminderStatus.ACTIVE, repository.get(reminder.id)?.status)
+        assertEquals(ReminderCompletionError.COMPLETE, viewModel.state.value.completionError)
+        completeFailure = null
     }
 
     @Test

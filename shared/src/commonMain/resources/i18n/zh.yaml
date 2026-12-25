@@ -1322,7 +1322,12 @@ settings_interactions:
   immediate_changes: "修改后自动保存，无需另外点击保存。"
 attention:
   task_count: "%1$s 个任务失败待确认"
-  task_active: "%1$s 个任务进行中"
+  task_active: "%1$s 个任务执行中"
+  task_pending_compact: "待处理 %1$s"
+  task_active_compact: "执行中 %1$s"
+  task_queued_compact: "排队中 %1$s"
+  task_paused_compact: "已暂停 %1$s"
+  task_none_compact: "当前无任务"
   task_pending: "失败待确认"
   view_reasons: "查看原因"
   all_tasks: "全部任务"

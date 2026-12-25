@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.dailysatori.R
 import com.dailysatori.ui.component.settings.SettingsRow
+import com.dailysatori.ui.feature.settings.taskcenter.TaskCountBreakdown
+import com.dailysatori.ui.feature.settings.taskcenter.taskCountSummaryText
 import com.dailysatori.ui.theme.*
 
 @Composable
@@ -37,9 +39,21 @@ internal fun ProfileLibrarySection(
             SettingsRow(Icons.Outlined.BookmarkBorder, stringResource(R.string.personal_settings_favorites),
                 stringResource(R.string.management_count, state.favoriteCount), onFavorites)
             val progress = state.taskProgressLabel?.let { " · $it" }.orEmpty()
+            val taskCounts = TaskCountBreakdown(
+                pending = state.pendingTaskCount,
+                running = state.runningTaskCount,
+                queued = state.queuedTaskCount,
+                paused = state.pausedTaskCount,
+            )
+            val taskSummary = taskCountSummaryText(
+                counts = taskCounts,
+                includePending = true,
+                separator = " · ",
+                empty = stringResource(R.string.task_count_none),
+            )
             SettingsRow(Icons.Outlined.TaskAlt, stringResource(R.string.personal_settings_tasks),
-                stringResource(R.string.management_task_status, state.activeTaskCount, state.failedTaskCount) + progress, onTasks)
-            if (state.failedTaskCount > 0) {
+                taskSummary + progress, onTasks)
+            if (state.pendingTaskCount > 0) {
                 TextButton(onClick = onFailedTasks, modifier = Modifier.padding(horizontal = Spacing.m)) {
                     Text(stringResource(R.string.management_failed_tasks), color = MaterialTheme.colorScheme.error)
                 }

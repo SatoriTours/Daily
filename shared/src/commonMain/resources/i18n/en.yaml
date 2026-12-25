@@ -1322,7 +1322,12 @@ settings_interactions:
   immediate_changes: "Changes are saved automatically."
 attention:
   task_count: "%1$s failed tasks awaiting acknowledgement"
-  task_active: "%1$s tasks in progress"
+  task_active: "%1$s running tasks"
+  task_pending_compact: "Pending %1$s"
+  task_active_compact: "Running %1$s"
+  task_queued_compact: "Queued %1$s"
+  task_paused_compact: "Paused %1$s"
+  task_none_compact: "No current tasks"
   task_pending: "Failures to acknowledge"
   view_reasons: "View reasons"
   all_tasks: "All tasks"

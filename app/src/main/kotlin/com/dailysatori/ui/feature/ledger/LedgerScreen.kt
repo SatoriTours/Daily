@@ -132,14 +132,14 @@ private fun LedgerTabRow(tab: LedgerTab, onTab: (LedgerTab) -> Unit) {
 }
 
 @Composable
-private fun LedgerPeriodBar(state: LedgerUiState, onPeriod: (LedgerPeriod) -> Unit, onShift: (Int) -> Unit) {
+private fun LedgerPeriodBar(state: LedgerUiState, onPeriod: (LedgerTab, LedgerPeriod) -> Unit, onShift: (LedgerTab, Int) -> Unit) {
     val i18n: I18nService = koinInject()
     val periods = if (state.tab == LedgerTab.DETAIL) DETAIL_PERIODS else ANALYSIS_PERIODS
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.clip(RoundedCornerShape(Radius.s)).background(MaterialTheme.colorScheme.surfaceContainer).padding(Spacing.xxs),
             horizontalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
             periods.forEach { period ->
-                Surface(modifier = Modifier.selectable(period == state.period, role = Role.Tab) { onPeriod(period) },
+                Surface(modifier = Modifier.selectable(period == state.period, role = Role.Tab) { onPeriod(state.tab, period) },
                     shape = RoundedCornerShape(Radius.xs), color = if (period == state.period) MaterialTheme.colorScheme.surface else Color.Transparent) {
                     Text(i18n.t("ledger.period.${period.name.lowercase()}"), Modifier.padding(horizontal = Spacing.s, vertical = Spacing.xs),
                         style = MaterialTheme.typography.labelMedium,
@@ -148,11 +148,11 @@ private fun LedgerPeriodBar(state: LedgerUiState, onPeriod: (LedgerPeriod) -> Un
             }
         }
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = { onShift(-1) }) {
+        IconButton(onClick = { onShift(state.tab, -1) }) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, i18n.t("ledger.previous_period"), Modifier.size(IconSize.l))
         }
         Text(periodLabel(state.period, state.anchor), style = MaterialTheme.typography.titleSmall)
-        IconButton(onClick = { onShift(1) }, enabled = state.anchor < Clock.System.now()
+        IconButton(onClick = { onShift(state.tab, 1) }, enabled = state.anchor < Clock.System.now()
             .toLocalDateTime(TimeZone.currentSystemDefault()).date) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, i18n.t("ledger.next_period"), Modifier.size(IconSize.l))
         }

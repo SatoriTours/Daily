@@ -23,6 +23,18 @@ class ExternalFavoritesSettingsTextTest {
     }
 
     @Test
+    fun loadCoalescesRefreshOnTheMainThreadWithoutDroppingTheLastRequest() {
+        val source = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/settings/externalfavorites/ExternalFavoritesSettingsViewModel.kt").readText()
+        val loadBody = source.substringAfter("fun load()").substringBefore("fun updateXOAuthClientId")
+
+        assertTrue(loadBody.contains("loadJob = viewModelScope.launch {"))
+        assertTrue(loadBody.contains("withContext(Dispatchers.IO)"))
+        assertTrue(loadBody.contains("loadPending = true"))
+        assertTrue(loadBody.contains("while (loadPending)"))
+        assertFalse(loadBody.contains("viewModelScope.launch(Dispatchers.IO)"))
+    }
+
+    @Test
     fun healthSubtitleDoesNotPromiseRealtimeSync() {
         val subtitle = externalFavoritePeriodicSyncSubtitle(ExternalSourceHealth.healthy)
 

@@ -170,7 +170,6 @@ fun ContentSourcesSettingsScreen(
         destination = ContentSourceDestination.PLATFORM_EDITOR
     }
 
-    LaunchedEffect(Unit) { viewModel.load() }
     LaunchedEffect(initialPlatformKey) {
         val key = initialPlatformKey ?: return@LaunchedEffect
         if (consumedInitialPlatformKey == key) return@LaunchedEffect

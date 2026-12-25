@@ -1173,7 +1173,12 @@ settings_interactions.delete_source_message	Delete “%1$s”? This source will 
 settings_interactions.delete	Delete
 settings_interactions.immediate_changes	Changes are saved automatically.
 attention.task_count	%1$s failed tasks awaiting acknowledgement
-attention.task_active	%1$s tasks in progress
+attention.task_active	%1$s running tasks
+attention.task_pending_compact	Pending %1$s
+attention.task_active_compact	Running %1$s
+attention.task_queued_compact	Queued %1$s
+attention.task_paused_compact	Paused %1$s
+attention.task_none_compact	No current tasks
 attention.task_pending	Failures to acknowledge
 attention.view_reasons	View reasons
 attention.all_tasks	All tasks

@@ -26,6 +26,7 @@ import com.dailysatori.service.hotnews.HotNewsSourcePreferences
 import com.dailysatori.service.hotnews.HotNewsService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,17 +98,26 @@ class ContentSourcesSettingsViewModel(
     )
     private val _state = MutableStateFlow(ContentSourcesSettingsState())
     val state: StateFlow<ContentSourcesSettingsState> = _state.asStateFlow()
+    private var loadJob: Job? = null
+    private var loadPending = false
 
     fun load() {
-        viewModelScope.launch {
-            val loaded = withContext(ioDispatcher) { buildState() }
-            _state.update { current ->
-                loaded.copy(
-                    notice = current.notice,
-                    testingPlatformKey = current.testingPlatformKey,
-                    togglingPlatformKey = current.togglingPlatformKey,
-                )
-            }
+        if (loadJob?.isActive == true) {
+            loadPending = true
+            return
+        }
+        loadJob = viewModelScope.launch {
+            do {
+                loadPending = false
+                val loaded = withContext(ioDispatcher) { buildState() }
+                _state.update { current ->
+                    loaded.copy(
+                        notice = current.notice,
+                        testingPlatformKey = current.testingPlatformKey,
+                        togglingPlatformKey = current.togglingPlatformKey,
+                    )
+                }
+            } while (loadPending)
         }
     }
 

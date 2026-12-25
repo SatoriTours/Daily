@@ -140,7 +140,7 @@ fun ExternalFavoritesSettingsScreen(
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.load()
+                if (viewModel.shouldRefreshOnResume()) viewModel.load()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

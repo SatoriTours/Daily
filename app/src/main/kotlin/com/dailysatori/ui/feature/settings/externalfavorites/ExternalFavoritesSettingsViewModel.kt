@@ -86,6 +86,12 @@ data class ExternalFavoriteSourceUi(
     val enabled: Boolean get() = source.enabled == 1L
 }
 
+private data class ExternalFavoritesLoadSnapshot(
+    val sources: List<ExternalFavoriteSourceUi>,
+    val syncedItemCount: Long,
+    val xOAuthClientId: String,
+)
+
 data class ExternalFavoriteSummaryMetric(
     val value: String,
     val label: String,
@@ -139,21 +145,46 @@ class ExternalFavoritesSettingsViewModel(
     val state: StateFlow<ExternalFavoritesSettingsState> = _state.asStateFlow()
     private val observedSyncKeys = mutableSetOf<String>()
     private val observedTaskIds = mutableSetOf<Long>()
+    private var loadJob: kotlinx.coroutines.Job? = null
+    private var loadPending = false
+    private var initialResumeHandled = false
 
     init { load() }
 
+    fun shouldRefreshOnResume(): Boolean {
+        if (!initialResumeHandled) {
+            initialResumeHandled = true
+            return false
+        }
+        return true
+    }
+
     fun load() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _state.update {
-                it.copy(
-                    sources = loadUiSources(),
-                    syncedItemCount = itemRepo.count(),
-                    xOAuthClientId = settingRepo.get(SettingKeys.xOAuthClientId).orEmpty(),
-                )
-            }
-            _state.value.sources.forEach {
-                FavoriteSyncMode.entries.forEach { mode -> observeSyncWork(it.id, mode) }
-            }
+        if (loadJob?.isActive == true) {
+            loadPending = true
+            return
+        }
+        loadJob = viewModelScope.launch {
+            do {
+                loadPending = false
+                val snapshot = withContext(Dispatchers.IO) {
+                    ExternalFavoritesLoadSnapshot(
+                        sources = loadUiSources(),
+                        syncedItemCount = itemRepo.count(),
+                        xOAuthClientId = settingRepo.get(SettingKeys.xOAuthClientId).orEmpty(),
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        sources = snapshot.sources,
+                        syncedItemCount = snapshot.syncedItemCount,
+                        xOAuthClientId = snapshot.xOAuthClientId,
+                    )
+                }
+                _state.value.sources.forEach {
+                    FavoriteSyncMode.entries.forEach { mode -> observeSyncWork(it.id, mode) }
+                }
+            } while (loadPending)
         }
     }
 

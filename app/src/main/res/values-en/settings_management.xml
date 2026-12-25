@@ -11,7 +11,7 @@
     <string name="management_news_count">%1$d articles synced · %2$d sources</string>
     <string name="management_no_sources">No sources configured</string>
     <string name="management_tasks">Sync &amp; tasks</string>
-    <string name="management_task_status">%1$d active · %2$d failed in 24h</string>
+    <string name="management_task_status">Running %1$d · Pending %2$d</string>
     <string name="management_failed_tasks">View failed tasks</string>
     <string name="management_general">General settings</string>
     <string name="management_general_hint">AI, reminders, network and backups</string>

@@ -228,6 +228,7 @@ val viewModelModule: Module = module {
             remoteNewsSources = get(),
             remoteArticleSync = get(),
             tasks = get(),
+            articleAiQueue = get(),
         )
     }
     viewModel {
