@@ -134,6 +134,9 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onProfileClick = { navController.navigate(SettingsRoute) },
                 onFavorites = { navController.navigate(ProfileFavoritesRoute) },
                 onTasks = { navController.navigate(TaskCenterRoute()) },
+                onHeadlineTasks = { id, at ->
+                    navController.navigate(TaskCenterRoute(headlineId = id, generatedAt = at))
+                },
                 onThoughts = { navController.navigate(MyThoughtsRoute()) },
                 onThought = { navController.navigate(MyThoughtsRoute(thoughtChatKey(it))) },
                 onReminders = { navController.navigate(ReminderListRoute()) },
@@ -317,10 +320,13 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
             )
         }
         measuredDestination<TaskCenterRoute>(performance) { entry ->
+            val route = entry.toRoute<TaskCenterRoute>()
             TaskCenterScreen(
                 onBack = { navController.popBackStack() },
-                recentFailures = entry.toRoute<TaskCenterRoute>().recentFailures,
-                initialType = entry.toRoute<TaskCenterRoute>().initialType,
+                recentFailures = route.recentFailures,
+                initialType = route.initialType,
+                headlineId = route.headlineId,
+                generatedAt = route.generatedAt,
                 onOpenArticle = { navController.navigate(ArticleDetailRoute(it)) },
                 onOpenRemoteNewsSettings = { navController.navigate(HotNewsSettingsRoute()) },
                 onOpenOpportunities = { navController.navigate(MyOpportunitiesRoute) },

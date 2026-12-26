@@ -171,6 +171,7 @@ class UnifiedNewsSummaryRepository(private val db: DailySatoriDatabase) {
         generatedAt: Long?,
         sources: List<UnifiedNewsSourceItem>,
         leaseGuard: (() -> Boolean)? = null,
+        generationTaskId: Long? = null,
     ): Unified_news_summary? {
         var saved: Unified_news_summary? = null
         var refused = false
@@ -184,6 +185,10 @@ class UnifiedNewsSummaryRepository(private val db: DailySatoriDatabase) {
             val summary = requireNotNull(q.selectUnifiedNewsSummaryByWindow(window.summaryDate, window.key.value).executeAsOneOrNull())
             q.deleteUnifiedNewsSources(summary.id)
             insertSources(summary.id, sources)
+            // A day's summary row can be overwritten while the reader still has its previous version.
+            if (generationTaskId != null && generatedAt != null) {
+                q.upsertSetting("headline_task:$generationTaskId", "${summary.id}:$generatedAt", now, now)
+            }
             saved = summary
         }
         return if (refused) null else requireNotNull(saved)

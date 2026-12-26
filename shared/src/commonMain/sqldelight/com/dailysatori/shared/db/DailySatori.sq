@@ -1688,12 +1688,16 @@ WHERE (:includeAllTypes = 1 OR type IN :types)
   AND (:excludeWakes = 0 OR type != 'article_ai' OR payload_json != '{}'
       OR unique_key IS NOT NULL OR batch_id IS NOT NULL);
 
+selectHeadlineTaskId:
+SELECT t.id FROM async_task AS t
+JOIN setting AS s ON s.key = 'headline_task:' || t.id
+WHERE s.value = ? AND t.type = 'remote_news_fetch'
+ORDER BY t.id DESC LIMIT 1;
+
 selectAsyncTaskIdsBeyondRetention:
 SELECT id FROM async_task
 WHERE status IN ('succeeded', 'failed', 'cancelled')
-AND (type != 'remote_news_fetch'
-    OR COALESCE(unique_key, '') NOT GLOB 'remote_news_fetch:due:[0-9]*'
-    OR COALESCE(finished_at, updated_at) < :newsReceiptSince)
+AND COALESCE(finished_at, updated_at) < :retainSince
 AND NOT EXISTS (SELECT 1 FROM assistant_turn t WHERE t.task_id = async_task.id)
 AND NOT EXISTS (SELECT 1 FROM assistant_action a WHERE a.task_id = async_task.id)
 AND id NOT IN (

@@ -64,6 +64,7 @@ internal fun UnifiedNewsHeadlinesContent(
     state: UnifiedNewsState,
     viewModel: UnifiedNewsViewModel,
     onBriefing: (Long) -> Unit,
+    onHeadlineTasks: (Long, Long) -> Unit,
 ) {
     val app = LocalContext.current.applicationContext as? DailySatoriApplication
     val searching = state.searchQuery.isNotBlank()
@@ -113,11 +114,11 @@ internal fun UnifiedNewsHeadlinesContent(
                     dailyHeadlineDigest(entry, sources, articleSummariesBySource, state.searchQuery)
                 }
                 Column(Modifier.fillMaxWidth()) {
-                    if (!searching) HeadlineUpdatedMeta(entry)
                     HeadlineDigestBody(
                         entry = entry,
                         digest = digest,
                         query = state.searchQuery,
+                        onHeadlineTasks = if (searching) null else onHeadlineTasks,
                         onBriefing = { onBriefing(entry.id) },
                         onSourceClick = viewModel::openCitation,
                         onCitationClick = { citation -> headlineCitationSource(sources, citation)?.let(viewModel::openCitation) },
@@ -161,6 +162,7 @@ internal fun headlineCitationSource(
 internal fun HeadlineUpdatedMeta(
     summary: Unified_news_summary,
     nowMs: Long = Clock.System.now().toEpochMilliseconds(),
+    onOpen: (Long, Long) -> Unit = { _, _ -> },
 ) {
     if (summary.content.isBlank()) return
     val timestamp = summary.generated_at?.takeIf { it > 0L } ?: summary.updated_at.takeIf { it > 0L } ?: return
@@ -170,12 +172,21 @@ internal fun HeadlineUpdatedMeta(
     } else {
         stringResource(R.string.news_focus_briefing_updated_date, label.dateClock)
     }
-    Text(
-        text = text,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.xs).padding(bottom = Spacing.xs),
-        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier.heightIn(min = Height.touchTarget)
+                .clickable(role = Role.Button, onClickLabel = stringResource(R.string.news_focus_generation_log)) {
+                    onOpen(summary.id, timestamp)
+                }.padding(horizontal = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
+        ) {
+            Text(text, style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(IconSize.xs),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
@@ -211,6 +222,7 @@ internal fun HeadlineDigestBody(
     onBriefing: () -> Unit,
     onSourceClick: (Unified_news_source) -> Unit,
     onCitationClick: (String) -> Unit,
+    onHeadlineTasks: ((Long, Long) -> Unit)? = null,
 ) {
     val overviewLayout = remember(digest.overview) { headlineOverviewLayout(digest.overview) }
     val hasRemaining = query.isBlank() && digest.remaining.isNotBlank()
@@ -220,22 +232,16 @@ internal fun HeadlineDigestBody(
     Column(Modifier.fillMaxWidth()) {
         if (overviewLayout != null) {
             HeadlineOverviewBlock(layout = overviewLayout, onBriefing = onBriefing)
-            if (hasContentBelowTop) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Spacing.xs),
-                    thickness = BorderWidth.xs,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-            }
         } else if (showFallbackHeader) {
             HeadlineBriefingFallbackHeader(dateLabel = entry.summary_date, onBriefing = onBriefing)
-            if (hasContentBelowTop) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Spacing.xs),
-                    thickness = BorderWidth.xs,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-            }
+        }
+        if (onHeadlineTasks != null) HeadlineUpdatedMeta(entry, onOpen = onHeadlineTasks)
+        if (hasContentBelowTop && (overviewLayout != null || showFallbackHeader)) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = Spacing.xs),
+                thickness = BorderWidth.xs,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
         }
         if (digest.stories.isNotEmpty()) {
             Column(Modifier.fillMaxWidth()) {
@@ -288,7 +294,7 @@ private fun HeadlineOverviewBlock(
                 onClickLabel = stringResource(R.string.news_focus_read_briefing),
                 onClick = onBriefing,
             )
-            .padding(horizontal = Spacing.xs, vertical = Spacing.m),
+            .padding(horizontal = Spacing.xs).padding(top = Spacing.s),
         verticalArrangement = Arrangement.spacedBy(Spacing.s),
     ) {
         Row(

@@ -83,6 +83,8 @@ data class TaskCenterState(
     val tasksLoaded: Boolean = false,
     val requestedLimit: Int = DEFAULT_TASK_CENTER_PAGE_SIZE,
     val selectedTask: Async_task? = null,
+    val relatedSync: Async_task? = null,
+    val recentTasks: List<AsyncTaskListItem> = emptyList(),
     val taskLog: String = "",
     val selectedFailureSuperseded: Boolean = false,
     val attentionTasks: List<AsyncTaskListItem> = emptyList(),
@@ -121,6 +123,7 @@ private data class SelectedTaskState(
     val task: Async_task?,
     val log: String,
     val failureSuperseded: Boolean,
+    val relatedSync: Async_task? = null,
     val httpLog: String = "",
     val captureState: TaskHttpCaptureState = TaskHttpCaptureState.Off,
 )
@@ -241,6 +244,7 @@ class TaskCenterViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Clock.System.now().toEpochMilliseconds() - RECENT_TASK_FAILURE_WINDOW_MS)
     private val filtersExpanded = MutableStateFlow(false)
     private val selectedTaskId = MutableStateFlow<Long?>(null)
+    private var parentTaskId: Long? = null
     private val assistantResumeBlocked = MutableStateFlow(false)
     /** Re-read of the capture session; bumped on arm/disarm so the UI shows the real state. */
     private val captureTick = MutableStateFlow(0)
@@ -248,21 +252,28 @@ class TaskCenterViewModel(
         if (id == null) {
             flowOf(SelectedTaskState(null, "", false))
         } else {
-            repository.observeTaskById(id)
-                .combine(logStore.observe(id)) { task, log -> task to log }
-                .combine(logStore.observeHttp(id)) { (task, log), http -> Triple(task, log, http) }
-                .map { (task, log, http) ->
-                    val latest = task?.unique_key?.let(repository::getLatestByUniqueKey)
-                    SelectedTaskState(
-                        task = task,
-                        log = log,
-                        failureSuperseded = task?.let {
-                            taskFailureIsSuperseded(it.id, it.status, latest?.id, latest?.status)
-                        } == true,
-                        httpLog = http,
-                        captureState = task?.let { TaskHttpCapture.state(it.id) } ?: TaskHttpCaptureState.Off,
-                    )
+            val taskAndSync = repository.observeTaskById(id).flatMapLatest { task ->
+                val syncId = if (task?.type == AsyncTaskType.remote_news_fetch.name) {
+                    withContext(Dispatchers.IO) { repository.predecessorIdOf(id) }
+                } else null
+                if (syncId == null) flowOf(task to null)
+                else repository.observeTaskById(syncId).map { sync ->
+                    task to sync?.takeIf { it.type == AsyncTaskType.remote_article_sync.name }
                 }
+            }
+            combine(taskAndSync, logStore.observe(id), logStore.observeHttp(id)) { (task, sync), log, http ->
+                val latest = withContext(Dispatchers.IO) { task?.unique_key?.let(repository::getLatestByUniqueKey) }
+                SelectedTaskState(
+                    task = task,
+                    relatedSync = sync,
+                    log = log,
+                    failureSuperseded = task?.let {
+                        taskFailureIsSuperseded(it.id, it.status, latest?.id, latest?.status)
+                    } == true,
+                    httpLog = http,
+                    captureState = task?.let { TaskHttpCapture.state(it.id) } ?: TaskHttpCaptureState.Off,
+                )
+            }
         }
     }
 
@@ -390,6 +401,8 @@ class TaskCenterViewModel(
                 )
             }.combine(selected) { result, selectedTask ->
                 buildTaskCenterState(query, result, selectedTask)
+            }.combine(recentTasks(query)) { state, recent ->
+                state.copy(recentTasks = recent)
             }.catch { error ->
                 if (error is CancellationException || error !is Exception) throw error
                 Logger.withTag("TaskCenter").w { "Task center query failed (${error::class.simpleName})" }
@@ -409,7 +422,16 @@ class TaskCenterViewModel(
         if (loaded.tab == selectedTab) loaded else loaded.awaitingTab(selectedTab)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskCenterState())
 
+    private fun recentTasks(query: TaskCenterQuery) =
+        if (query.tab == TaskCenterTab.Current && query.userFilter == AsyncTaskFilter()) {
+            repository.observeTaskCenter(
+                AsyncTaskFilter(statuses = setOf(AsyncTaskStatus.succeeded.name)),
+                limit = 5, excludeArticleAiWakes = true,
+            ).map { it.tasks }
+        } else flowOf(emptyList<AsyncTaskListItem>())
+
     private fun TaskCenterState.awaitingTab(selectedTab: TaskCenterTab): TaskCenterState = copy(
+        recentTasks = emptyList(),
         tab = selectedTab,
         updatedSince = null,
         tasks = emptyList(),
@@ -503,6 +525,7 @@ class TaskCenterViewModel(
             tasksLoaded = true,
             requestedLimit = if (query.tab == TaskCenterTab.History) result.page.requestedLimit else query.limit,
             selectedTask = selectedTask.task,
+            relatedSync = selectedTask.relatedSync,
             taskLog = selectedTask.log,
             httpLog = selectedTask.httpLog,
             captureState = selectedTask.captureState,
@@ -771,14 +794,33 @@ class TaskCenterViewModel(
         maxAttempts = task.max_attempts.coerceAtLeast(1),
     )
 
+    suspend fun openHeadlineTask(summaryId: Long, generatedAt: Long): Boolean {
+        val id = withContext(Dispatchers.IO) { repository.headlineTaskId(summaryId, generatedAt) }
+        if (id == null) {
+            selectTab(TaskCenterTab.History)
+            filter.value = AsyncTaskFilter(types = setOf(AsyncTaskType.remote_news_fetch.name))
+            return false
+        }
+        openTask(id)
+        return true
+    }
+
+    fun openRelatedSync(syncId: Long) {
+        parentTaskId = selectedTaskId.value
+        openTask(syncId)
+    }
+
     fun openTask(taskId: Long) {
         assistantResumeBlocked.value = false
         selectedTaskId.value = taskId
     }
 
     fun closeTask() {
-        selectedTaskId.value = null
+        selectedTaskId.value = parentTaskId
+        parentTaskId = null
     }
+
+    fun showingRelatedSync() = parentTaskId != null
 
     private fun resetPaging() {
         pageLimit.value = DEFAULT_TASK_CENTER_PAGE_SIZE

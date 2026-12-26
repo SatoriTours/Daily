@@ -395,7 +395,8 @@ class RemoteArticleSyncChainTest {
             assertTrue(tasks.claimForRun(newer, "fixture", Long.MAX_VALUE))
             tasks.finishSuccess(newer, "")
         }
-        assertTrue(sync in tasks.pruneOldTasks(20))
+        val afterRetention = requireNotNull(tasks.getById(sync)?.finished_at) + 8L * 86_400_000
+        assertTrue(sync in tasks.pruneOldTasks(20, afterRetention))
         assertNull(tasks.getById(sync))
     }
 
@@ -499,6 +500,9 @@ class RemoteArticleSyncChainTest {
                 assertEquals(if (expectedSummaryStatus == "success" && !seedSummary) 1 else 0, requests)
                 val summary = assertNotNull(summaries.getByWindow(window.summaryDate, "daily"))
                 assertEquals(expectedSummaryStatus, summary.status)
+                if (!seedSummary && summary.status == "success") {
+                    assertEquals(refresh.taskId, tasks.headlineTaskId(summary.id, requireNotNull(summary.generated_at)))
+                }
                 if (seedSummary) assertEquals(previous, summary)
             }
         }

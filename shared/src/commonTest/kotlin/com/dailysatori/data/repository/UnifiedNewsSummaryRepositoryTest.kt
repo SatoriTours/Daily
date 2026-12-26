@@ -45,7 +45,7 @@ class UnifiedNewsSummaryRepositoryTest {
 
         assertTrue(
             repository.saveSummaryWithSources(window, "first", "内容一", "success", null, null, 1L,
-                emptyList(), leaseGuard = guard) != null,
+                emptyList(), leaseGuard = guard, generationTaskId = taskId) != null,
             "the current owner writes",
         )
         // The lease is gone before the second write: a late result must not replace the row.
@@ -53,7 +53,7 @@ class UnifiedNewsSummaryRepositoryTest {
         assertFalse(guard())
         assertNull(
             repository.saveSummaryWithSources(window, "second", "内容二", "success", null, null, 2L,
-                emptyList(), leaseGuard = guard),
+                emptyList(), leaseGuard = guard, generationTaskId = taskId),
             "a run without the lease cannot write",
         )
         assertNull(
@@ -64,6 +64,8 @@ class UnifiedNewsSummaryRepositoryTest {
         assertEquals("first", stored.title)
         assertEquals("内容一", stored.content)
         assertEquals(1L, stored.generated_at)
+        assertEquals(taskId, tasks.headlineTaskId(stored.id, 1L))
+        assertNull(tasks.headlineTaskId(stored.id, 2L))
     }
 
     @Test

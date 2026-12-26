@@ -77,12 +77,23 @@ fun TaskCenterScreen(
     onBack: () -> Unit,
     recentFailures: Boolean = false,
     initialType: String? = null,
+    headlineId: Long? = null,
+    generatedAt: Long? = null,
     onOpenArticle: ((Long) -> Unit)? = null,
     onOpenRemoteNewsSettings: (() -> Unit)? = null,
     onOpenOpportunities: (() -> Unit)? = null,
 ) {
     val viewModel: TaskCenterViewModel = koinViewModel()
-    LaunchedEffect(viewModel, recentFailures, initialType) { viewModel.applyEntryFilter(recentFailures, initialType) }
+    val context = LocalContext.current
+    var linkedHeadline by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(viewModel, headlineId, generatedAt) {
+        if (headlineId != null && generatedAt != null) {
+            linkedHeadline = viewModel.openHeadlineTask(headlineId, generatedAt)
+            if (!linkedHeadline) android.widget.Toast.makeText(
+                context, R.string.task_center_missing_headline, android.widget.Toast.LENGTH_LONG,
+            ).show()
+        } else viewModel.applyEntryFilter(recentFailures, initialType)
+    }
     val state = viewModel.state.collectAsStateWithLifecycle().value
     val bulkCancel = viewModel.bulkCancel.collectAsStateWithLifecycle().value
     val articleAiCancel = viewModel.articleAiCancel.collectAsStateWithLifecycle().value
@@ -91,9 +102,14 @@ fun TaskCenterScreen(
     var logQuery by rememberSaveable(selected?.id) { mutableStateOf("") }
     var logFilter by rememberSaveable(selected?.id) { mutableStateOf(TaskCenterLogFilter.All) }
     val logCopy = taskCenterCopy()
-    BackHandler(enabled = selected != null) {
-        if (logOpen) logOpen = false else viewModel.closeTask()
+    val backFromDetail: () -> Unit = {
+        when {
+            logOpen -> logOpen = false
+            linkedHeadline && !viewModel.showingRelatedSync() -> onBack()
+            else -> viewModel.closeTask()
+        }
     }
+    BackHandler(enabled = selected != null, onBack = backFromDetail)
 
     AppScaffold(
         title = if (logOpen) {
@@ -101,11 +117,7 @@ fun TaskCenterScreen(
         } else {
             stringResource(R.string.task_center_title)
         },
-        onBack = when {
-            logOpen -> ({ logOpen = false })
-            selected == null -> onBack
-            else -> viewModel::closeTask
-        },
+        onBack = if (selected == null) onBack else backFromDetail,
         searchQuery = logQuery,
         onSearchQueryChange = if (logOpen) ({ logQuery = it }) else null,
         inlinePageActions = logOpen,
@@ -174,6 +186,8 @@ fun TaskCenterScreen(
                     onArmCapture = { viewModel.armCapture(task.id, task.type) },
                     onDisarmCapture = { viewModel.disarmCapture(task.id) },
                     onOpenLog = { logOpen = true },
+                    relatedSync = state.relatedSync,
+                    onOpenRelatedSync = viewModel::openRelatedSync,
                     modifier = modifier.performanceTab(PerformanceScreen.TASK_DETAIL, PerformanceResult.OK, task.id),
                 )
             }
@@ -312,7 +326,7 @@ private fun TaskCenterTaskList(
         TaskCenterTab.History -> PerformanceScreen.TASK_HISTORY
     }
     val hasItems = when (state.tab) {
-        TaskCenterTab.Current -> state.currentItems.isNotEmpty()
+        TaskCenterTab.Current -> state.currentItems.isNotEmpty() || state.recentTasks.isNotEmpty()
         TaskCenterTab.Pending -> state.pendingItems.isNotEmpty()
         TaskCenterTab.History -> state.historyItems.isNotEmpty()
     }
@@ -442,6 +456,22 @@ private fun TaskCenterTaskList(
                                 onOpen = { onOpenArticle?.invoke(item.item.articleId) },
                             )
                         }
+                        TaskCenterRowDivider()
+                    }
+                }
+                if (state.tab == TaskCenterTab.Current && state.recentTasks.isNotEmpty()) {
+                    item(key = "recent-heading") {
+                        Text(stringResource(R.string.task_center_recent_completed),
+                            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    items(state.recentTasks, key = { "recent-${it.id}" }) { recent ->
+                        TaskCenterTaskRow(
+                            task = recent,
+                            title = taskCenterTaskTitle(recent.type, recent.payloadJson, state.sourceNames),
+                            onOpen = { viewModel.openTask(recent.id) },
+                        )
                         TaskCenterRowDivider()
                     }
                 }
@@ -885,7 +915,7 @@ internal fun TaskCenterTaskRow(
         task.status in setOf(AsyncTaskStatus.queued.name, AsyncTaskStatus.retrying.name) &&
         (task.runAfterMs ?: 0L) <= Clock.System.now().toEpochMilliseconds()
     val row = taskCenterRowText(task, copy.strings)
-    val progress = taskCenterProgress(task)
+    val progress = if (task.finishedAt == null) taskCenterProgress(task) else null
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -974,7 +1004,9 @@ internal fun taskCenterRowMetaText(
             add(String.format(copy.metaWaited, taskCenterDurationText(waited, copy.strings)))
         }
     } else {
-        add(String.format(copy.metaStarted, taskCenterWhenText(startedAt, copy)))
+        val finished = task.finishedAt
+        if (finished != null) add(String.format(copy.metaFinished, taskCenterWhenText(finished, copy)))
+        else add(String.format(copy.metaStarted, taskCenterWhenText(startedAt, copy)))
         val elapsedEnd = task.finishedAt ?: task.updatedAt
         val elapsed = elapsedEnd - task.createdAt
         if (elapsed >= 0) add(String.format(copy.metaElapsed, taskCenterDurationText(elapsed, copy.strings)))

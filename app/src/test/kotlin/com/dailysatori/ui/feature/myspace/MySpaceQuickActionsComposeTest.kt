@@ -74,6 +74,7 @@ class MySpaceQuickActionsComposeTest {
     @Test
     fun fourEntriesStayAlignedAndFourTwoDigitStatusesAreRightAlignedSingleLineItems() {
         var taskClicks = 0
+        var pendingClicks = 0
         val state = ProfileUiState(
             pendingTaskCount = 23,
             runningTaskCount = 12,
@@ -90,6 +91,7 @@ class MySpaceQuickActionsComposeTest {
                         onChat = {},
                         onFavorites = {},
                         onTasks = { taskClicks++ },
+                        onTaskFailures = { pendingClicks++ },
                     )
                 }
             }
@@ -147,7 +149,8 @@ class MySpaceQuickActionsComposeTest {
         assertEquals(1, taskClicks, "task entry still opens task center")
         compose.onNodeWithText("待处理 23").performTouchInput { click() }
         compose.waitForIdle()
-        assertEquals(2, taskClicks, "tapping a status summary item opens the same task center")
+        assertEquals(1, taskClicks)
+        assertEquals(1, pendingClicks, "tapping Pending opens actionable failures")
     }
 
     @Test

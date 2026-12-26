@@ -110,6 +110,7 @@ class UnifiedNewsGenerateTaskHandler(
                     persistGuard = persistGuard, onStage = onStage, retryIfSyncUnavailable = retryIfSyncUnavailable,
                     now = Instant.fromEpochMilliseconds(nowMs()),
                     keepSuccessfulOnNoMaterial = payload.mode == MODE_DUE,
+                    generationTaskId = taskId,
                 )
         } catch (cancelled: CancellationException) {
             throw cancelled

@@ -47,7 +47,7 @@ class UnifiedNewsTabSplitTest {
     fun screenRoutesSummaryToHeadlinesAndOpportunitiesToTheOpportunityReadingSurface() {
         val screen = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsScreen.kt").readText()
 
-        assertTrue(screen.contains("UnifiedNewsSourceSelection.Summary -> UnifiedNewsHeadlinesContent(pageState, viewModel, onBriefing)"))
+        assertTrue(screen.contains("UnifiedNewsSourceSelection.Summary -> UnifiedNewsHeadlinesContent(pageState, viewModel, onBriefing, onHeadlineTasks)"))
         assertTrue(screen.contains("UnifiedNewsSourceSelection.Opportunities -> UnifiedNewsOpportunitiesContent("))
         assertTrue(screen.contains("R.string.news_focus_opportunities_tab"))
     }

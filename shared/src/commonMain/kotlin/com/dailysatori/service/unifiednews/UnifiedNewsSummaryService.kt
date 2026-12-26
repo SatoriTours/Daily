@@ -66,6 +66,7 @@ class UnifiedNewsSummaryService(
         /** null: authoritative empty is allowed; otherwise an empty read is a sync failure. */
         retryIfSyncUnavailable: Boolean? = null,
         keepSuccessfulOnNoMaterial: Boolean = false,
+        generationTaskId: Long? = null,
         onStage: (suspend (String) -> Unit)? = null,
     ): UnifiedNewsGenerationResult {
         // One monotonic budget for the whole call, started here so collection time is charged to it too.
@@ -221,7 +222,7 @@ class UnifiedNewsSummaryService(
             )
         }
         notifyStage(onStage, UNIFIED_NEWS_STAGE_VALIDATED)
-        val persisted = persistSuccess(window, preparedSources, warnings, sanitizedContent, persistGuard)
+        val persisted = persistSuccess(window, preparedSources, warnings, sanitizedContent, persistGuard, generationTaskId)
         if (persisted.success) notifyStage(onStage, UNIFIED_NEWS_STAGE_PERSISTED)
         return persisted
     }
@@ -235,6 +236,7 @@ class UnifiedNewsSummaryService(
         aiSummaryBudgetMs: Long = DEFAULT_AI_SUMMARY_BUDGET_MS,
         retryIfSyncUnavailable: Boolean? = null,
         keepSuccessfulOnNoMaterial: Boolean = false,
+        generationTaskId: Long? = null,
         onStage: (suspend (String) -> Unit)? = null,
     ): UnifiedNewsGenerationResult {
         val window = dailyUnifiedNewsWindowFor(now, timeZone)
@@ -245,6 +247,7 @@ class UnifiedNewsSummaryService(
             ignoreSourceTimeFilter = ignoreSourceTimeFilter,
             persistGuard = persistGuard,
             aiSummaryBudgetMs = aiSummaryBudgetMs,
+            generationTaskId = generationTaskId,
             onStage = onStage,
             retryIfSyncUnavailable = retryIfSyncUnavailable,
             keepSuccessfulOnNoMaterial = keepSuccessfulOnNoMaterial,
@@ -397,10 +400,12 @@ class UnifiedNewsSummaryService(
         warnings: List<String>,
         content: String,
         persistGuard: (() -> Boolean)? = null,
+        generationTaskId: Long?,
     ): UnifiedNewsGenerationResult {
         summaryRepo.saveSummaryWithSources(
             window = window,
             title = "今日统一新闻总结",
+            generationTaskId = generationTaskId,
             content = content,
             status = UnifiedNewsSummaryStatus.SUCCESS.value,
             errorMessage = null,

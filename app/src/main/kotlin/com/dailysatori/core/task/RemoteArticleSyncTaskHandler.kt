@@ -206,7 +206,7 @@ internal class RemoteArticleSyncTaskHandler(
         }
 
         val sourceIds = runSources.joinToString(",") { it.id.toString() }
-        val resultJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped,"failureCount":${failures.size},"pendingCatchUp":${pendingCatchUpSources > 0},"gap":${gapSources > 0},"historyPending":${historyPendingSources > 0},"sourceIds":[$sourceIds]}"""
+        val resultJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped,"successfulSources":$successfulSources,"failureCount":${failures.size},"pendingCatchUp":${pendingCatchUpSources > 0},"gap":${gapSources > 0},"historyPending":${historyPendingSources > 0},"sourceIds":[$sourceIds]}"""
         val outcome = remoteArticleSyncOutcome(
             successfulSources = successfulSources,
             failures = failures,

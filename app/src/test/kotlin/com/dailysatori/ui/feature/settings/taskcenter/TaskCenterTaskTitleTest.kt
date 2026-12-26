@@ -19,7 +19,7 @@ class TaskCenterTaskTitleTest {
     @Test
     fun batchTasksListEnabledNewsSourcesAndSummaryIncludesLocalFavorites() {
         assertEquals("同步远程文章 · 科技新闻、每日资讯", title("remote_article_sync", """{"mode":"due"}"""))
-        assertEquals("获取远程新闻 · 科技新闻、每日资讯、本地收藏", title("remote_news_fetch", "{}"))
+        assertEquals("生成今日要闻 · 科技新闻、每日资讯、本地收藏", title("remote_news_fetch", "{}"))
     }
 
     @Test
@@ -34,7 +34,7 @@ class TaskCenterTaskTitleTest {
         assertEquals("外部收藏同步 · 收藏源 #99", title("external_favorite_sync", """{"sourceId":99}"""))
         assertEquals("外部收藏同步", title("external_favorite_sync", "invalid"))
         assertEquals("同步远程文章 · 全部已启用新闻源", taskCenterTaskTitle("remote_article_sync", "{}", TaskCenterSourceNames()))
-        assertEquals("获取远程新闻 · 本地收藏", taskCenterTaskTitle("remote_news_fetch", "{}", TaskCenterSourceNames()))
+        assertEquals("生成今日要闻 · 本地收藏", taskCenterTaskTitle("remote_news_fetch", "{}", TaskCenterSourceNames()))
         assertEquals("保存文章", title("save_article", "invalid"))
     }
 

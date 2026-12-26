@@ -138,8 +138,7 @@ fun MySpaceScreen(
                 verticalArrangement = Arrangement.spacedBy(Spacing.s + Spacing.xs),
             ) {
                 item(key = "quick-actions") {
-                    MyQuickActions(profileState, onAddReminder, onChat, onFavorites,
-                        if (profileState.taskAttentionCount > 0) onTaskFailures else onTasks)
+                    MyQuickActions(profileState, onAddReminder, onChat, onFavorites, onTasks, onTaskFailures)
                 }
                 item(key = "reminders") {
                     MySectionCard {
@@ -263,6 +262,7 @@ internal fun MyQuickActions(
     onChat: () -> Unit,
     onFavorites: () -> Unit,
     onTasks: () -> Unit,
+    onTaskFailures: () -> Unit = onTasks,
 ) {
     val i18n: I18nService = koinInject()
     val taskCounts = TaskCountBreakdown(
@@ -309,11 +309,12 @@ internal fun MyQuickActions(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 statuses.forEach { status ->
+                    val open = if (status.category == TaskCountCategory.Pending) onTaskFailures else onTasks
                     Text(
                         status.text,
                         modifier = Modifier
                             .semantics { hideFromAccessibility() }
-                            .pointerInput(status, onTasks) { detectTapGestures(onTap = { onTasks() }) },
+                            .pointerInput(status, open) { detectTapGestures(onTap = { open() }) },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (status.category == TaskCountCategory.Pending) {
                             MaterialTheme.colorScheme.secondary

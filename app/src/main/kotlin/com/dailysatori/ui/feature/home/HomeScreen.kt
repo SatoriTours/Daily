@@ -155,6 +155,7 @@ fun HomeScreen(
     onAddReminder: () -> Unit = {},
     onOpportunities: () -> Unit = {},
     onBriefing: (Long) -> Unit = {},
+    onHeadlineTasks: (Long, Long) -> Unit = { _, _ -> },
     onOpportunity: (String) -> Unit = {},
     onChat: () -> Unit = {},
     onIdeaTopics: () -> Unit = {},
@@ -236,6 +237,7 @@ fun HomeScreen(
                             TODAY_TAB_INDEX -> UnifiedNewsScreen(settingsViewModel = settingsViewModel, onArticleClick = onArticleClick,
                                 onMyClick = onProfileClick, avatarBadgeCount = todayReminderCount,
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,
+                                onHeadlineTasks = onHeadlineTasks,
                                 onOpenHotNewsSettings = onOpenHotNewsSettings,
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                                 onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it },
@@ -272,6 +274,7 @@ fun HomeScreen(
                             )
                             else -> UnifiedNewsScreen(settingsViewModel = settingsViewModel, onArticleClick = onArticleClick, onMyClick = onProfileClick,
                                 onBriefing = onBriefing, onOpportunities = onOpportunities, onOpportunity = onOpportunity, onTopic = onIdeaTopic,
+                                onHeadlineTasks = onHeadlineTasks,
                                 onOpenHotNewsSettings = onOpenHotNewsSettings,
                                 onOpenXFavoritesRss = onOpenXFavoritesRss,
                                 onHotNewsDetailVisibleChange = { isHotNewsDetailOpen = it },

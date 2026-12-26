@@ -27,7 +27,7 @@ enum class AsyncTaskType(val displayName: String) {
     save_article("保存文章"),
     article_cover_download("文章封面下载"),
     remote_article_sync("同步远程文章"),
-    remote_news_fetch("获取远程新闻"),
+    remote_news_fetch("生成今日要闻"),
     external_favorite_sync("外部收藏同步"),
     external_favorite_organize("收藏 AI 整理"),
     article_memory_extract("文章记忆提取"),

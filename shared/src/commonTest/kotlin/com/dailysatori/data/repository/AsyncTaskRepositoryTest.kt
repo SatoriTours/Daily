@@ -680,7 +680,7 @@ class AsyncTaskRepositoryTest {
     }
 
     @Test
-    fun historyPruningKeepsAutomaticNewsReceiptsButNotManualNewsHistory() = withRepository { repository ->
+    fun historyPruningKeepsRecentManualAndAutomaticNews() = withRepository { repository ->
         fun finish(key: String): Long {
             val id = repository.enqueue("remote_news_fetch", "{}", key)
             check(repository.claimForRun(id, "test", Long.MAX_VALUE))
@@ -694,7 +694,8 @@ class AsyncTaskRepositoryTest {
         check(repository.claimForRun(newer, "test", Long.MAX_VALUE))
         repository.finishSuccess(newer, "")
 
-        assertEquals(listOf(manual), repository.pruneOldTasks(1))
+        assertTrue(repository.pruneOldTasks(1).isEmpty())
+        assertEquals("failed", repository.getById(manual)?.status)
         assertEquals("failed", repository.getById(original)?.status)
         assertEquals("failed", repository.getById(recovery)?.status)
     }
@@ -705,7 +706,10 @@ class AsyncTaskRepositoryTest {
         val terminal = (1..25).map {
             repository.enqueue("save_article", "{}").also(repository::cancel)
         }
-        assertEquals(terminal.take(5), repository.pruneOldTasks(20).sorted())
+        assertTrue(repository.pruneOldTasks(20).isEmpty())
+        assertTrue(terminal.all { repository.getById(it) != null })
+        val last = requireNotNull(repository.getById(terminal.last())?.finished_at)
+        assertEquals(terminal.take(5), repository.pruneOldTasks(20, last + 8L * 86_400_000).sorted())
         assertTrue(repository.getById(active) != null)
     }
 

@@ -111,6 +111,7 @@ fun UnifiedNewsScreen(
     onMyClick: () -> Unit = {},
     avatarBadgeCount: Int = 0,
     onBriefing: (Long) -> Unit = {},
+    onHeadlineTasks: (Long, Long) -> Unit = { _, _ -> },
     onOpportunities: () -> Unit = {},
     onOpportunity: (String) -> Unit = {},
     onTopic: (String) -> Unit = {},
@@ -122,7 +123,6 @@ fun UnifiedNewsScreen(
 ) {
     val viewModel: UnifiedNewsViewModel = koinViewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
-
     HotNewsScreenEntryEffects(
         platformKey = initialHotNewsPlatform,
         viewModel = viewModel,
@@ -137,7 +137,6 @@ fun UnifiedNewsScreen(
     }
 
     if (MeasuredUnifiedNewsDetailRoute(state, viewModel, onTopic, onRecoverArticleAi)) return
-
     UnifiedNewsMainPageRoute(
         state = state,
         viewModel = viewModel,
@@ -146,6 +145,7 @@ fun UnifiedNewsScreen(
         onMyClick = onMyClick,
         avatarBadgeCount = avatarBadgeCount,
         onBriefing = onBriefing,
+        onHeadlineTasks = onHeadlineTasks,
         onOpportunities = onOpportunities,
         onOpportunity = onOpportunity,
         onTopic = onTopic,
@@ -247,6 +247,7 @@ private fun UnifiedNewsMainPageRoute(
     onMyClick: () -> Unit,
     avatarBadgeCount: Int,
     onBriefing: (Long) -> Unit,
+    onHeadlineTasks: (Long, Long) -> Unit,
     onOpportunities: () -> Unit,
     onOpportunity: (String) -> Unit,
     onTopic: (String) -> Unit = {},
@@ -264,6 +265,7 @@ private fun UnifiedNewsMainPageRoute(
         UnifiedNewsPage.SUMMARY -> UnifiedNewsSummaryPage(
             state, viewModel, onArticleClick, onMyClick, avatarBadgeCount, onBriefing,
             onOpportunities, onOpportunity, onTopic, onOpenHotNewsSettings,
+            onHeadlineTasks = onHeadlineTasks,
         )
         UnifiedNewsPage.LOCAL_ARTICLES -> ArticleListScreen(
             onArticleClick = onArticleClick,
@@ -297,6 +299,7 @@ private fun UnifiedNewsSummaryPage(
     onOpportunity: (String) -> Unit,
     onTopic: (String) -> Unit = {},
     onOpenHotNewsSettings: (String?) -> Unit = {},
+    onHeadlineTasks: (Long, Long) -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     val runningMessage by rememberUpdatedState(stringResource(R.string.news_focus_background_running))
@@ -365,7 +368,7 @@ private fun UnifiedNewsSummaryPage(
                 val pageState = unifiedNewsSourcePageState(state, selection, scrollRequests[pageKey] ?: 0, refreshRequests[pageKey] ?: 0)
                 MeasuredUi(pageVisit.takeIf { pageKey == selectedKey }) {
                     when (selection) {
-                        UnifiedNewsSourceSelection.Summary -> UnifiedNewsHeadlinesContent(pageState, viewModel, onBriefing)
+                        UnifiedNewsSourceSelection.Summary -> UnifiedNewsHeadlinesContent(pageState, viewModel, onBriefing, onHeadlineTasks)
                         UnifiedNewsSourceSelection.Opportunities -> UnifiedNewsOpportunitiesContent(
                             pageState, onOpportunities, onOpportunity, onTopic,
                             onArticleClick = onArticleClick,

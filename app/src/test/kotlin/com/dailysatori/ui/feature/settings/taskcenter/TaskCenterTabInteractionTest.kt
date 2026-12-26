@@ -129,6 +129,45 @@ class TaskCenterTabInteractionTest {
     }
 
     @Test
+    fun headlineShowsItsOwnSyncAndRecentTasksStayOutOfActiveCounts() {
+        AndroidSqliteDriver(DailySatoriDatabase.Schema, app, null).use { driver ->
+            val db = DailySatoriDatabase(driver)
+            val tasks = AsyncTaskRepository(db)
+            val sync = tasks.enqueue("remote_article_sync", "{}")
+            val news = tasks.enqueue("remote_news_fetch", "{}")
+            tasks.linkSequentialTasks(listOf(sync, news))
+            check(tasks.claimForRun(sync, "test", Long.MAX_VALUE))
+            tasks.finishSuccess(sync, """{"successfulSources":2,"inserted":7}""")
+            check(tasks.claimForRun(news, "test", Long.MAX_VALUE))
+            tasks.finishSuccess(news, "")
+            val settings = SettingRepository(db)
+            settings.upsert("headline_task:$news", "8:123")
+            val store = AsyncTaskLogStore(java.io.File(app.cacheDir, "test-briefing"))
+            val model = TaskCenterViewModel(tasks, store,
+                AsyncTaskScheduler(app), RemoteNewsSourceRepository(db), ExternalFavoriteSourceRepository(db))
+            startKoin { modules(module {
+                single { I18nService(settings) }
+                single { com.dailysatori.core.diagnostics.TaskDiagnosticsExportService(tasks, store) }
+                koinViewModelDef { model }
+            }) }
+            compose.setContent { DailySatoriTheme(darkTheme = false) { TaskCenterScreen(onBack = {}) } }
+            awaitUi { model.state.value.recentTasks.size == 2 }
+            assertEquals(0L, model.state.value.activeTotal)
+            compose.onNodeWithText("最近完成").assertExists()
+            assertTrue(kotlinx.coroutines.runBlocking { model.openHeadlineTask(8, 123) })
+            awaitUi { model.state.value.relatedSync?.id == sync }
+            compose.onNodeWithText("同步 2 个来源 · 新增 7 篇", substring = true).assertExists()
+            compose.onNodeWithText("查看本次文章同步").performClick()
+            awaitUi { model.state.value.selectedTask?.id == sync }
+            model.closeTask()
+            awaitUi { model.state.value.selectedTask?.id == news }
+            model.closeTask()
+            assertTrue(!kotlinx.coroutines.runBlocking { model.openHeadlineTask(8, 124) })
+            awaitUi { model.state.value.tab == TaskCenterTab.History && model.state.value.historyItems.size == 1 }
+        }
+    }
+
+    @Test
     fun tabTouchSwitchesImmediatelyWhileInitialReadIsBlocked() {
         val gate = CountDownLatch(1)
         val blocking = java.util.concurrent.atomic.AtomicBoolean(false)

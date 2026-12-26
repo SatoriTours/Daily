@@ -713,15 +713,20 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         return task.id
     }
 
-    fun pruneOldTasks(keepLatest: Long = DEFAULT_TASK_RETENTION_COUNT): List<Long> {
+    fun headlineTaskId(summaryId: Long, generatedAt: Long): Long? =
+        q.selectHeadlineTaskId("$summaryId:$generatedAt").executeAsOneOrNull()
+
+    fun pruneOldTasks(
+        keepLatest: Long = DEFAULT_TASK_RETENTION_COUNT,
+        nowMs: Long = Clock.System.now().toEpochMilliseconds(),
+    ): List<Long> {
         val keep = keepLatest.coerceAtLeast(1)
         return q.transactionWithResult {
-            // Keep the durable scheduled-news receipt beyond generic history churn for the live window.
-            val newsReceiptSince = Clock.System.now().toEpochMilliseconds() - 24 * 60 * 60_000L
-            val ids = q.selectAsyncTaskIdsBeyondRetention(newsReceiptSince, keep).executeAsList()
+            val ids = q.selectAsyncTaskIdsBeyondRetention(nowMs - 7L * 24 * 60 * 60_000, keep).executeAsList()
             ids.forEach { id ->
                 q.deleteAsyncTaskById(id)
                 q.deleteSetting("async_task_failure_seen:$id")
+                q.deleteSetting("headline_task:$id")
             }
             q.deleteOrphanAsyncTaskBatches()
             ids

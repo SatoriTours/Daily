@@ -26,7 +26,12 @@ import kotlinx.serialization.Serializable
     val focusSourceId: Long? = null,
     val addTransport: String? = null,
 )
-@Serializable data class TaskCenterRoute(val recentFailures: Boolean = false, val initialType: String? = null)
+@Serializable data class TaskCenterRoute(
+    val recentFailures: Boolean = false,
+    val initialType: String? = null,
+    val headlineId: Long? = null,
+    val generatedAt: Long? = null,
+)
 @Serializable data class ArticleDetailRoute(val articleId: Long)
 @Serializable data class NewsBriefingRoute(val summaryId: Long)
 @Serializable data object BookSearchRoute

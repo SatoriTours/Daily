@@ -93,6 +93,8 @@ internal fun TaskCenterTaskDetail(
     onDisarmCapture: () -> Unit,
     onOpenLog: () -> Unit,
     modifier: Modifier = Modifier,
+    relatedSync: Async_task? = null,
+    onOpenRelatedSync: (Long) -> Unit = {},
 ) {
     val i18n: I18nService = koinInject()
     val copy = taskCenterCopy()
@@ -113,6 +115,14 @@ internal fun TaskCenterTaskDetail(
         verticalArrangement = Arrangement.spacedBy(Spacing.s),
     ) {
         item(key = "task-header") { TaskCenterDetailHeader(task, title, source, counts) }
+        if (relatedSync != null) {
+            item(key = "task-related-sync") {
+                TaskCenterNavRow(
+                    stringResource(R.string.task_center_related_sync),
+                    articleSyncSummary(relatedSync, copy),
+                ) { onOpenRelatedSync(relatedSync.id) }
+            }
+        }
         item(key = "task-round-title") { TaskCenterSectionHeader(copy.detailRoundTitle, copy.detailRoundNewest) }
         if (currentEvents.isEmpty()) {
             item(key = "task-round-empty") { TaskCenterNote(copy.detailRoundEmpty) }
@@ -296,7 +306,11 @@ private fun TaskCenterDetailHeader(
             )
         }
         val total = task.progress_total
-        if (total > 0L) {
+        if (task.type == "remote_article_sync" && task.status == "succeeded" &&
+            taskCenterCheckpointLong(task.result_json, "successfulSources") != null
+        ) {
+            Text(articleSyncSummary(task, copy), style = MaterialTheme.typography.bodyMedium)
+        } else if (total > 0L) {
             val current = task.progress_current.coerceIn(0L, total)
             val percent = (current * 100L / total).toInt()
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
@@ -454,6 +468,17 @@ private fun TaskCenterHistoryRoundRow(round: TaskCenterLifecycleRound) {
             color = if (outcome?.abnormal == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
         )
     }
+}
+
+@Composable
+private fun articleSyncSummary(task: Async_task, copy: TaskCenterCopy): String {
+    val count = taskCenterCheckpointLong(task.result_json, "successfulSources")
+    val inserted = taskCenterCheckpointLong(task.result_json, "inserted")
+    val outcome = if (count != null && inserted != null) {
+        stringResource(R.string.task_center_sync_counts, count, inserted)
+    } else com.dailysatori.service.asynctask.asyncTaskStatusDisplayName(task.status)
+    val elapsed = task.finished_at?.minus(task.created_at) ?: return outcome
+    return stringResource(R.string.task_center_sync_duration, outcome, taskCenterDurationText(elapsed, copy.strings))
 }
 
 @Composable

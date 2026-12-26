@@ -50,10 +50,10 @@ class TaskCenterScreenSourceTest {
     }
 
     @Test
-    fun mySpacePrioritizesActionableFailuresAndKeepsProgress() {
+    fun mySpaceKeepsTheMainTaskEntryAndADistinctPendingShortcut() {
         val navigation = File("src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt").readText()
         val mySpace = File("src/main/kotlin/com/dailysatori/ui/feature/myspace/MySpaceScreen.kt").readText()
-        assertTrue(mySpace.contains("if (profileState.taskAttentionCount > 0) onTaskFailures else onTasks"))
+        assertTrue(mySpace.contains("if (status.category == TaskCountCategory.Pending) onTaskFailures else onTasks"))
         assertFalse(mySpace.contains("management_failed_tasks"))
         val quickActions = mySpace.substringAfter("fun MyQuickActions(").substringBefore("private fun MySectionCard(")
         assertTrue(quickActions.contains("TaskCountBreakdown("))
@@ -66,7 +66,7 @@ class TaskCenterScreenSourceTest {
         assertTrue(quickActions.contains("nonZeroCategories(includePending = true)"))
         assertTrue(quickActions.contains("Arrangement.spacedBy(Spacing.s, Alignment.End)"))
         assertTrue(quickActions.contains("hideFromAccessibility()"))
-        assertTrue(quickActions.contains("detectTapGestures(onTap = { onTasks() })"))
+        assertTrue(quickActions.contains("detectTapGestures(onTap = { open() })"))
         assertTrue(quickActions.contains("TaskCountCategory.Pending ->"))
         assertTrue(quickActions.contains("MaterialTheme.colorScheme.secondary"))
         assertTrue(quickActions.contains("MaterialTheme.colorScheme.primary"))
@@ -80,7 +80,7 @@ class TaskCenterScreenSourceTest {
         assertTrue(quickActions.contains("Badge("))
         assertTrue(navigation.contains("onTaskFailures = { navController.navigate(TaskCenterRoute(recentFailures = true)) }"))
         assertTrue(navigation.contains("onTasks = { navController.navigate(TaskCenterRoute()) }"))
-        assertTrue(navigation.contains("recentFailures = entry.toRoute<TaskCenterRoute>().recentFailures"))
+        assertTrue(navigation.contains("recentFailures = route.recentFailures"))
     }
 
     @Test
@@ -131,9 +131,9 @@ class TaskCenterScreenSourceTest {
     fun taskCenterScreenHasTaskDetailAndDiagnosticLog() {
         val source = screen()
         val vm = viewModel()
-        assertTrue(source.contains("onBack = when {"))
-        assertTrue(source.contains("else -> viewModel::closeTask"))
-        assertTrue(source.contains("BackHandler(enabled = selected != null)"))
+        assertTrue(source.contains("onBack = if (selected == null) onBack else backFromDetail"))
+        assertTrue(source.contains("else -> viewModel.closeTask()"))
+        assertTrue(source.contains("BackHandler(enabled = selected != null, onBack = backFromDetail)"))
         assertTrue(source.contains("TaskCenterTaskDetail("))
         assertTrue(detail().contains("copy.detailLog"))
         assertTrue(detail().contains("copy.detailDiagnostics"))

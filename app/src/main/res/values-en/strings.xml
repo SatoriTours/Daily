@@ -640,6 +640,7 @@
     <string name="task_center_status_favorite_pages">Read %1$d pages · batch cap %2$d pages</string>
     <string name="task_center_meta_created">Created %1$s</string>
     <string name="task_center_meta_started">Started %1$s</string>
+    <string name="task_center_meta_finished">Finished %1$s</string>
     <string name="task_center_meta_waited">Waiting %1$s</string>
     <string name="task_center_meta_elapsed">Total %1$s</string>
     <string name="task_center_status_waiting_network">Waiting for network</string>
@@ -831,6 +832,11 @@
     <string name="task_center_detail_history_none">The log contains no earlier run</string>
     <string name="task_center_detail_history_note">Runs are split by the "started" log event; cleaned logs may drop earlier runs</string>
     <string name="task_center_detail_open_log">Open full log</string>
+    <string name="task_center_recent_completed">Recently completed</string>
+    <string name="task_center_missing_headline">No linked task for this briefing. Showing briefing history.</string>
+    <string name="task_center_related_sync">View article sync for this briefing</string>
+    <string name="task_center_sync_counts">Sources synced: %1$d · New articles: %2$d</string>
+    <string name="task_center_sync_duration">%1$s · Total %2$s</string>
     <string name="task_center_detail_open_log_hint">Timeline and request records</string>
     <string name="task_center_detail_progress_processed">/ %1$d processed</string>
     <string name="task_center_detail_stats_succeeded">Succeeded %1$d</string>

@@ -662,6 +662,7 @@
     <string name="task_center_status_favorite_pages">已读取 %1$d 页 · 本批上限 %2$d 页</string>
     <string name="task_center_meta_created">%1$s 创建</string>
     <string name="task_center_meta_started">%1$s 开始</string>
+    <string name="task_center_meta_finished">%1$s 结束</string>
     <string name="task_center_meta_waited">已等待 %1$s</string>
     <string name="task_center_meta_elapsed">总历时 %1$s</string>
     <string name="task_center_status_waiting_network">等待网络</string>
@@ -853,6 +854,11 @@
     <string name="task_center_detail_history_none">日志中没有更早的执行轮次</string>
     <string name="task_center_detail_history_note">按日志中的「开始执行」事件划分；日志清理后更早轮次可能缺失</string>
     <string name="task_center_detail_open_log">查看完整日志</string>
+    <string name="task_center_recent_completed">最近完成</string>
+    <string name="task_center_missing_headline">本次要闻没有可关联的记录，已显示要闻生成历史</string>
+    <string name="task_center_related_sync">查看本次文章同步</string>
+    <string name="task_center_sync_counts">同步 %1$d 个来源 · 新增 %2$d 篇</string>
+    <string name="task_center_sync_duration">%1$s · 总耗时 %2$s</string>
     <string name="task_center_detail_open_log_hint">时间轴与请求记录</string>
     <string name="task_center_detail_progress_processed">/ %1$d 条已处理</string>
     <string name="task_center_detail_stats_succeeded">成功 %1$d</string>
