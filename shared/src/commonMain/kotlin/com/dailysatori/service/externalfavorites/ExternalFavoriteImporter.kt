@@ -110,9 +110,19 @@ class ExternalFavoriteImporter(
             val existingArticle = linkedArticle ?: articleRepo.getByUrl(url)
             val existedBeforeImport = existingArticle != null
             val importedStatus = externalFavoriteImportedArticleStatus(item, sourceUrl)
+            val github = item.provider == ExternalFavoriteProvider.GITHUB.id
+            val summary = if (github) githubImportedSummary(item.text) else item.importBody(sourceUrl)
             val shouldOrganizeArticle = importedStatus == "completed" &&
                 (existingArticle == null || articleRepo.isExternalFavoritePlaceholder(existingArticle))
             if (linkedArticle != null) {
+                if (github) {
+                    val canOrganize = legacyGitHubFavoriteBody(linkedArticle.ai_markdown_content) != null ||
+                        linkedArticle.ai_markdown_content == item.importMarkdown(url, sourceUrl, importedStatus)
+                    itemRepo.markImported(item.id, linkedArticle.id, duplicateLinked = false,
+                        aiStatus = if (canOrganize) ExternalItemAiStatus.pending else ExternalItemAiStatus.not_needed)
+                    importedCount += 1
+                    return@forEach
+                }
                 articleRepo.updateImportedFavoriteArticle(
                     id = linkedArticle.id,
                     title = linkedArticle.title?.takeIf { it.isNotBlank() } ?: item.importTitle(),
@@ -139,7 +149,7 @@ class ExternalFavoriteImporter(
             val article = articleRepo.saveExternalFavoriteArticle(
                 title = item.importTitle(),
                 url = url,
-                summary = item.importBody(sourceUrl),
+                summary = summary,
                 markdown = item.importMarkdown(url, sourceUrl, importedStatus),
                 pubDate = item.source_created_at ?: item.favorited_at,
                 coverImageUrl = item.coverImageUrlFromNormalizedJson(),
@@ -157,7 +167,8 @@ class ExternalFavoriteImporter(
     }
 
     private fun External_favorite_item.importTitle(): String =
-        title.trim().ifBlank { providerLabel(provider) }
+        canonical_url.takeIf { provider == ExternalFavoriteProvider.GITHUB.id }?.let(::githubProjectName)
+            ?: title.trim().ifBlank { providerLabel(provider) }
 
     private fun External_favorite_item.importArticleUrl(sourceUrl: String): String {
         if (provider != ExternalFavoriteProvider.X.id || !isXArticleUrl(sourceUrl)) return sourceUrl
@@ -178,6 +189,12 @@ class ExternalFavoriteImporter(
         if (status == "pending") "" else toDeterministicMarkdown(url, sourceUrl)
 
     private fun External_favorite_item.toDeterministicMarkdown(url: String, sourceUrl: String): String {
+        if (provider == ExternalFavoriteProvider.GITHUB.id) {
+            val name = githubProjectName(url)
+            val body = importBody(sourceUrl)
+            return listOfNotNull(name?.let { "[GitHub 仓库](https://github.com/$it)" }, body.takeIf(String::isNotBlank))
+                .joinToString("\n\n")
+        }
         val author = author_name.trim().ifBlank { "未知" }
         val created = source_created_at?.let { Instant.fromEpochMilliseconds(it).toString() } ?: "未知"
         val body = importBody(sourceUrl).ifBlank { "（无正文）" }
@@ -192,22 +209,15 @@ class ExternalFavoriteImporter(
             listOf("- 链接：$url", "- 文章链接：$articleUrl")
         } else {
             listOf("- 链接：$url")
-        }.joinToString("\n            ")
-        return """
-            # ${providerLabel(provider)}
-
-            ## 原文
-
-            - 作者：$author
-            - 时间：$created
-            $sourceLinks
-
-            $body
-
-            ## AI 整理
-
-            待整理
-        """.trimIndent()
+        }
+        return listOf(
+            "# ${providerLabel(provider)}",
+            "## 原文",
+            (listOf("- 作者：$author", "- 时间：$created") + sourceLinks).joinToString("\n"),
+            body,
+            "## AI 整理",
+            "待整理",
+        ).joinToString("\n\n")
     }
 
     private fun External_favorite_item.importBody(url: String): String {

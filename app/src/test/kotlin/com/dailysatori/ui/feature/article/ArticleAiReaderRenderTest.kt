@@ -10,6 +10,10 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
@@ -22,6 +26,7 @@ import com.dailysatori.service.articleai.ArticleBodyKind
 import com.dailysatori.service.articleai.ArticleLanguage
 import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.shared.db.DailySatoriDatabase
+import com.dailysatori.shared.db.Article
 import com.dailysatori.ui.theme.DailySatoriTheme
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +50,89 @@ class ArticleAiReaderRenderTest {
     /** 规则统一管理 Activity、帧时钟、语义点击与滚动，无手工送帧与 sleep。 */
     @get:Rule
     val compose = createComposeRule()
+
+    @Test fun githubChineseOverviewShowsOnceAndRetainsTheFullReadmeInOriginal() = withReaderDatabase { db ->
+        val summary = "这是一款支持 Bitwarden 和 KeePass 的密码管理器，可自动填充网站登录信息。"
+        val oldMarkdown = "# 旧项目标题\n\n## 原文\n\n- 作者：AChep\n- 时间：未知\n- 链接：$GITHUB_URL\n\n" +
+            "$GITHUB_DESCRIPTION\n\n## AI 整理\n\n旧整理包含中文操作说明，支持管理密码和网站账号。"
+        val article = githubArticle(db, summary, oldMarkdown).copy(original_markdown_content = GITHUB_ORIGINAL)
+        var originalOpened = false
+        compose.setContent { githubDetail(article, { originalOpened = true }) }
+
+        compose.onAllNodesWithText("AChep/keyguard-app").assertCountEquals(1)
+        compose.onAllNodesWithText(summary).assertCountEquals(1)
+        compose.onNodeWithText("查看 README").assertIsDisplayed()
+        compose.onNodeWithText("旧整理包含中文操作说明", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("阅读原文").performClick()
+        compose.runOnIdle { assertTrue(originalOpened) }
+        assertNull(localReaderTranslation(article, isGitHubFavorite = true))
+        val original = originalSheetText(article, null, isGitHubFavorite = true)
+        assertContains(original, "Installation instructions remain here.")
+        assertContains(original, "旧整理包含中文操作说明")
+    }
+
+    @Test fun githubOldImportReadsOnceBeforeAndAfterFetchWithoutAiAndKeepsLongUserSummary() = withReaderDatabase { db ->
+        val old = "# GitHub Star\n\n    ## 原文\n\n    - 作者：AChep\n\n    $GITHUB_DESCRIPTION\n\n" +
+            "    主要语言：Kotlin\n\n    主题：android, bitwarden\n\n    ## AI 整理\n\n    待整理"
+        val article = mutableStateOf(githubArticle(db, GITHUB_IMPORTED, old).copy(status = "paused_configuration"))
+        val refreshError = mutableStateOf<String?>(null)
+        var retries = 0
+        compose.setContent { githubDetail(article.value, {}, refreshError.value, { retries += 1 }) }
+        val excerpt = "$GITHUB_DESCRIPTION It autofills your logins…"
+        for (original in listOf(null, GITHUB_ORIGINAL)) {
+            compose.runOnIdle { article.value = article.value.copy(original_markdown_content = original) }
+            compose.onAllNodesWithText(excerpt).assertCountEquals(1)
+            compose.onNodeWithText("主题：", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("主要语言", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("未配置文章 AI", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("重试").assertDoesNotExist()
+        }
+        val userSummary = "我手写的长摘要。\n\n" + "完整保留这段读书笔记。".repeat(40)
+        compose.runOnIdle { article.value = article.value.copy(ai_content = userSummary) }
+        compose.onNodeWithText("我手写的长摘要。").assertIsDisplayed()
+        compose.onNodeWithText("完整保留这段读书笔记。", substring = true).assertExists()
+        compose.runOnIdle { refreshError.value = "fetch_failed" }
+        compose.onNodeWithText("重试").performClick()
+        compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test fun githubFeaturesAndScreenshotNavigationAtLargeFontInBothThemes() = withReaderDatabase { db ->
+        val original = GITHUB_ORIGINAL.replace("<!-- daily-github-project -->\n",
+            "<!-- daily-github-project -->\n" +
+                "![项目截图](https://raw.githubusercontent.com/AChep/keyguard-app/master/screenshots/one.png)\n\n" +
+                "![项目截图](https://raw.githubusercontent.com/AChep/keyguard-app/master/screenshots/two.png)\n\n") +
+            "\n\n## 主要功能\n- 自动填充网站登录\n- 创建和使用通行密钥\n- 离线查看密码库中的已同步项目"
+        val article = githubArticle(db, GITHUB_IMPORTED, "").copy(original_markdown_content = original)
+        val dark = mutableStateOf(false)
+        compose.setContent {
+            val density = LocalDensity.current.density
+            androidx.compose.runtime.CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(density, 1.6f)) {
+                Box(Modifier.size(320.dp, 720.dp)) { githubDetail(article, {}, darkTheme = dark.value) }
+            }
+        }
+        for (night in listOf(false, true)) {
+            compose.runOnIdle { dark.value = night }
+            compose.onNodeWithText("自动填充网站登录").assertIsDisplayed()
+            compose.onNodeWithText("创建和使用通行密钥").assertIsDisplayed()
+            compose.onNodeWithText("离线查看密码库中的已同步项目").assertIsDisplayed()
+        }
+        // The artwork can be unavailable in local tests. The control must still advance its position.
+        compose.onNodeWithText("下一张截图 · 1/2").performClick()
+        compose.onNodeWithText("下一张截图 · 2/2").assertIsDisplayed()
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun githubDetail(article: Article, openOriginal: () -> Unit, error: String? = null, onRetry: () -> Unit = {},
+        darkTheme: Boolean = false,
+    ) {
+        DailySatoriTheme(darkTheme = darkTheme) {
+            ArticleDetailLoadedContent(ArticleDetailState(article = article, githubFavoriteText = GITHUB_IMPORTED, refreshError = error),
+                0, {}, LocalDensity.current, null, null, onRetry, openOriginal, Modifier)
+        }
+    }
+
+    private fun githubArticle(db: DailySatoriDatabase, summary: String, markdown: String): Article =
+        ArticleRepository(db).saveExternalFavoriteArticle("AChep/keyguard-app", GITHUB_URL, summary, markdown, null)
 
     @Test fun summaryAndTranslationAreContinuousAndShortTranslationAppearsOnce() = withReaderDatabase { db ->
         val original = (1..20).joinToString("\n\n") { "Original paragraph $it reports the complete library story." }
@@ -160,7 +248,7 @@ class ArticleAiReaderRenderTest {
             val settings = SettingRepository(db)
             val i18n = I18nService(settings).apply {
                 init("zh")
-                loadTranslation("zh", File("src/main/assets/i18n/zh.yaml").readText())
+                loadTranslationBundle("zh", File("src/main/assets/i18n/zh.txt").readText())
             }
             // 全局 Koin 由本用例单一拥有：此处启动，finally 回收（失败路径同样不遗留）。
             startKoin { modules(module { single { i18n } }) }
@@ -174,5 +262,12 @@ class ArticleAiReaderRenderTest {
 
     private companion object {
         const val TITLE = "A long fixture title: the complete library news is available for reading"
+        const val GITHUB_URL = "https://github.com/AChep/keyguard-app"
+        const val GITHUB_DESCRIPTION = "A password manager that supports Bitwarden platform and KeePass (KDBX) files."
+        const val GITHUB_IMPORTED = "$GITHUB_DESCRIPTION It autofills your logins, supports passkeys, works offline, " +
+            "and runs a Watchtower that finds leaked and reused passwords and other issues.\n\n主要语言：Kotlin\n\n主题：android, bitwarden"
+        const val GITHUB_ORIGINAL = "<!-- daily-github-project -->\n" +
+            "[GitHub 仓库]($GITHUB_URL) · [查看 README]($GITHUB_URL/blob/master/README.md)\n\n" +
+            "# AChep/keyguard-app\n\n$GITHUB_DESCRIPTION\n\nInstallation instructions remain here."
     }
 }

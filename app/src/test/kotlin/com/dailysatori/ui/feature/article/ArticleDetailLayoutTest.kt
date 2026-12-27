@@ -125,8 +125,15 @@ class ArticleDetailLayoutTest {
     @Test
     fun articleDetailPreservesRefreshAndLocalAiHandlers() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/article/ArticleDetailScreen.kt").readText()
+        val viewModel = File("src/main/kotlin/com/dailysatori/ui/feature/article/ArticleDetailViewModel.kt").readText()
         assertTrue(source.contains("viewModel.refreshArticle(visit?.trace)"))
         assertTrue(source.contains("viewModel.processWithExistingBody()") && source.contains("processWithExistingBody(retranslate = true)"))
+        assertTrue(source.contains("state.isGitHubFavorite -> githubProjectName(state.article?.url) != null"))
+        assertTrue(source.contains("!state.isGitHubFavorite && hasOriginal && translation != null"))
+        val smartReading = viewModel.functionBody("processWithExistingBody")
+        assertTrue(smartReading.contains("gitHubFavoriteText(articleId) != null -> {"))
+        assertTrue(smartReading.contains("if (!retranslate) refreshGitHubArticle()"))
+        assertTrue(smartReading.contains("else -> webpageParserService.reprocessArticle(articleId, retranslate)"))
         assertFalse(source.contains("refreshArticleWithXApi"))
         assertTrue(canStartArticleAiProcess(isRefreshing = false, hasProcessableText = true))
         assertFalse(canStartArticleAiProcess(isRefreshing = true, hasProcessableText = true))

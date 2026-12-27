@@ -25,8 +25,9 @@ class BookViewpointGenerateTaskSourceTest {
         assertTrue(source.contains("AsyncTaskType.book_viewpoint_generate.name"))
         assertTrue(source.contains("bookViewpointGenerateTaskPayloadJson(bookId)"))
         assertTrue(source.contains("\"book_viewpoint_generate:\$bookId\""))
-        assertTrue(source.contains("asyncTaskRepo.enqueue("))
-        assertTrue(source.contains("asyncTaskScheduler.enqueue(taskId)"))
+        assertTrue(source.contains("asyncTaskRepo.enqueueWithResult("))
+        assertTrue(source.contains("if (!task.wake) return null"))
+        assertTrue(source.contains("asyncTaskScheduler.enqueue(task.taskId)"))
     }
 
     @Test

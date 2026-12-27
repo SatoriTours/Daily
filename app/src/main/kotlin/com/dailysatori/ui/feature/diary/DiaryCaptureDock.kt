@@ -18,7 +18,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import com.dailysatori.R
+import com.dailysatori.ui.component.floatingGlass
 import com.dailysatori.ui.theme.*
+import dev.chrisbanes.haze.HazeState
 
 /** The 36dp faces are decorative; the full 48dp targets stay inside the screen. */
 @Composable
@@ -28,11 +30,12 @@ internal fun DiaryCaptureDock(
     onAdd: () -> Unit,
     onRecord: () -> Unit,
     modifier: Modifier = Modifier,
+    hazeState: HazeState,
 ) {
     val expandLabel = stringResource(R.string.diary_dock_expand)
     if (expanded) Row(modifier.padding(end = Spacing.s), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        DiaryDockButton(Icons.Default.Add, stringResource(R.string.diary_feed_write_now), false, onAdd)
-        DiaryDockButton(Icons.Default.MicNone, stringResource(R.string.diary_feed_record_voice), true, onRecord)
+        DiaryDockButton(Icons.Default.Add, stringResource(R.string.diary_feed_write_now), false, hazeState, onAdd)
+        DiaryDockButton(Icons.Default.MicNone, stringResource(R.string.diary_feed_record_voice), true, hazeState, onRecord)
     } else Box(
         modifier.size(Height.touchTarget).clickable(
             onClickLabel = stringResource(R.string.diary_dock_expand),
@@ -54,16 +57,21 @@ internal fun DiaryCaptureDock(
 }
 
 @Composable
-private fun DiaryDockButton(icon: ImageVector, label: String, accent: Boolean, onClick: () -> Unit) {
-    Box(Modifier.size(Height.touchTarget).clip(CircleShape).clickable(
+private fun DiaryDockButton(icon: ImageVector, label: String, accent: Boolean, hazeState: HazeState, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(Height.touchTarget).clickable(
         role = androidx.compose.ui.semantics.Role.Button, onClick = onClick,
     ), contentAlignment = Alignment.Center) {
-        Surface(
-            Modifier.size(FloatingControl.visual), shape = CircleShape,
-            color = if (accent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-            contentColor = if (accent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            border = if (accent) null else androidx.compose.foundation.BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outline),
-            shadowElevation = Spacing.xs,
-        ) { Box(contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(IconSize.m)) } }
+        Box(
+            modifier = Modifier.size(FloatingControl.visual).floatingGlass(
+                shape = CircleShape,
+                hazeState = hazeState,
+                tint = if (accent) colors.primaryContainer else colors.surface,
+                tintAlpha = if (accent) 0.70f else 0.24f,
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, Modifier.size(IconSize.m), tint = if (accent) colors.primary else colors.onSurface)
+        }
     }
 }

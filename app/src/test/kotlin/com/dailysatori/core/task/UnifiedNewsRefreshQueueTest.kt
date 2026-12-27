@@ -135,6 +135,7 @@ class UnifiedNewsRefreshQueueTest {
         val second = enqueueUnifiedNewsRefresh(
             tasks, true, false, "due", schedule = { id -> scheduled.add(id) }, tickDueAtMs = 1_700_000_000_000L,
         )
+        assertEquals(listOf(first.predecessorId, first.taskId), scheduled.toList())
 
         assertEquals(first.taskId, second.taskId)
         assertFalse(second.created)

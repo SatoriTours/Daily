@@ -203,7 +203,8 @@ val sharedModule: Module = module {
     single<ExternalFavoriteSupplementResolver> {
         DefaultExternalFavoriteSupplementResolver(webpageParserService = get())
     }
-    single { ExternalFavoriteAiOrganizer(get(), get(), get(), get(), get(), settingRepo = get(), sourceRepo = get()) }
+    single { ExternalFavoriteAiOrganizer(get(), get(), get(), get(), get(), settingRepo = get(), sourceRepo = get(),
+        githubConnector = get()) }
     single {
         FavoriteSyncService(
             get(), get(), get(), get(), get(),

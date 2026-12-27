@@ -2,6 +2,7 @@ package com.dailysatori.ui.feature.aichat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -19,7 +21,6 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -37,11 +39,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.dailysatori.R
+import com.dailysatori.ui.component.floatingGlass
 import com.dailysatori.ui.theme.BorderWidth
 import com.dailysatori.ui.theme.Height
 import com.dailysatori.ui.theme.IconSize
 import com.dailysatori.ui.theme.Radius
 import com.dailysatori.ui.theme.Spacing
+import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 enum class ChatInputAction { Send, Stop }
 
@@ -73,20 +79,54 @@ fun ChatInputBar(
     isProcessing: Boolean,
     canSend: Boolean = true,
     canEdit: Boolean = true,
+    hazeState: HazeState? = null,
 ) {
-    Surface(color = MaterialTheme.colorScheme.background) {
-        ChatInputField(
-            value = value,
-            onValueChange = onValueChange,
-            onSend = onSend,
-            onStop = onStop,
-            isProcessing = isProcessing,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.s),
-            canSend = canSend,
-            canEdit = canEdit,
-            style = ChatInputStyle.AssistantPaper,
-        )
+    ChatInputField(
+        value = value,
+        onValueChange = onValueChange,
+        onSend = onSend,
+        onStop = onStop,
+        isProcessing = isProcessing,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.s),
+        canSend = canSend,
+        canEdit = canEdit,
+        style = ChatInputStyle.AssistantPaper,
+        hazeState = hazeState,
+    )
+}
+
+@Composable
+internal fun KeepComposerListEndVisible(listState: LazyListState) {
+    LaunchedEffect(listState) {
+        var previousHeight = 0
+        var previousItemCount = 0
+        var wasAtEnd = false
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            Triple(layout.viewportEndOffset - layout.afterContentPadding, layout.totalItemsCount, !listState.canScrollForward)
+        }.collect { (visibleHeight, itemCount, atEnd) ->
+            if (itemCount == previousItemCount && visibleHeight < previousHeight &&
+                wasAtEnd && !listState.isScrollInProgress
+            ) {
+                // User scrolls can cancel this adjustment without cancelling the viewport observer.
+                coroutineScope { launch { listState.revealComposerListEnd() } }
+            }
+            previousHeight = visibleHeight
+            previousItemCount = itemCount
+            wasAtEnd = atEnd || (itemCount == listState.layoutInfo.totalItemsCount && !listState.canScrollForward)
+        }
     }
+}
+
+internal suspend fun LazyListState.revealComposerListEnd() {
+    val lastIndex = layoutInfo.totalItemsCount - 1
+    if (lastIndex < 0) return
+    if (layoutInfo.visibleItemsInfo.none { it.index == lastIndex }) scrollToItem(lastIndex)
+    val layout = layoutInfo
+    val last = layout.visibleItemsInfo.lastOrNull { it.index == lastIndex } ?: return
+    val unobscuredEnd = layout.viewportEndOffset - layout.afterContentPadding
+    val coveredPixels = last.offset + last.size - unobscuredEnd
+    if (coveredPixels > 0) scrollBy(coveredPixels.toFloat())
 }
 
 /** One stable editor: never flatten IME composition/selection to String and feed it back from a different host. */
@@ -102,6 +142,7 @@ fun ChatInputField(
     canSend: Boolean = true,
     canEdit: Boolean = true,
     style: ChatInputStyle = ChatInputStyle.Standard,
+    hazeState: HazeState? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val actionState = chatInputActionVisualState(isProcessing, canEdit, canSend, value.text)
@@ -133,6 +174,7 @@ fun ChatInputField(
     if (style == ChatInputStyle.AssistantPaper) {
         AssistantPaperComposer(
             modifier = modifier,
+            hazeState = hazeState,
             focused = focused,
             actionState = actionState,
             enabled = enabled,
@@ -179,6 +221,7 @@ fun ChatInputField(
 @Composable
 private fun AssistantPaperComposer(
     modifier: Modifier,
+    hazeState: HazeState?,
     focused: Boolean,
     actionState: ChatInputActionVisualState,
     enabled: Boolean,
@@ -186,17 +229,10 @@ private fun AssistantPaperComposer(
     editor: @Composable () -> Unit,
 ) {
     val shape = RoundedCornerShape(Radius.xl)
-    val containerColor = if (focused) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
-    val focusHint = if (focused) {
-        Modifier.border(BorderWidth.xs, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), shape)
-    } else {
-        Modifier
-    }
     Row(
         modifier = modifier
             .heightIn(min = Height.touchTarget)
-            .then(focusHint)
-            .background(containerColor, shape)
+            .floatingGlass(shape, hazeState, tintAlpha = if (focused) 0.78f else 0.62f)
             .padding(end = Spacing.xs),
         verticalAlignment = Alignment.Bottom,
     ) {
@@ -248,10 +284,15 @@ fun ChatInputField(
     isProcessing: Boolean,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    style: ChatInputStyle = ChatInputStyle.Standard,
+    hazeState: HazeState? = null,
 ) {
     var value by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(inputText)) }
     LaunchedEffect(inputText) {
         if (value.text != inputText) value = TextFieldValue(inputText, TextRange(inputText.length))
     }
-    ChatInputField(value, { value = it; onInputChange(it.text) }, onSend, onStop, isProcessing, modifier, compact)
+    ChatInputField(
+        value, { value = it; onInputChange(it.text) }, onSend, onStop, isProcessing, modifier, compact,
+        style = style, hazeState = hazeState,
+    )
 }

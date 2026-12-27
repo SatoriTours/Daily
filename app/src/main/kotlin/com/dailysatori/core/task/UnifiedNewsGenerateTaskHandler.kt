@@ -166,7 +166,9 @@ class UnifiedNewsGenerateTaskHandler(
         if (predecessor.type != RemoteArticleSyncTaskHandler.TYPE) return null
         val active = predecessor.status in repo.activeStatusNames()
         val result = runCatching { Json.parseToJsonElement(predecessor.result_json).jsonObject }.getOrNull()
-        val incomplete = ((result?.get("failureCount") as? JsonPrimitive)?.intOrNull ?: 0) > 0
+        val incomplete = listOf("failureCount", "busySources").any {
+            ((result?.get(it) as? JsonPrimitive)?.intOrNull ?: 0) > 0
+        }
         // The batch records scope, not the current state of a separately advancing continuation.
         // An older successful batch has no scope field: limit it to its source (if scoped) or sources
         // that already existed at its start. A blank old result means there were no eligible sources.

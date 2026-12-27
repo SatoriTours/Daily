@@ -9,16 +9,16 @@ import kotlin.test.assertTrue
 
 class UnifiedNewsSourceArticleStateTest {
     @Test
-    fun overlappingPagesKeepUniqueListKeysAndUseTheUpdatedArticle() {
+    fun widerWindowUsesCurrentOrderAndReplacesStaleRows() {
         val first = RemoteArticle(id = 1L, title = "第一条")
         val second = RemoteArticle(id = 2L, title = "旧正文")
         val updatedSecond = second.copy(title = "同步后的正文")
         val third = RemoteArticle(id = 3L, title = "第三条")
         val state = UnifiedNewsState(sourceArticlesBySourceId = mapOf(7L to listOf(first, second)))
 
-        val loaded = state.withUnifiedNewsSourceArticlesLoaded(7L, listOf(updatedSecond, third, third), append = true, hasMore = true)
+        val loaded = state.withUnifiedNewsSourceArticlesLoaded(7L, listOf(updatedSecond, third, third), hasMore = true)
 
-        assertEquals(listOf(first, updatedSecond, third), loaded.sourceArticlesBySourceId[7L])
+        assertEquals(listOf(updatedSecond, third), loaded.sourceArticlesBySourceId[7L])
         assertTrue(7L in loaded.sourceArticlesHasMoreSourceIds)
     }
 
@@ -27,7 +27,7 @@ class UnifiedNewsSourceArticleStateTest {
         val old = RemoteArticle(id = 1L, title = "旧记录")
         val updated = old.copy(title = "新记录")
 
-        val loaded = UnifiedNewsState().withUnifiedNewsSourceArticlesLoaded(7L, listOf(old, updated), append = false, hasMore = false)
+        val loaded = UnifiedNewsState().withUnifiedNewsSourceArticlesLoaded(7L, listOf(old, updated), hasMore = false)
 
         assertEquals(listOf(updated), loaded.sourceArticlesBySourceId[7L])
     }
@@ -122,22 +122,43 @@ class UnifiedNewsSourceArticleStateTest {
         val first = RemoteArticle(id = 1L, title = "第一篇")
         val second = RemoteArticle(id = 2L, title = "第二篇")
         val state = UnifiedNewsState(
+            sourceSelection = UnifiedNewsSourceSelection.RemoteSource(7L, "来源"),
             sourceArticlesBySourceId = mapOf(7L to listOf(first)),
             sourceArticlesHasMoreSourceIds = setOf(7L),
         )
 
-        val loadingMore = state.withUnifiedNewsSourceArticlesLoading(sourceId = 7L, append = true)
+        val loadingMore = state.requestSourceArticles(sourceId = 7L, append = true)
         assertEquals(7L, loadingMore.sourceArticlesLoadingMoreSourceId)
         assertNull(loadingMore.sourceArticlesLoadingSourceId)
+        assertEquals(31L, loadingMore.remoteSourceArticleRequest()?.limit)
+        assertEquals(loadingMore, loadingMore.requestSourceArticles(sourceId = 7L, append = true))
+        assertEquals(loadingMore, loadingMore.requestSourceArticles(sourceId = 7L))
 
         val loaded = loadingMore.withUnifiedNewsSourceArticlesLoaded(
             sourceId = 7L,
-            articles = listOf(second),
-            append = true,
+            articles = listOf(first, second),
             hasMore = false,
         )
 
         assertEquals(listOf(first, second), loaded.sourceArticlesBySourceId[7L])
         assertFalse(7L in loaded.sourceArticlesHasMoreSourceIds)
+        assertEquals(loaded, loaded.requestSourceArticles(sourceId = 7L, append = true))
+        assertEquals(30L, loaded.requestSourceArticles(sourceId = 7L).remoteSourceArticleRequest()?.limit)
+    }
+
+    @Test
+    fun switchingBackAndRefreshingRetainTheLoadedWindow() {
+        val articles = (1L..65L).map { RemoteArticle(id = it, title = "第${it}篇") }
+        val state = UnifiedNewsState(sourceArticlesBySourceId = mapOf(7L to articles, 8L to emptyList()))
+        val revisited = state.withRemoteSourceSelected(UnifiedNewsRemoteSourceOption(7L, "旧来源"))
+        assertEquals(65L, revisited.remoteSourceArticleRequest()?.limit)
+        assertNull(revisited.sourceArticlesLoadingSourceId)
+        assertEquals(articles, revisited.sourceArticlesBySourceId[7L])
+        val refreshed = revisited.requestSourceArticles(sourceId = 7L)
+        assertEquals(65L, refreshed.remoteSourceArticleRequest()?.limit)
+        assertEquals(articles, refreshed.sourceArticlesBySourceId[7L])
+        val emptySource = refreshed.withRemoteSourceSelected(UnifiedNewsRemoteSourceOption(8L, "空来源"))
+        assertNull(emptySource.sourceArticlesLoadingSourceId)
+        assertEquals(emptyList(), emptySource.sourceArticlesBySourceId[8L])
     }
 }

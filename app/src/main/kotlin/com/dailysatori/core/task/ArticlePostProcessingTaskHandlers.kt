@@ -32,15 +32,13 @@ class ArticlePostProcessingScheduler(
 
     private fun enqueue(type: AsyncTaskType, articleId: Long) {
         if (articleId <= 0L) return
-        taskScheduler.enqueue(createTask(type, articleId))
-    }
-
-    private fun createTask(type: AsyncTaskType, articleId: Long): Long =
-        taskRepo.enqueue(
+        val task = taskRepo.enqueueWithResult(
             type = type.name,
             payloadJson = articlePostProcessingPayloadJson(articleId),
             uniqueKey = "${type.name}:$articleId",
         )
+        if (task.wake) taskScheduler.enqueue(task.taskId)
+    }
 }
 
 @Serializable

@@ -129,6 +129,9 @@ class ExternalFavoriteItemRepository(private val db: DailySatoriDatabase) {
     fun getBySourceExternalId(sourceId: Long, externalId: String): External_favorite_item? =
         q.selectExternalFavoriteItemBySourceExternalId(sourceId, externalId).executeAsOneOrNull()
 
+    internal fun findGitHubFavorite(articleId: Long): External_favorite_item? =
+        q.selectGitHubFavoriteByArticleId(articleId).executeAsOneOrNull()
+
     fun saveAiResultIfUnchanged(item: External_favorite_item, save: () -> Boolean): Boolean = q.transactionWithResult {
         val current = getBySourceExternalId(item.source_id, item.external_id)
         if (current?.content_hash != item.content_hash || current?.ai_input_hash != item.ai_input_hash || current?.article_id != item.article_id ||

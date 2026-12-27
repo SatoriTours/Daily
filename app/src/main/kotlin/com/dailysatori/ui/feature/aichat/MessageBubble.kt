@@ -46,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.dailysatori.R
+import com.dailysatori.ui.component.floatingGlass
 import com.dailysatori.service.assistant.AssistantActionView
 import com.dailysatori.service.assistant.AssistantReference
 import com.dailysatori.service.mcp.McpSearchResult
@@ -163,7 +166,9 @@ fun MessageBubble(
             Box(
                 modifier = Modifier
                     .chatBubbleWidth(isUser)
-                    .pointerInput(message.id, message.isStreaming) { detectTapGestures(onLongPress = { if (!message.isStreaming) showActions = true }) },
+                    .then(if (message.isStreaming) Modifier else Modifier
+                        .semantics(mergeDescendants = true) { onLongClick { showActions = true; true } }
+                        .pointerInput(message.id) { detectTapGestures(onLongPress = { showActions = true }) }),
             ) {
                 Column {
                     when (treatment) {
@@ -280,23 +285,22 @@ private fun ChatMessageActionPopup(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        Surface(
-            modifier = Modifier.padding(Spacing.xs),
-            shape = RoundedCornerShape(Radius.circular),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            shadowElevation = 10.dp,
+        Row(
+            modifier = Modifier.padding(Spacing.xs).floatingGlass(
+                shape = RoundedCornerShape(Radius.circular),
+                hazeState = null,
+                tint = MaterialTheme.colorScheme.surfaceContainer,
+            ).padding(horizontal = Spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                ChatMessageActionButton("复制", onCopy)
-                ChatMessageActionButton("删除", onDelete)
-                if (isUser) {
-                    if (!isExcluded) {
-                        ChatMessageActionButton(stringResource(R.string.assistant_msg_exclude), onExclude)
-                    }
-                } else {
-                    ChatMessageActionButton("重问", onReAsk)
+            ChatMessageActionButton("复制", onCopy)
+            ChatMessageActionButton("删除", onDelete)
+            if (isUser) {
+                if (!isExcluded) {
+                    ChatMessageActionButton(stringResource(R.string.assistant_msg_exclude), onExclude)
                 }
+            } else {
+                ChatMessageActionButton("重问", onReAsk)
             }
         }
     }

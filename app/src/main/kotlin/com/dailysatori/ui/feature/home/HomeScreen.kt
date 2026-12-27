@@ -60,8 +60,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
@@ -113,12 +116,12 @@ val tabs = listOf(
 
 private val HomeBottomBarHeight = Height.touchTarget
 private val HomeBottomBarIconSize = IconSize.l
-private val HomeBottomBarHazeBlurRadius = 10.dp
-private const val HomeBottomBarGlassAlpha = 0.10f
-private const val HomeBottomBarHazeTintAlpha = 0.08f
-private const val HomeBottomBarHazeNoiseFactor = 0.02f
-private const val HomeBottomBarGlassTopHighlightAlpha = 0.08f
-private const val HomeBottomBarGlassBottomRefractionAlpha = 0.04f
+private val HomeBottomBarHazeBlurRadius = 6.dp
+private const val HomeBottomBarGlassAlpha = 0.04f
+private const val HomeBottomBarHazeTintAlpha = 0.04f
+private const val HomeBottomBarShadowAlpha = 0.18f
+private const val HomeBottomBarGlassTopHighlightAlpha = 0.34f
+private const val HomeBottomBarGlassBottomHighlightAlpha = 0.20f
 
 internal fun isHeadlineTarget(tab: Int, book: Long?, diary: Long?, front: Boolean, redirect: Boolean): Boolean =
     tab == TODAY_TAB_INDEX && book == null && diary == null && front && !redirect
@@ -360,7 +363,9 @@ internal fun homeBottomBarHazeStyle(surfaceColor: Color) = HazeDefaults.style(
     backgroundColor = surfaceColor.copy(alpha = 1f),
     tint = HazeDefaults.tint(surfaceColor.copy(alpha = HomeBottomBarHazeTintAlpha)),
     blurRadius = HomeBottomBarHazeBlurRadius,
-    noiseFactor = HomeBottomBarHazeNoiseFactor,
+    noiseFactor = 0f,
+).copy(
+    fallbackTint = HazeDefaults.tint(surfaceColor.copy(alpha = 1f)),
 )
 
 @Composable
@@ -371,31 +376,27 @@ private fun HomeGlassSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(Radius.xl)
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < colors.onSurface.luminance()
+    val highlight = if (dark) colors.onSurface else colors.surface
+    val shadowColor = if (dark) colors.scrim else colors.onSurface
     Box(
-        modifier = modifier.clip(shape).hazeEffect(
-            state = hazeState,
-            style = homeBottomBarHazeStyle(MaterialTheme.colorScheme.surface),
-        ).background(color),
+        modifier = modifier
+            .dropShadow(shape, Shadow(radius = Spacing.xs, color = shadowColor.copy(alpha = HomeBottomBarShadowAlpha)))
+            .clip(shape)
+            .hazeEffect(
+                state = hazeState,
+                style = homeBottomBarHazeStyle(colors.surface),
+            )
+            .background(color),
     ) {
         Box(
             modifier = Modifier.matchParentSize().background(
                 Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = HomeBottomBarGlassTopHighlightAlpha),
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.10f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = HomeBottomBarGlassBottomRefractionAlpha),
-                    ),
-                ),
-            ),
-        )
-        Box(
-            modifier = Modifier.matchParentSize().background(
-                Brush.horizontalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
-                        Color.Transparent,
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
-                    ),
+                    0f to highlight.copy(alpha = HomeBottomBarGlassTopHighlightAlpha),
+                    0.085f to highlight.copy(alpha = 0f),
+                    0.94f to highlight.copy(alpha = 0f),
+                    1f to highlight.copy(alpha = HomeBottomBarGlassBottomHighlightAlpha),
                 ),
             ),
         )

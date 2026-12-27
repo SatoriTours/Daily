@@ -21,6 +21,9 @@ sealed interface NewsSourceFetchShare<out T> {
     /** Another call already fetched this source; read the result from the repository. */
     data object Merged : NewsSourceFetchShare<Nothing>
 
+    /** The existing owner stays responsible for this source. */
+    data object Busy : NewsSourceFetchShare<Nothing>
+
     /** Neither this call nor a shared owner produced data; keep the caller's error behaviour. */
     data class Failed(val cause: Throwable?) : NewsSourceFetchShare<Nothing>
 }
@@ -65,6 +68,7 @@ class RemoteArticleSyncCoordinator(
          * A concurrently running owner is still awaited, so the source keeps exactly one writer.
          */
         reuseSuccessfulFetch: Boolean = true,
+        skipBusy: Boolean = false,
         fetch: suspend () -> T,
     ): NewsSourceFetchShare<T> {
         var takenOver = false
@@ -74,6 +78,7 @@ class RemoteArticleSyncCoordinator(
                 is Claim.Reuse -> return NewsSourceFetchShare.Merged
                 is Claim.Owner -> return runOwned(sourceId, claim.ticket, isSuccess, fetch)
                 is Claim.Busy -> {
+                    if (skipBusy) return NewsSourceFetchShare.Busy
                     val outcome = try {
                         claim.ticket.await()
                     } catch (cancelled: CancellationException) {

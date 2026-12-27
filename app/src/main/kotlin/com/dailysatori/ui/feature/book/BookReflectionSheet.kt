@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -28,9 +29,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,23 +39,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.dailysatori.ui.component.dialog.ConfirmDialog
 import com.dailysatori.ui.feature.aichat.ChatInputField
+import com.dailysatori.ui.feature.aichat.ChatInputStyle
 import com.dailysatori.ui.feature.aichat.ChatMessageUi
+import com.dailysatori.ui.feature.aichat.KeepComposerListEndVisible
 import com.dailysatori.ui.feature.aichat.MessageBubble
+import com.dailysatori.ui.feature.aichat.revealComposerListEnd
 import com.dailysatori.ui.theme.BorderWidth
 import com.dailysatori.ui.theme.Height
 import com.dailysatori.ui.theme.IconSize
 import com.dailysatori.ui.theme.Radius
 import com.dailysatori.ui.theme.Spacing
 import com.dailysatori.ui.theme.editorial
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun BookReflectionSheet(
@@ -75,6 +82,7 @@ fun BookReflectionSheet(
     onViewSessionProcess: (Long) -> Unit = onSelectSession,
 ) {
     var sessionPendingDelete by remember { mutableStateOf<BookReflectionSessionUi?>(null) }
+    val hazeState = rememberHazeState()
     Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f)) {
         BookReflectionHeader(
             state = state,
@@ -84,23 +92,11 @@ fun BookReflectionSheet(
             modifier = Modifier.fillMaxWidth().padding(start = Spacing.m, end = Spacing.m, bottom = Spacing.s),
         )
         HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outline)
-        BookReflectionScrollableContent(
-            state = state,
-            onPromptClick = onPromptClick,
-            onGenerateSummary = onGenerateSummary,
-            onNewQuestion = onNewQuestion,
-            onShowCurrent = onShowCurrent,
-            onShowHistory = onShowHistory,
-            onShowSettled = onShowSettled,
-            onSelectSession = onSelectSession,
-            onDeleteSessionRequest = { sessionPendingDelete = it },
-            onRetryLatest = onRetryLatest,
-            onViewSessionProcess = onViewSessionProcess,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
-        Surface(color = MaterialTheme.colorScheme.background) {
-            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
-                HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outline)
+        Scaffold(
+            modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
                 ChatInputField(
                     inputText = inputText,
                     onInputChange = onInputChange,
@@ -108,8 +104,31 @@ fun BookReflectionSheet(
                     onStop = onStop,
                     isProcessing = state.isProcessing,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m, vertical = Spacing.s),
+                    style = ChatInputStyle.AssistantPaper,
+                    hazeState = hazeState,
                 )
-            }
+            },
+        ) { padding ->
+            BookReflectionScrollableContent(
+                state = state,
+                onPromptClick = onPromptClick,
+                onGenerateSummary = onGenerateSummary,
+                onNewQuestion = onNewQuestion,
+                onShowCurrent = onShowCurrent,
+                onShowHistory = onShowHistory,
+                onShowSettled = onShowSettled,
+                onSelectSession = onSelectSession,
+                onDeleteSessionRequest = { sessionPendingDelete = it },
+                onRetryLatest = onRetryLatest,
+                onViewSessionProcess = onViewSessionProcess,
+                modifier = Modifier.fillMaxHeight().fillMaxWidth().hazeSource(state = hazeState),
+                contentPadding = PaddingValues(
+                    start = Spacing.m,
+                    end = Spacing.m,
+                    top = Spacing.m,
+                    bottom = padding.calculateBottomPadding(),
+                ),
+            )
         }
     }
     sessionPendingDelete?.let { session ->
@@ -142,8 +161,10 @@ private fun BookReflectionScrollableContent(
     onRetryLatest: () -> Unit,
     onViewSessionProcess: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    contentPadding: PaddingValues,
 ) {
     val listState = rememberLazyListState()
+    KeepComposerListEndVisible(listState)
     val latestMessage = state.streamingAnswer ?: state.messages.lastOrNull()
     var followBottom by remember(state.activeSession?.id) { mutableStateOf(true) }
     val scrollObserver = remember(listState, state.activeSession?.id) {
@@ -157,20 +178,19 @@ private fun BookReflectionScrollableContent(
         }
     }
 
-    LaunchedEffect(state.messages.size, state.isProcessing, latestMessage?.content?.length, latestMessage?.status, state.reflectionView) {
-        if (followBottom && state.reflectionView == BookReflectionView.Current && listState.layoutInfo.totalItemsCount > 0) {
+    LaunchedEffect(state.messages.size, state.isProcessing, state.isLoading, latestMessage?.content?.length, latestMessage?.status, state.reflectionView) {
+        if (!state.isLoading && followBottom && state.reflectionView == BookReflectionView.Current) {
             androidx.compose.runtime.withFrameNanos { }
-            if (followBottom && listState.layoutInfo.totalItemsCount > 0) {
-                listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1)
-                listState.scrollBy(Float.MAX_VALUE)
-            }
+            // Current always includes its question row in addition to the messages.
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > state.messages.size }
+            if (followBottom && !listState.isScrollInProgress) listState.revealComposerListEnd()
         }
     }
 
     LazyColumn(
         modifier = modifier.nestedScroll(scrollObserver),
         state = listState,
-        contentPadding = PaddingValues(Spacing.m),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(Spacing.m),
     ) {
         state.activeSession?.takeIf { state.reflectionView == BookReflectionView.Current && it.summary.isNotBlank() }?.let { session ->

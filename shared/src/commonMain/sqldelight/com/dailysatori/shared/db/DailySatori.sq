@@ -3049,6 +3049,12 @@ WHERE ai_status = 'pending' AND article_id IS NOT NULL
 ORDER BY first_seen_at DESC
 LIMIT ?;
 
+selectGitHubFavoriteByArticleId:
+SELECT external_favorite_item.* FROM external_favorite_item
+WHERE article_id = ? AND provider = 'github'
+ORDER BY CASE WHEN import_status = 'imported' THEN 0 ELSE 1 END, id
+LIMIT 1;
+
 selectExternalFavoriteItemsPendingAiBySource:
 SELECT * FROM external_favorite_item
 WHERE source_id = ? AND ai_status = 'pending' AND article_id IS NOT NULL

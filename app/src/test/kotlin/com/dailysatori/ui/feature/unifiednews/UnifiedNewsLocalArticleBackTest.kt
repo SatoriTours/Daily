@@ -47,39 +47,18 @@ class UnifiedNewsLocalArticleBackTest {
     fun unifiedNewsSourceArticlesUseCurrentRemoteSourceAndCacheResults() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
         val selectRemoteSource = source.substringAfter("fun selectRemoteSource(source: UnifiedNewsRemoteSourceOption)")
-            .substringBefore("fun refreshSelectedRemoteSource()")
+            .substringBefore("fun selectExternalFavoriteSource")
 
         assertTrue(source.contains("fun selectSummarySource()"))
         assertTrue(source.contains("fun selectRemoteSource(source: UnifiedNewsRemoteSourceOption)"))
         assertTrue(source.contains("fun refreshSelectedRemoteSource()"))
         assertTrue(source.contains("fun loadMoreSelectedRemoteSource()"))
         assertTrue(source.contains("fun openSourceArticle(article: RemoteArticle)"))
-        assertTrue(source.contains("remoteArticleSyncRepo.observeArticlesBySource(id, limit + 1)"))
-        assertTrue(source.contains("sourceArticleLoader.load(sourceId"))
         assertTrue(source.contains("remoteArticleSyncService.readLocalArticle"))
         assertTrue(source.contains("UnifiedNewsNavigationTarget.LocalArticle(local.id)"))
-        assertTrue(source.contains("import java.util.concurrent.atomic.AtomicLong"))
-        assertTrue(source.contains("private val sourceArticleRequestToken = AtomicLong(0L)"))
-        assertTrue(source.contains("private val sourceArticleRequestLock = Any()"))
-        assertTrue(source.contains("val token = beginSourceArticleRequest(sourceId, append)"))
-        assertTrue(source.contains("private fun beginSourceArticleRequest(sourceId: Long, append: Boolean = false): Long"))
-        assertTrue(source.contains("synchronized(sourceArticleRequestLock)"))
-        assertTrue(source.contains("sourceArticleRequestToken.incrementAndGet()"))
-        assertTrue(source.contains("ifLatestSourceArticleRequest(token)"))
-        assertTrue(source.contains("private fun ifLatestSourceArticleRequest(token: Long, transform: (UnifiedNewsState) -> UnifiedNewsState)"))
-        assertTrue(source.contains("if (token == sourceArticleRequestToken.get()) _state.update"))
-        assertTrue(source.contains("catch (e: CancellationException)"))
-        assertTrue(source.contains("state.withUnifiedNewsSourceArticlesLoaded("))
-        assertTrue(source.contains("append = append"))
-        assertTrue(source.contains("hasMore = page.hasMore"))
-        assertTrue(source.contains("state.withUnifiedNewsSourceArticlesFailure(\"来源文章加载失败，请稍后重试\")"))
-        assertTrue(source.contains("invalidateSourceArticleRequest()"))
-        assertTrue(source.contains("_state.update { it.withUnifiedNewsSourceArticleRequestInvalidated() }"))
-        assertTrue(source.contains("_state.update { it.withUnifiedNewsSourceArticlesLoading(sourceId, append) }"))
-        assertTrue(source.contains("observeSelectedRemoteArticles()"))
+        assertTrue(source.contains("observeSelectedRemoteArticles(_state, sourceArticleLoader)"))
         assertTrue(source.contains("observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state)"))
-        assertTrue(selectRemoteSource.indexOf("invalidateSourceArticleRequest()") < selectRemoteSource.indexOf("_state.update"))
-        assertTrue(selectRemoteSource.indexOf("_state.update") < selectRemoteSource.indexOf("loadSourceArticles(source.id)"))
+        assertTrue(selectRemoteSource.contains("_state.update { it.withRemoteSourceSelected(source) }"))
     }
 
     @Test
@@ -103,7 +82,7 @@ class UnifiedNewsLocalArticleBackTest {
         val refreshBody = source.substringAfter("fun refreshSelectedRemoteSource()")
             .substringBefore("fun loadMoreSelectedRemoteSource()")
 
-        assertTrue(refreshBody.contains("loadSourceArticles(selection.id)"), refreshBody)
+        assertTrue(refreshBody.contains("requestSelectedSourceArticles()"), refreshBody)
         assertFalse(refreshBody.contains("remoteNewsService"))
         assertFalse(refreshBody.contains("force"))
     }
@@ -132,7 +111,7 @@ class UnifiedNewsLocalArticleBackTest {
 
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
         assertTrue(source.contains("sourceArticlesBySourceId: Map<Long, List<RemoteArticle>> = emptyMap()"))
-        assertTrue(source.contains("observeSelectedRemoteArticles()"))
+        assertTrue(source.contains("observeSelectedRemoteArticles(_state, sourceArticleLoader)"))
     }
 
     @Test

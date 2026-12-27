@@ -770,7 +770,6 @@ class TaskCenterViewModel(
             null
         }
         if (newId != null) {
-            runCatching { scheduler.enqueue(newId) }
             openTask(newId)
         }
     }
@@ -787,12 +786,16 @@ class TaskCenterViewModel(
         viewModelScope.launch(Dispatchers.IO) { articleAiQueue?.retry(articleId, jobId) }
     }
 
-    private fun reenqueue(task: Async_task): Long = repository.enqueue(
-        type = task.type,
-        payloadJson = task.payload_json,
-        uniqueKey = task.unique_key,
-        maxAttempts = task.max_attempts.coerceAtLeast(1),
-    )
+    private fun reenqueue(task: Async_task): Long {
+        val next = repository.enqueueWithResult(
+            type = task.type,
+            payloadJson = task.payload_json,
+            uniqueKey = task.unique_key,
+            maxAttempts = task.max_attempts.coerceAtLeast(1),
+        )
+        if (next.wake) runCatching { scheduler.enqueue(next.taskId) }
+        return next.taskId
+    }
 
     suspend fun openHeadlineTask(summaryId: Long, generatedAt: Long): Boolean {
         val id = withContext(Dispatchers.IO) { repository.headlineTaskId(summaryId, generatedAt) }

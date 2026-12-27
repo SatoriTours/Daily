@@ -744,6 +744,8 @@ personal_settings:
   updates: "App updates"
 
 article:
+  github_screenshot: "Project screenshot"
+  github_next_screenshot: "Next screenshot"
   retranslate: "Retranslate"
   favorite: "Favorite"
   unfavorite: "Remove from favorites"

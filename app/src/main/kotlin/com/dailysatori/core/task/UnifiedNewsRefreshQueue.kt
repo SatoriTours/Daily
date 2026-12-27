@@ -146,9 +146,8 @@ internal fun enqueueUnifiedNewsRefresh(
             result.predecessorId?.let { put("predecessorTaskId", it.toString()) }
         },
     )
-    // A catch-up wakeup may reuse a terminal receipt, but must not kick its predecessor again.
-    if (tick == null || result.created || tasks.getById(result.taskId)?.status in tasks.activeStatusNames()) {
-        result.predecessorId?.let(schedule)
+    if (result.created) {
+        if (result.predecessorCreated) result.predecessorId?.let(schedule)
         schedule(result.taskId)
     }
     return result

@@ -46,7 +46,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class UnifiedNewsPage {
@@ -103,6 +102,8 @@ data class UnifiedNewsState(
     val sourceArticlesLoadingSourceId: Long? = null,
     val sourceArticlesLoadingMoreSourceId: Long? = null,
     val sourceArticlesError: String? = null,
+    val sourceArticlesLimit: Long = SOURCE_ARTICLE_PAGE_SIZE,
+    val sourceArticlesReadKey: Long = 0L,
     val initialSummariesLoaded: Boolean = false,
     val historyLoaded: Boolean = false,
     val historySourcesLoaded: Boolean = false,
@@ -152,7 +153,7 @@ class UnifiedNewsViewModel(
     private val remoteNewsSourceRepo: RemoteNewsSourceRepository,
     private val externalFavoriteSourceRepo: ExternalFavoriteSourceRepository,
     private val articleRepo: ArticleRepository,
-    private val remoteArticleSyncRepo: RemoteArticleSyncRepository,
+    remoteArticleSyncRepo: RemoteArticleSyncRepository,
     remoteArticleSyncService: Lazy<RemoteArticleSyncService>,
     private val remoteArticleFavoriteService: RemoteArticleFavoriteService,
     private val postProcessingScheduler: ArticlePostProcessingScheduler,
@@ -177,9 +178,6 @@ class UnifiedNewsViewModel(
     private var summaryRefreshJob: Job? = null
     private var detailLoadJob: Job? = null
     private var detailRequestToken: Long = 0L
-    private val sourceArticleRequestToken = AtomicLong(0L)
-    private val sourceArticleRequestLock = Any()
-    private var hotNewsRefreshJob: Job? = null
     private val hotNewsRetryJobs = mutableMapOf<HotNewsPlatform, Job>()
     private var hotNewsObservation: Job? = null
     private var startupContentReported = false
@@ -198,31 +196,9 @@ class UnifiedNewsViewModel(
         }
     }
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun observeSelectedRemoteArticles() {
+    init {
         viewModelScope.launch(Dispatchers.IO) {
-            state.map { current ->
-                val id = (current.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource)?.id
-                id to maxOf(SOURCE_ARTICLE_PAGE_SIZE, current.sourceArticlesBySourceId[id]?.size?.toLong() ?: 0L)
-            }.distinctUntilChanged().flatMapLatest { (id, limit) ->
-                if (id == null) kotlinx.coroutines.flow.flowOf(Triple(null, limit, emptyList<Article>()))
-                else combine(remoteArticleSyncRepo.observeArticlesBySource(id, limit + 1),
-                    articleAiRepo?.observeResultChanges() ?: flowOf(0L)) { rows, _ -> Triple(id, limit, rows) }
-                    .catch { _state.update { current ->
-                        if ((current.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource)?.id == id)
-                            current.withUnifiedNewsSourceArticlesFailure("本地新闻读取失败，请稍后重试") else current
-                    } }
-            }.collect { (id, limit, articles) ->
-                val display = articles.take(limit.toInt()).map(sourceArticleLoader::display)
-                if (id != null) _state.update { current ->
-                    if ((current.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource)?.id != id) current
-                    else current.copy(
-                        sourceArticlesBySourceId = current.sourceArticlesBySourceId + (id to display),
-                        sourceArticlesHasMoreSourceIds = if (articles.size > limit) current.sourceArticlesHasMoreSourceIds + id
-                            else current.sourceArticlesHasMoreSourceIds - id,
-                    )
-                }
-            }
+            observeSelectedRemoteArticles(_state, sourceArticleLoader)
         }
     }
 
@@ -231,7 +207,6 @@ class UnifiedNewsViewModel(
         if (observersStarted) return
         observersStarted = true
         observeArticleSummaries()
-        observeSelectedRemoteArticles()
         observeRemoteSourceOptions()
         viewModelScope.launch(Dispatchers.IO) {
             state.map { it.sourceSelection is UnifiedNewsSourceSelection.RemoteSource ||
@@ -287,16 +262,17 @@ class UnifiedNewsViewModel(
     }
 
     fun selectOpportunitiesSource() {
-        invalidateSourceArticleRequest()
-        _state.update { it.copy(sourceSelection = UnifiedNewsSourceSelection.Opportunities, searchQuery = "") }
+        _state.update {
+            it.withUnifiedNewsSourceArticleRequestInvalidated()
+                .copy(sourceSelection = UnifiedNewsSourceSelection.Opportunities, searchQuery = "")
+        }
     }
 
     fun selectHotNewsSource(platformKey: String? = null) {
-        invalidateSourceArticleRequest()
         observeHotNews()
         val requested = platformKey?.let { key -> HotNewsPlatform.entries.firstOrNull { it.key == key } }
         _state.update {
-            it.copy(
+            it.withUnifiedNewsSourceArticleRequestInvalidated().copy(
                 sourceSelection = UnifiedNewsSourceSelection.Hotlists,
                 searchQuery = "",
                 pendingHotNewsPlatform = requested,
@@ -314,8 +290,7 @@ class UnifiedNewsViewModel(
 
     fun refreshHotNews(force: Boolean = false, platform: HotNewsPlatform? = null) {
         observeHotNews()
-        if (hotNewsRefreshJob?.isActive == true) return
-        hotNewsRefreshJob = viewModelScope.launch(Dispatchers.IO) { hotNews.refresh(platform, force = force) }
+        viewModelScope.launch(Dispatchers.IO) { hotNews.refresh(platform, force = force) }
     }
 
     fun retryHotNews(board: HotNewsBoard) {
@@ -454,7 +429,8 @@ class UnifiedNewsViewModel(
 
     fun switchPage(page: UnifiedNewsPage) {
         _state.update {
-            it.copy(
+            val current = if (page == UnifiedNewsPage.SUMMARY) it.withUnifiedNewsSourceArticleRequestInvalidated() else it
+            current.copy(
                 page = page,
                 sourceSelection = if (page == UnifiedNewsPage.SUMMARY) UnifiedNewsSourceSelection.Summary else it.sourceSelection,
                 isSearchVisible = if (page == UnifiedNewsPage.SUMMARY) it.isSearchVisible else false,
@@ -464,39 +440,35 @@ class UnifiedNewsViewModel(
     }
 
     fun selectSummarySource() {
-        invalidateSourceArticleRequest()
-        _state.update { it.copy(sourceSelection = UnifiedNewsSourceSelection.Summary, searchQuery = "") }
+        _state.update {
+            it.withUnifiedNewsSourceArticleRequestInvalidated()
+                .copy(sourceSelection = UnifiedNewsSourceSelection.Summary, searchQuery = "")
+        }
     }
 
     fun selectRemoteSource(source: UnifiedNewsRemoteSourceOption) {
-        invalidateSourceArticleRequest()
-        _state.update {
-            it.copy(
-                sourceSelection = UnifiedNewsSourceSelection.RemoteSource(source.id, source.name),
-                sourceArticlesError = null,
-                searchQuery = "",
-            )
-        }
-        loadSourceArticles(source.id)
+        _state.update { it.withRemoteSourceSelected(source) }
     }
 
     fun selectExternalFavoriteSource(source: UnifiedNewsExternalFavoriteSourceOption) {
-        invalidateSourceArticleRequest()
         _state.update {
-            it.copy(sourceSelection = UnifiedNewsSourceSelection.ExternalFavoriteSource(source.id, source.name), searchQuery = "")
+            it.withUnifiedNewsSourceArticleRequestInvalidated()
+                .copy(sourceSelection = UnifiedNewsSourceSelection.ExternalFavoriteSource(source.id, source.name), searchQuery = "")
         }
     }
 
     fun selectLocalArticlesSource() {
-        invalidateSourceArticleRequest()
         _state.update {
-            it.copy(sourceSelection = UnifiedNewsSourceSelection.LocalArticles, searchQuery = "")
+            it.withUnifiedNewsSourceArticleRequestInvalidated()
+                .copy(sourceSelection = UnifiedNewsSourceSelection.LocalArticles, searchQuery = "")
         }
     }
 
     fun selectFavoritesSource() {
-        invalidateSourceArticleRequest()
-        _state.update { it.copy(sourceSelection = UnifiedNewsSourceSelection.Favorites, searchQuery = "") }
+        _state.update {
+            it.withUnifiedNewsSourceArticleRequestInvalidated()
+                .copy(sourceSelection = UnifiedNewsSourceSelection.Favorites, searchQuery = "")
+        }
     }
 
     fun toggleSearch() {
@@ -543,28 +515,22 @@ class UnifiedNewsViewModel(
         _state.update { it.copy(localArticleRefreshRequestKey = it.localArticleRefreshRequestKey + 1) }
     }
 
-    /**
-     * Pull-to-refresh only re-reads what the local database already has; new entries arrive through the
-     * background sync task, so a gesture never starts a remote download of its own.
-     */
-    /**
-     * Pull-to-refresh only re-reads what the local database already has; new entries arrive through the
-     * background sync task, so the gesture never starts a remote download.
-     */
-    fun refreshSelectedRemoteSource() {
-        val selection = _state.value.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource ?: return
-        loadSourceArticles(selection.id)
-    }
+    /** Refresh only re-reads the locally stored window. */
+    fun refreshSelectedRemoteSource() = requestSelectedSourceArticles()
 
-    fun loadMoreSelectedRemoteSource() {
-        val selection = _state.value.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource ?: return
-        loadSourceArticles(selection.id, append = true)
+    fun loadMoreSelectedRemoteSource() = requestSelectedSourceArticles(append = true)
+
+    private fun requestSelectedSourceArticles(append: Boolean = false) {
+        _state.update { current ->
+            val selection = current.sourceSelection as? UnifiedNewsSourceSelection.RemoteSource ?: return@update current
+            current.requestSourceArticles(selection.id, append)
+        }
     }
 
     fun syncRemoteSource(sourceId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val taskId = asyncTaskRepo.enqueue(
+                val task = asyncTaskRepo.enqueueWithResult(
                     type = AsyncTaskType.remote_article_sync.name,
                     payloadJson = remoteArticleSyncTaskPayloadJson(
                         mode = RemoteArticleSyncTaskHandler.MODE_MANUAL_SOURCE,
@@ -572,9 +538,11 @@ class UnifiedNewsViewModel(
                     ),
                     uniqueKey = "remote_article_sync:source:$sourceId",
                 )
-                asyncTaskScheduler.enqueue(taskId)
+                if (task.created) asyncTaskScheduler.enqueue(task.taskId)
                 _state.update { it.copy(manualRefreshMessage = null, error = null,
-                    manualRefreshNotice = NewsManualRefreshNotice.STARTED) }
+                    manualRefreshNotice = if (task.created) NewsManualRefreshNotice.STARTED else NewsManualRefreshNotice.ALREADY_RUNNING) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 _state.update { it.copy(error = "远程新闻源同步任务创建失败") }
             }
@@ -752,42 +720,6 @@ class UnifiedNewsViewModel(
         openRemoteArticle(id, parseRemoteNewsSourceRouteKey(source.source_filename), token, source.source_url)
     }
 
-    /**
-     * Loads one page of the selected subscription from the local database. Local storage is the only
-     * source of this list: an empty local page keeps the existing empty state and is filled by the
-     * background sync task, never by the gesture itself.
-     */
-    private fun loadSourceArticles(sourceId: Long, append: Boolean = false) {
-        val current = _state.value
-        if (current.sourceArticlesLoadingSourceId == sourceId || current.sourceArticlesLoadingMoreSourceId == sourceId) return
-        if (append && sourceId !in current.sourceArticlesHasMoreSourceIds) return
-        val token = beginSourceArticleRequest(sourceId, append)
-        val offset = if (append) current.sourceArticlesBySourceId[sourceId].orEmpty().size.toLong() else 0L
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val page = sourceArticleLoader.load(sourceId, offset = offset, pageSize = SOURCE_ARTICLE_PAGE_SIZE)
-                ifLatestSourceArticleRequest(token) { state ->
-                    if (page.missingSource) {
-                        state.withUnifiedNewsSourceArticlesFailure("远程新闻源不存在或已删除")
-                    } else {
-                        state.withUnifiedNewsSourceArticlesLoaded(
-                            sourceId = sourceId,
-                            articles = page.articles,
-                            append = append,
-                            hasMore = page.hasMore,
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                ifLatestSourceArticleRequest(token) { state ->
-                    state.withUnifiedNewsSourceArticlesFailure("来源文章加载失败，请稍后重试")
-                }
-            }
-        }
-    }
-
     private fun parseRemoteNewsSourceRouteKey(value: String?): Long? =
         value?.removePrefix("remote_news_source:")?.takeIf { it != value }?.toLongOrNull()
 
@@ -801,29 +733,6 @@ class UnifiedNewsViewModel(
 
     private fun ifLatestDetailRequest(token: Long, transform: (UnifiedNewsState) -> UnifiedNewsState) {
         if (token == detailRequestToken) _state.update(transform)
-    }
-
-    private fun ifLatestSourceArticleRequest(token: Long, transform: (UnifiedNewsState) -> UnifiedNewsState) {
-        synchronized(sourceArticleRequestLock) {
-            if (token == sourceArticleRequestToken.get()) _state.update { current ->
-                if (current.sourceSelection is UnifiedNewsSourceSelection.RemoteSource) transform(current) else current
-            }
-        }
-    }
-
-    private fun invalidateSourceArticleRequest() {
-        synchronized(sourceArticleRequestLock) {
-            sourceArticleRequestToken.incrementAndGet()
-            _state.update { it.withUnifiedNewsSourceArticleRequestInvalidated() }
-        }
-    }
-
-    private fun beginSourceArticleRequest(sourceId: Long, append: Boolean = false): Long {
-        synchronized(sourceArticleRequestLock) {
-            val token = sourceArticleRequestToken.incrementAndGet()
-            _state.update { it.withUnifiedNewsSourceArticlesLoading(sourceId, append) }
-            return token
-        }
     }
 
     private fun remoteConfigOrSetError(token: Long, remoteSourceId: Long? = null): com.dailysatori.service.remotenews.RemoteNewsConfigValues? {
@@ -844,7 +753,6 @@ class UnifiedNewsViewModel(
     }
 
     private companion object {
-        const val SOURCE_ARTICLE_PAGE_SIZE = 30L
         const val REMOTE_ARTICLE_RECOVERY_LIMIT = 50
     }
 

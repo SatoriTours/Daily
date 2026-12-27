@@ -113,13 +113,14 @@ class BooksViewModel(
 
     private suspend fun enqueueBookRefresh(bookId: Long): String? {
         val book = bookRepo.getById(bookId) ?: return null
-        val taskId = asyncTaskRepo.enqueue(
+        val task = asyncTaskRepo.enqueueWithResult(
             type = AsyncTaskType.book_viewpoint_generate.name,
             payloadJson = bookViewpointGenerateTaskPayloadJson(bookId),
             uniqueKey = "book_viewpoint_generate:$bookId",
         )
-        asyncTaskScheduler.enqueue(taskId)
-        log.i { "Book refresh queued task=$taskId" }
+        if (!task.wake) return null
+        asyncTaskScheduler.enqueue(task.taskId)
+        log.i { "Book refresh queued task=${task.taskId}" }
         return booksRefreshQueuedText(book.title)
     }
 

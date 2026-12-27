@@ -4,12 +4,15 @@ import com.dailysatori.core.diagnostics.performanceTab
 import com.dailysatori.service.diagnostics.PerformanceResult
 import com.dailysatori.service.diagnostics.PerformanceScreen
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +37,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import com.dailysatori.R
@@ -56,7 +60,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import com.dailysatori.service.mcp.McpSearchResult
 import com.dailysatori.service.mcp.searchResultOpenTarget
 import com.dailysatori.ui.component.appbar.AppTopBar
@@ -102,6 +107,9 @@ fun AiChatScreen(
     val focus = LocalFocusManager.current
     var showMore by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val hazeState = rememberHazeState()
+    val layoutDirection = LocalLayoutDirection.current
+    KeepComposerListEndVisible(listState)
     var showReferenceSheet by remember { mutableStateOf(false) }
     var showMemorySheet by remember { mutableStateOf(false) }
 
@@ -235,23 +243,23 @@ fun AiChatScreen(
     }
 
     Scaffold(
-        modifier = modifier.performanceTab(PerformanceScreen.CHAT_MESSAGES, when {
-            state.isLoadingMessages -> null
-            state.messages.isEmpty() -> PerformanceResult.EMPTY
-            else -> PerformanceResult.OK
-        }, state.sessionId),
+        modifier = modifier.background(MaterialTheme.colorScheme.background).navigationBarsPadding().imePadding()
+            .performanceTab(PerformanceScreen.CHAT_MESSAGES, when {
+                state.isLoadingMessages -> null
+                state.messages.isEmpty() -> PerformanceResult.EMPTY
+                else -> PerformanceResult.OK
+            }, state.sessionId),
         bottomBar = {
-            Box(Modifier.navigationBarsPadding().imePadding()) {
-                ChatInputBar(
-                    value = state.draft,
-                    onValueChange = { viewModel.updateDraft(it, state.sessionId) },
-                    onSend = sendCurrentInput,
-                    onStop = viewModel::stopGeneration,
-                    isProcessing = state.isProcessing,
-                    canSend = !contextLoading,
-                    canEdit = state.canEditDraft,
-                )
-            }
+            ChatInputBar(
+                value = state.draft,
+                onValueChange = { viewModel.updateDraft(it, state.sessionId) },
+                onSend = sendCurrentInput,
+                onStop = viewModel::stopGeneration,
+                isProcessing = state.isProcessing,
+                canSend = !contextLoading,
+                canEdit = state.canEditDraft,
+                hazeState = hazeState,
+            )
         },
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -313,9 +321,18 @@ fun AiChatScreen(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = Spacing.m),
+                modifier = Modifier.fillMaxSize().padding(
+                    start = padding.calculateStartPadding(layoutDirection),
+                    top = padding.calculateTopPadding(),
+                    end = padding.calculateEndPadding(layoutDirection),
+                ).hazeSource(state = hazeState),
                 verticalArrangement = Arrangement.spacedBy(Spacing.m),
-                contentPadding = PaddingValues(top = Spacing.m, bottom = 0.dp),
+                contentPadding = PaddingValues(
+                    start = Spacing.m,
+                    end = Spacing.m,
+                    top = Spacing.m,
+                    bottom = padding.calculateBottomPadding(),
+                ),
             ) {
                 items(
                     items = visibleMessages,

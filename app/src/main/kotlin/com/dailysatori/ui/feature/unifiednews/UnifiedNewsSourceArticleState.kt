@@ -2,6 +2,42 @@ package com.dailysatori.ui.feature.unifiednews
 
 import com.dailysatori.service.remotenews.RemoteArticle
 
+internal const val SOURCE_ARTICLE_PAGE_SIZE = 30L
+
+internal data class RemoteSourceArticleRequest(val sourceId: Long, val limit: Long, val readKey: Long)
+
+internal fun UnifiedNewsState.remoteSourceArticleRequest(): RemoteSourceArticleRequest? =
+    (sourceSelection as? UnifiedNewsSourceSelection.RemoteSource)?.let {
+        RemoteSourceArticleRequest(it.id, sourceArticlesLimit, sourceArticlesReadKey)
+    }
+
+internal fun UnifiedNewsState.withRemoteSourceSelected(source: UnifiedNewsRemoteSourceOption): UnifiedNewsState {
+    val selected = copy(
+        sourceSelection = UnifiedNewsSourceSelection.RemoteSource(source.id, source.name),
+        searchQuery = "",
+    )
+    if (remoteSourceArticleRequest()?.sourceId == source.id) return selected
+    return selected.withUnifiedNewsSourceArticleRequestInvalidated().requestSourceArticles(
+        source.id, showLoading = !sourceArticlesBySourceId.containsKey(source.id),
+    )
+}
+
+internal fun UnifiedNewsState.requestSourceArticles(
+    sourceId: Long,
+    append: Boolean = false,
+    showLoading: Boolean = true,
+): UnifiedNewsState {
+    if (remoteSourceArticleRequest()?.sourceId != sourceId) return this
+    if (sourceArticlesLoadingSourceId == sourceId || sourceArticlesLoadingMoreSourceId == sourceId) return this
+    if (append && sourceId !in sourceArticlesHasMoreSourceIds) return this
+    val cachedCount = sourceArticlesBySourceId[sourceId].orEmpty().size.toLong()
+    val current = if (showLoading) withUnifiedNewsSourceArticlesLoading(sourceId, append) else this
+    return current.copy(
+        sourceArticlesLimit = if (append) cachedCount + SOURCE_ARTICLE_PAGE_SIZE else maxOf(cachedCount, SOURCE_ARTICLE_PAGE_SIZE),
+        sourceArticlesReadKey = sourceArticlesReadKey + 1,
+    )
+}
+
 internal fun shouldResetUnifiedNewsSourceSelection(
     selection: UnifiedNewsSourceSelection,
     remoteSources: List<UnifiedNewsRemoteSourceOption>,
@@ -74,13 +110,10 @@ internal fun UnifiedNewsState.withUnifiedNewsSourceArticlesLoaded(
 internal fun UnifiedNewsState.withUnifiedNewsSourceArticlesLoaded(
     sourceId: Long,
     articles: List<RemoteArticle>,
-    append: Boolean,
     hasMore: Boolean,
+    previewReadFailed: Boolean = false,
 ): UnifiedNewsState {
-    val existing = if (append) sourceArticlesBySourceId[sourceId].orEmpty() else emptyList()
-    // Syncing can shift pagination offsets or map multiple remote identities to one local article.
-    // Preserve list order, replace stale content, and keep LazyColumn keys unique.
-    val nextArticles = (existing + articles).associateBy { it.id }.values.toList()
+    val nextArticles = articles.associateBy { it.id }.values.toList()
     return copy(
         sourceArticlesBySourceId = sourceArticlesBySourceId + (sourceId to nextArticles),
         sourceArticlesHasMoreSourceIds = if (hasMore) {
@@ -90,7 +123,7 @@ internal fun UnifiedNewsState.withUnifiedNewsSourceArticlesLoaded(
         },
         sourceArticlesLoadingSourceId = null,
         sourceArticlesLoadingMoreSourceId = null,
-        sourceArticlesError = null,
+        sourceArticlesError = if (previewReadFailed) "译文或摘要读取失败，请稍后重试" else null,
     )
 }
 

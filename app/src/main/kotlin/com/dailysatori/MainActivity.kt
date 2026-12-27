@@ -156,7 +156,7 @@ class MainActivity : StartupActivity() {
             ),
         )
         if (!outcome.applied) return
-        val taskId = koin.get<com.dailysatori.data.repository.AsyncTaskRepository>().enqueue(
+        val task = koin.get<com.dailysatori.data.repository.AsyncTaskRepository>().enqueueWithResult(
             type = com.dailysatori.service.asynctask.AsyncTaskType.remote_article_sync.name,
             payloadJson = com.dailysatori.core.task.remoteArticleSyncTaskPayloadJson(
                 mode = com.dailysatori.core.task.RemoteArticleSyncTaskHandler.MODE_MANUAL_SOURCE,
@@ -164,7 +164,7 @@ class MainActivity : StartupActivity() {
             ),
             uniqueKey = "remote_article_sync:source:" + outcome.sourceId,
         )
-        koin.get<com.dailysatori.core.worker.AsyncTaskScheduler>().enqueue(taskId)
+        if (task.created) koin.get<com.dailysatori.core.worker.AsyncTaskScheduler>().enqueue(task.taskId)
     }
 
     private fun handleRecordingIntent(intent: Intent?) {

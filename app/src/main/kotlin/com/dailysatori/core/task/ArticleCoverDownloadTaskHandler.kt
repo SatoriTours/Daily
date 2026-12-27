@@ -21,10 +21,10 @@ class PersistentArticleCoverScheduler(
 ) : ArticleCoverScheduler {
     override fun enqueue(articleId: Long) {
         val url = articles.getById(articleId)?.cover_image_url?.takeIf { it.isNotBlank() } ?: return
-        val taskId = tasks.enqueue(AsyncTaskType.article_cover_download.name,
+        val task = tasks.enqueueWithResult(AsyncTaskType.article_cover_download.name,
             Json.encodeToString(ArticleCoverPayload(articleId)),
             uniqueKey = "article_cover_download:$articleId:${DiagnosticLog.fingerprint(url)}", maxAttempts = 3)
-        scheduler.enqueue(taskId)
+        if (task.wake) scheduler.enqueue(task.taskId)
     }
 }
 

@@ -66,7 +66,6 @@ class UnifiedNewsArticleQueue(
         val previous = keys.mapNotNull(tasks::getLatestByUniqueKey)
         if (previous.isNotEmpty() && (!untranslated || previous.any { it.status != "succeeded" })) {
             val active = previous.filter { it.status in setOf("queued", "running", "retrying") }
-            active.forEach { pending.add(it.id) }
             return existing?.id ?: if (active.isNotEmpty() && url != null) articles.createPendingFromUrl(url) else null
         }
         val cachedBody = hotNews.find(source.source_filename.orEmpty())
@@ -76,7 +75,7 @@ class UnifiedNewsArticleQueue(
             (!existing.reusableOriginalBody().isNullOrBlank() || cachedBody != null)
         if (!canReprocess && url == null) return existing?.id
         val type = if (canReprocess) "remote_article_reprocess" else "save_article"
-        val taskId = tasks.enqueue(type = type,
+        val task = tasks.enqueueWithResult(type = type,
             payloadJson = if (canReprocess) articlePostProcessingPayloadJson(existing!!.id) else saveArticleTaskPayloadJson(url!!),
             uniqueKey = if (canReprocess) "$type:${existing!!.id}" else "$type:$url")
         // Persist task ownership before publishing an article for startup recovery.
@@ -85,7 +84,7 @@ class UnifiedNewsArticleQueue(
             articles.updateOriginalMarkdownContent(id, cachedBody)
         }
         if (!canReprocess && existing?.status == "completed") articles.updateStatus(id, "pending")
-        pending.add(taskId)
+        if (task.wake) pending.add(task.taskId)
         return id
     }
 }

@@ -1,0 +1,21 @@
+remoteSourceTaskCandidates:
+SELECT * FROM async_task
+WHERE type = 'remote_article_sync'
+  AND (unique_key = :sourceKey OR instr(unique_key, :sourcePrefix) = 1)
+  AND (status IN ('queued', 'running', 'retrying')
+    OR (status = 'succeeded' AND finished_at >= :completedSince))
+ORDER BY (status = 'running') DESC, id ASC;
+
+writeRemoteBatchClaims:
+UPDATE async_task SET result_json = :claims
+WHERE id = :taskId AND type = 'remote_article_sync' AND status = 'running' AND lease_owner = :leaseOwner;
+
+remoteBatchTaskCandidates:
+SELECT * FROM async_task
+WHERE type = 'remote_article_sync'
+  AND ((status IN ('running','retrying') AND instr(result_json, '"sourceLease"') > 0)
+    OR (status = 'succeeded' AND finished_at >= :completedSince AND instr(result_json, '"sourceIds"') > 0))
+ORDER BY id DESC;
+
+setAsyncTaskBatchTotal:
+UPDATE async_task_batch SET total_count = :total WHERE id = :batchId;

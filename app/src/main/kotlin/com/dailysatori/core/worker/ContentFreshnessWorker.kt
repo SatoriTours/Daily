@@ -104,18 +104,18 @@ class ContentFreshnessWorker(context: Context, params: WorkerParameters) : Start
         freshness.oldestFirst(koin.get<RemoteNewsSourceRepository>().getEnabled()).asSequence()
             .filter { it.transport == REMOTE_NEWS_TRANSPORT_RSS && it.activeNewsConfig().baseUrl.isNotBlank() }
             .filter { !links.suppressesRemoteSync(it.id) && freshness.eligible(it, now, age) }
-            .filter { tasks.activeFamily(RemoteArticleSyncTaskHandler.TYPE, "remote_article_sync:source:${it.id}:") == null }
-            .take(8)
-            .forEach { source ->
-                val prefix = "remote_article_sync:source:${source.id}:"
-                val taskId = tasks.enqueueUniqueFamily(
-                    RemoteArticleSyncTaskHandler.TYPE,
+            .mapNotNull { source ->
+                val task = tasks.enqueueRemoteFreshness(
+                    source.id,
                     remoteArticleSyncTaskPayloadJson(RemoteArticleSyncTaskHandler.MODE_AUTO_REFRESH, source.id),
-                    prefix + "freshness", prefix,
+                    sampledAt = now,
                 )
+                if (!task.created) return@mapNotNull null
                 freshness.attempted(source, now)
-                taskScheduler.enqueue(taskId)
+                task.taskId
             }
+            .take(8)
+            .forEach(taskScheduler::enqueue)
         koin.get<HotNewsService>().refreshStale(age)
         return Result.success()
     }

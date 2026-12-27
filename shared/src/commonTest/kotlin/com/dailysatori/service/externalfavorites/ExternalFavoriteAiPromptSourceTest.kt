@@ -28,27 +28,10 @@ class ExternalFavoriteAiPromptSourceTest {
     }
 
     @Test
-    fun githubEnglishResultIsRetriedUntilSummaryAndMarkdownAreChinese() {
-        val input = ExternalFavoriteAiInput(
-            provider = ExternalFavoriteProvider.GITHUB.id,
-            title = "sample/repository",
-            text = "This repository provides reliable automation tools for software development teams.",
-            authorName = "sample",
-            sourceCreatedAt = null,
-            canonicalUrl = "https://github.com/sample/repository",
-        )
-
-        assertTrue(
-            githubAnalysisNeedsChineseRetry(
-                input,
-                ExternalFavoriteAiAnalysis("English title", "This is still an English summary.", "The markdown remains entirely in English."),
-            ),
-        )
-        assertFalse(
-            githubAnalysisNeedsChineseRetry(
-                input,
-                ExternalFavoriteAiAnalysis("中文标题", "这是已经翻译完成的中文摘要内容。", "# 中文正文\n\n这是整理后的中文内容。"),
-            ),
-        )
+    fun githubOverviewRequiresShortChineseProse() {
+        assertFalse(validGitHubOverview("This is still an English summary."))
+        assertFalse(validGitHubOverview("# 这是一篇还带有 Markdown 标题的中文简介。"))
+        assertFalse(validGitHubOverview("这是一篇过长的中文介绍。".repeat(30)))
+        assertTrue(validGitHubOverview("这是一个兼容 Bitwarden 的密码管理器，可以自动填充网站登录信息。"))
     }
 }

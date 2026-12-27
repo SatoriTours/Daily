@@ -315,33 +315,34 @@ class UnifiedNewsBehaviorTest {
 
     @Test
     fun unifiedRemoteSourceRefreshIgnoresDuplicateRequestForSameSource() {
-        val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
-        val fetchBody = viewModel.substringAfter("private fun fetchSourceArticles(sourceId: Long, force: Boolean)").substringBefore("private fun parseRemoteNewsSourceRouteKey")
+        val state = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsSourceArticleState.kt").readText()
+        val requestBody = state.requiredSubstringAfter("internal fun UnifiedNewsState.requestSourceArticles")
+            .requiredSubstringBefore("internal fun shouldResetUnifiedNewsSourceSelection")
 
-        assertTrue(fetchBody.contains("sourceArticlesLoadingSourceId == sourceId"))
-        assertTrue(fetchBody.contains("return"))
-        assertTrue(fetchBody.contains("fetchSourceArticles"))
+        assertTrue(requestBody.contains("sourceArticlesLoadingSourceId == sourceId || sourceArticlesLoadingMoreSourceId == sourceId"))
+        assertTrue(requestBody.contains("return this"))
     }
 
     @Test
     fun unifiedRemoteSourceSwitchInvalidatesLateSourceResponses() {
-        val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
-        val selectBody = viewModel.substringAfter("fun selectRemoteSource").substringBefore("fun selectLocalArticlesSource")
-        val requestHelpers = viewModel.substringAfter("private fun ifLatestSourceArticleRequest").substringBefore("private fun remoteConfigOrSetError")
+        val loader = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsSourceArticleLoader.kt").readText()
+        val observer = loader.requiredSubstringAfter("internal suspend fun observeSelectedRemoteArticles")
+            .requiredSubstringBefore("internal fun Article.toRemoteArticleForDisplay")
 
-        assertTrue(selectBody.contains("invalidateSourceArticleRequest()"))
-        assertTrue(requestHelpers.contains("sourceArticleRequestToken.incrementAndGet()"))
-        assertTrue(requestHelpers.contains("if (token == sourceArticleRequestToken.get())"))
+        assertTrue(observer.contains("distinctUntilChanged().collect"))
+        assertTrue(observer.contains("reading?.cancel()"))
+        assertTrue(observer.contains("current.remoteSourceArticleRequest() != request -> current"))
+        assertTrue(observer.contains("if (current.remoteSourceArticleRequest() == request)"))
     }
 
     @Test
     fun unifiedRemoteSourceLoadFailureUsesScopedSourceError() {
-        val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
-        val loadBody = viewModel.substringAfter("private fun loadSourceArticles(sourceId: Long, append: Boolean = false)").substringBefore("private fun parseRemoteNewsSourceRouteKey")
+        val loader = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsSourceArticleLoader.kt").readText()
+        val loadBody = loader.requiredSubstringAfter("internal suspend fun observeSelectedRemoteArticles")
+            .requiredSubstringBefore("internal fun Article.toRemoteArticleForDisplay")
 
-        assertTrue(loadBody.contains("ifLatestSourceArticleRequest(token) { state ->"))
-        assertTrue(loadBody.contains("state.withUnifiedNewsSourceArticlesFailure(\"远程新闻源不存在或已删除\")"))
-        assertTrue(loadBody.contains("state.withUnifiedNewsSourceArticlesFailure(\"来源文章加载失败，请稍后重试\")"))
+        assertTrue(loadBody.contains("page.missingSource -> current.withUnifiedNewsSourceArticlesFailure(\"远程新闻源不存在或已删除\")"))
+        assertTrue(loadBody.contains("current.withUnifiedNewsSourceArticlesFailure(\"来源文章加载失败，请稍后重试\")"))
         assertFalse(loadBody.contains("error = "))
         assertFalse(loadBody.contains("remoteNewsService"))
     }
@@ -391,7 +392,7 @@ class UnifiedNewsBehaviorTest {
     @Test
     fun unifiedCitationRemoteArticleDownloadsOnlyThroughLocalReader() {
         val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
-        val openRemoteArticleBody = viewModel.substringAfter("private fun openRemoteArticle").substringBefore("private fun loadSourceArticles")
+        val openRemoteArticleBody = viewModel.substringAfter("private fun openRemoteArticle").substringBefore("private fun parseRemoteNewsSourceRouteKey")
 
         // RSS sources have no JSON detail endpoint: a missing local copy is recovered from the feed.
         assertFalse(openRemoteArticleBody.contains("remoteNewsService.fetchArticle"))
@@ -428,7 +429,7 @@ class UnifiedNewsBehaviorTest {
     @Test
     fun unifiedLegacyRemoteArticleCitationUsesLocalDetailAndKeepsSourceIdentity() {
         val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
-        val openRemoteArticleBody = viewModel.substringAfter("private fun openRemoteArticle").substringBefore("private fun loadSourceArticles")
+        val openRemoteArticleBody = viewModel.substringAfter("private fun openRemoteArticle").substringBefore("private fun parseRemoteNewsSourceRouteKey")
 
         assertTrue(viewModel.contains("fun openCitation(source: Unified_news_source)"))
         assertTrue(openRemoteArticleBody.contains("source.source_url"))
@@ -2491,14 +2492,11 @@ class UnifiedNewsBehaviorTest {
 
     @Test
     fun unifiedNewsRemoteSourceListOnlyReadsStoredArticles() {
-        val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
-        val loadBody = viewModel.substringAfter("private fun loadSourceArticles(").substringBefore("private fun parseRemoteNewsSourceRouteKey")
-
-        assertTrue(loadBody.contains("sourceArticleLoader.load(sourceId"))
-        assertTrue(loadBody.contains("state.withUnifiedNewsSourceArticlesLoaded("))
-        assertFalse(loadBody.contains("remoteNewsService"), "the list never reaches the network")
-        assertFalse(loadBody.contains("syncSourceArticles("), "the list never writes an article")
         val loader = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsSourceArticleLoader.kt").readText()
+        assertTrue(loader.contains("syncRepo.observeArticlesBySource(sourceId, limit + 1)"))
+        assertTrue(loader.contains("current.withUnifiedNewsSourceArticlesLoaded("))
+        assertTrue(loader.contains("request.sourceId, page.articles, page.hasMore, page.previewReadFailed"))
+        assertFalse(loader.contains("syncSourceArticles("))
         assertFalse(loader.contains("RemoteNewsService"))
         assertFalse(loader.contains("HttpClient"))
     }
@@ -2506,7 +2504,7 @@ class UnifiedNewsBehaviorTest {
     @Test
     fun unifiedNewsRemoteArticleFallbackDoesNotUseSummaryAsOriginalContent() {
         val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
-        val detailBody = viewModel.substringAfter("private fun openRemoteArticle").substringBefore("private fun loadSourceArticles")
+        val detailBody = viewModel.substringAfter("private fun openRemoteArticle").substringBefore("private fun parseRemoteNewsSourceRouteKey")
 
         assertTrue(detailBody.contains("remoteArticleSyncService.readLocalArticle"))
         assertFalse(detailBody.contains("source.toRemoteArticleForDisplay()"))

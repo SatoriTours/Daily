@@ -39,7 +39,7 @@ class GitHubStarsConnectorTest {
     }
 
     @Test
-    fun richStarMetadataSkipsOneReadmeRequestPerRepository() = runBlocking {
+    fun starListingDefersReadmeEvenWhenMetadataIsRich() = runBlocking {
         val requestedPaths = mutableListOf<String>()
         val client = HttpClient(MockEngine) {
             engine {
@@ -74,7 +74,7 @@ class GitHubStarsConnectorTest {
     }
 
     @Test
-    fun sparseStarFetchesReadmeForAiSearch() = runBlocking {
+    fun sparseStarListingAlsoDefersReadme() = runBlocking {
         val client = HttpClient(MockEngine) {
             engine {
                 addHandler { request ->
@@ -83,7 +83,6 @@ class GitHubStarsConnectorTest {
                             """[{"starred_at":"2026-09-01T00:00:00Z","repo":{"id":456,"full_name":"owner/sparse","html_url":"https://github.com/owner/sparse","description":"","updated_at":"2026-08-31T00:00:00Z","owner":{"login":"owner"}}}]""",
                             headers = jsonHeaders(),
                         )
-                        "/repos/owner/sparse/readme" -> respond("# Sparse\nUseful setup and usage details")
                         else -> error("Unexpected path ${request.url.encodedPath}")
                     }
                 }
@@ -92,9 +91,7 @@ class GitHubStarsConnectorTest {
 
         val item = GitHubStarsConnector(client).fetchPage(gitHubSource(), pageSize = 20).items.single()
 
-        assertTrue(item.text.contains("Useful setup and usage details"))
-        assertEquals(false, hasEnoughGitHubMetadata("short"))
-        assertEquals(true, hasEnoughGitHubMetadata("useful repository metadata"))
+        assertEquals("", item.text)
     }
 
     @Test

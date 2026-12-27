@@ -687,6 +687,8 @@ article.favorite	Favorite
 article.unfavorite	Remove from favorites
 article.more_actions	More article actions
 article.retranslate	Retranslate
+article.github_screenshot	Project screenshot
+article.github_next_screenshot	Next screenshot
 article.refresh_article	Fetch original again
 article.copy_link	Copy link
 article.web_link	Article link

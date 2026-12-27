@@ -148,6 +148,7 @@ val viewModelModule: Module = module {
             webpageParserService = get<WebpageParserService>(),
             articleAi = get(),
             articleAiQueue = get(),
+            externalFavoriteOrganizer = get(),
             initialTrace = params.getOrNull(),
         )
     }

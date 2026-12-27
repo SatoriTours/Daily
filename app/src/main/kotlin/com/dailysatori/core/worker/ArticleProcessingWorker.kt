@@ -51,16 +51,18 @@ class ArticleProcessingScheduler(
         val normalizedUrl = normalizeArticleUrl(url)
         if (normalizedUrl.isBlank()) return null
         if (asyncTaskRepo != null && asyncTaskScheduler != null) {
-            val taskId = asyncTaskRepo.enqueue(
+            val task = asyncTaskRepo.enqueueWithResult(
                 type = AsyncTaskType.save_article.name,
                 payloadJson = saveArticleTaskPayloadJson(url),
                 uniqueKey = articleSaveKey(normalizedUrl),
                 priority = if (manualIntake) 1 else 0,
             )
+            val retry = policy == ExistingWorkPolicy.REPLACE && !task.created && asyncTaskRepo.retryPendingNow(task.taskId)
+            if (!task.created && !retry) return null
             // Persist the owner before publishing the article, so startup recovery cannot claim it.
             persistIntake(normalizedUrl, manualIntake)
             markSavePending(normalizedUrl)
-            asyncTaskScheduler.enqueue(taskId)
+            asyncTaskScheduler.enqueue(task.taskId)
             return null
         }
         persistIntake(normalizedUrl, manualIntake)

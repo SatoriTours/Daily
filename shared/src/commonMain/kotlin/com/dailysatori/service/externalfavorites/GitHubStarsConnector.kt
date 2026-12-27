@@ -1,14 +1,23 @@
 package com.dailysatori.service.externalfavorites
 
 import com.dailysatori.shared.db.External_favorite_source
-import com.dailysatori.service.mapConcurrently
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
+import io.ktor.utils.io.readBuffer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
+import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -127,7 +136,7 @@ class GitHubStarsConnector(
         validateResponse(response.status.value, body, response.headers[GITHUB_RATE_LIMIT_RESET])
         val items = json.parseToJsonElement(body).jsonArray
             .map { it.jsonObject }
-            .mapConcurrently(GITHUB_DETAIL_CONCURRENCY) { parseStar(it, token, shouldFetchDetail) }
+            .map { parseStar(it) }
             .filterNotNull()
         val hasNext = response.headers["Link"]?.contains("rel=\"next\"") == true
         return FavoriteFetchPage(
@@ -162,24 +171,14 @@ class GitHubStarsConnector(
         }
     }
 
-    private suspend fun parseStar(
-        starred: JsonObject,
-        token: String,
-        shouldFetchDetail: FavoriteFetchDetailPolicy,
-    ): ExternalFavoriteItemDraft? {
+    private fun parseStar(starred: JsonObject): ExternalFavoriteItemDraft? {
         val repo = (starred["repo"] as? JsonObject) ?: starred
         val id = repo.string("id") ?: return null
         val fullName = repo.string("full_name") ?: return null
         val url = repo.string("html_url") ?: "https://github.com/$fullName"
         val description = repo.string("description").orEmpty()
         val owner = (repo["owner"] as? JsonObject)?.string("login").orEmpty()
-        val base = draft(id, url, fullName, description, owner, starred, repo, readme = "")
-        val readme = if (shouldFetchDetail(base) && !hasEnoughGitHubMetadata(base.text)) {
-            fetchReadme(fullName, token)
-        } else {
-            ""
-        }
-        return draft(id, url, fullName, description, owner, starred, repo, readme)
+        return draft(id, url, fullName, description, owner, starred, repo)
     }
 
     private fun draft(
@@ -190,7 +189,6 @@ class GitHubStarsConnector(
         owner: String,
         starred: JsonObject,
         repo: JsonObject,
-        readme: String,
     ): ExternalFavoriteItemDraft {
         val language = repo.string("language").orEmpty()
         val topics = (repo["topics"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
@@ -198,16 +196,15 @@ class GitHubStarsConnector(
             if (description.isNotBlank()) add(description)
             if (language.isNotBlank()) add("主要语言：$language")
             if (topics.isNotEmpty()) add("主题：${topics.joinToString(", ")}")
-            if (readme.isNotBlank()) add("README：\n${readme.take(MAX_README_CHARS)}")
         }.joinToString("\n\n")
         val normalized = buildJsonObject {
             put("ai_processing_version", GITHUB_AI_PROCESSING_VERSION)
             put("full_name", fullName)
             put("description", description)
+            if ((repo["private"] as? JsonPrimitive)?.content == "true") put("private", true)
             put("language", language)
             put("stars", repo.long("stargazers_count") ?: 0)
             putJsonArray("topics") { topics.forEach { add(JsonPrimitive(it)) } }
-            repo.string("open_graph_image_url")?.let { image -> putJsonArray("url_images") { add(JsonPrimitive(image)) } }
         }.toString()
         val starredAt = starred.string("starred_at").toEpochMillisOrNull()
         val sourceTime = repo.string("updated_at").toEpochMillisOrNull()
@@ -226,22 +223,63 @@ class GitHubStarsConnector(
         )
     }
 
-    private suspend fun fetchReadme(fullName: String, token: String): String {
-        val response = httpClient().get("$apiBaseUrl/repos/$fullName/readme") {
-            githubHeaders(token.takeIf { it.isNotBlank() }, GITHUB_RAW_ACCEPT)
-        }
-        return when (response.status.value) {
-            in 200..299 -> response.bodyAsText()
-            404 -> ""
-            else -> {
-                val body = response.bodyAsText()
-                validateResponse(response.status.value, body, response.headers[GITHUB_RATE_LIMIT_RESET])
-                ""
+    private fun httpClient(): HttpClient = client ?: error("GitHubStarsConnector requires an HttpClient")
+
+    private val projectBackoffUntil = MutableStateFlow(0L)
+    private val projectLock = Mutex()
+    private val recentProjects = linkedMapOf<String, Pair<Long, GitHubProject?>>()
+
+    internal suspend fun publicProject(url: String, force: Boolean = false): GitHubProject? {
+        val name = githubProjectName(url) ?: return null
+        val key = name.lowercase()
+        val requestedAt = Clock.System.now().toEpochMilliseconds()
+        return withTimeoutOrNull(12_000) {
+            projectLock.withLock {
+                val cached = recentProjects[key]
+                val now = Clock.System.now().toEpochMilliseconds()
+                if (cached != null && ((!force && now - cached.first < 60_000) || cached.first > requestedAt)) {
+                    return@withLock cached.second
+                }
+                val project = withTimeoutOrNull(8_000) { fetchPublicProject(name) }
+                recentProjects.remove(key)
+                recentProjects[key] = Clock.System.now().toEpochMilliseconds() to project
+                if (recentProjects.size > 24) recentProjects.remove(recentProjects.keys.first())
+                project
             }
         }
     }
 
-    private fun httpClient(): HttpClient = client ?: error("GitHubStarsConnector requires an HttpClient")
+    private suspend fun fetchPublicProject(name: String): GitHubProject? {
+        val entry = projectJson(name, "/readme")
+        val readme = entry?.let { githubReadme(it.string("content"), it.string("encoding")) }.orEmpty()
+        val description = if (readme.isBlank()) projectJson(name, "")
+            ?.takeUnless { (it["private"] as? JsonPrimitive)?.content == "true" }?.string("description").orEmpty() else ""
+        if (readme.isBlank() && description.isBlank()) return null
+        return githubProject(name, description, readme, entry?.string("path"), entry?.string("download_url"),
+            entry?.string("html_url"))
+    }
+
+    private suspend fun projectJson(name: String, suffix: String): JsonObject? {
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (now < projectBackoffUntil.value) return null
+        return try {
+            httpClient().prepareGet("$apiBaseUrl/repos/$name$suffix") { githubHeaders(null) }.execute { response ->
+                if (response.status.value in setOf(403, 429) || response.headers["x-ratelimit-remaining"] == "0") {
+                    projectBackoffUntil.value = response.headers[GITHUB_RATE_LIMIT_RESET].toResetMillis()
+                        ?.coerceAtLeast(now + 60_000) ?: (now + 15 * 60_000)
+                }
+                if (response.status.value != 200 || response.call.request.url.host != io.ktor.http.Url(apiBaseUrl).host) {
+                    return@execute null
+                }
+                val bytes = response.bodyAsChannel().readBuffer(256_001L).readByteArray()
+                if (bytes.size > 256_000) null else json.parseToJsonElement(bytes.decodeToString()).jsonObject
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
 }
 
 private fun String.looksLikeInternalTaskValue(): Boolean =
@@ -250,9 +288,6 @@ private fun String.looksLikeInternalTaskValue(): Boolean =
         all(Char::isDigit) ||
         startsWith("reminder_ai_", ignoreCase = true) ||
         startsWith("{") || startsWith("[")
-
-internal fun hasEnoughGitHubMetadata(text: String): Boolean =
-    text.filterNot(Char::isWhitespace).length >= MIN_GITHUB_METADATA_CHARS
 
 internal fun githubAiInputHash(id: String, fullName: String, text: String, owner: String): String =
     sha256Hex("$GITHUB_AI_PROCESSING_VERSION\n$id\n$fullName\n$text\n$owner")
@@ -293,9 +328,5 @@ private fun String?.toResetMillis(): Long? = this?.toLongOrNull()?.times(1_000L)
 private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
 private const val GITHUB_JSON_ACCEPT = "application/vnd.github+json"
 private const val GITHUB_STAR_ACCEPT = "application/vnd.github.star+json"
-private const val GITHUB_RAW_ACCEPT = "application/vnd.github.raw+json"
 private const val GITHUB_RATE_LIMIT_RESET = "x-ratelimit-reset"
-private const val MAX_README_CHARS = 80_000
-private const val MIN_GITHUB_METADATA_CHARS = 20
-private const val GITHUB_DETAIL_CONCURRENCY = 4
 private const val GITHUB_AI_PROCESSING_VERSION = "github-ai-v2-general-article-prompt"

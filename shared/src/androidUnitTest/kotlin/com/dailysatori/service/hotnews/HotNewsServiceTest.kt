@@ -11,11 +11,44 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.Clock
 import kotlin.test.*
 
 class HotNewsServiceTest {
+    @Test fun manualRefreshDuringMaintenanceDoesNotQueueASecondFetch() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var requests = 0
+            HttpClient(MockEngine {
+                requests++
+                started.complete(Unit)
+                release.await()
+                respond("""<rss version="2.0"><channel><title>榜单</title></channel></rss>""")
+            }).use { http ->
+                val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+                store.configure(HotNewsPlatform.V2EX, true, HotNewsPlatform.V2EX.defaultFeedUrl)
+                val service = HotNewsService(HotNewsClient(http), store, { it })
+                val owner = async { service.refreshStale(30 * 60_000L) }
+                try {
+                    withTimeout(3_000) { started.await() }
+                    withTimeout(3_000) { service.refresh(HotNewsPlatform.V2EX, force = true) }
+                    assertEquals(1, requests)
+                    assertFalse(owner.isCompleted)
+                } finally {
+                    release.complete(Unit)
+                }
+                owner.await()
+                assertEquals(1, requests)
+            }
+        }
+    }
+
     @Test fun hackerNewsConfiguredRssKeepsSubscriptionOrderAndNoDirectApi() = runBlocking {
         val requests = mutableListOf<String>()
         val client = HttpClient(MockEngine { request ->

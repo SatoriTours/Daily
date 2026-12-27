@@ -4,16 +4,14 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -23,11 +21,12 @@ import androidx.compose.ui.res.stringResource
 import com.dailysatori.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.dailysatori.core.recording.DiaryRecordingService
 import com.dailysatori.core.recording.DiaryRecordingState
 import com.dailysatori.ui.theme.*
+import com.dailysatori.ui.component.floatingGlass
+import dev.chrisbanes.haze.HazeState
 
 class DiaryRecordingController(private val context: Context) {
     fun start(diaryId: Long, attachmentId: Long) {
@@ -77,43 +76,46 @@ fun DiaryRecordingControls(
     onStop: () -> Unit,
     onOpenDiary: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    hazeState: HazeState? = null,
 ) {
     val paused = state is DiaryRecordingState.Paused
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(Radius.m),
+    Row(
+        modifier = modifier.floatingGlass(
+            shape = RoundedCornerShape(Radius.xl),
+            hazeState = hazeState,
+            tint = MaterialTheme.colorScheme.surfaceContainer,
+            tintAlpha = 0.76f,
+        ).padding(start = Spacing.m, end = Spacing.s, top = Spacing.xs, bottom = Spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = Spacing.s, vertical = Spacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
+        val openModifier = if (onOpenDiary != null) Modifier.clickable(
+            role = androidx.compose.ui.semantics.Role.Button,
+            onClickLabel = stringResource(R.string.diary_recording_action_open), onClick = onOpenDiary,
+        ) else Modifier
+        Column(
+            modifier = Modifier.weight(1f).heightIn(min = Height.touchTarget).then(openModifier),
+            verticalArrangement = Arrangement.Center,
         ) {
-            val openModifier = if (onOpenDiary != null) Modifier.clickable(
-                role = androidx.compose.ui.semantics.Role.Button,
-                onClickLabel = stringResource(R.string.diary_recording_action_open), onClick = onOpenDiary,
-            ) else Modifier
-            Column(Modifier.weight(1f).heightIn(min = Height.touchTarget).then(openModifier),
-                verticalArrangement = Arrangement.Center) {
-                Text(recordingStatusText(state), style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                Text(text = formatRecordingElapsed(state.elapsedMs), modifier = Modifier.width(48.dp),
-                    style = MaterialTheme.typography.labelSmall)
+            Text(recordingStatusText(state), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface)
+            Text(text = formatRecordingElapsed(state.elapsedMs), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary)
+        }
+        if (state is DiaryRecordingState.Recording || paused) {
+            IconButton(onClick = onPauseResume) {
+                Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    contentDescription = if (paused) "继续" else "暂停", tint = MaterialTheme.colorScheme.onSurface)
             }
-            if (state is DiaryRecordingState.Recording || paused) {
-                IconButton(onClick = onPauseResume) {
-                    Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, contentDescription = if (paused) "继续" else "暂停")
-                }
-            }
-            if (state.showsRecordingControls()) {
-                androidx.compose.material3.TextButton(onClick = onStop, modifier = Modifier.heightIn(min = Height.touchTarget)) {
-                    Text(
-                        if (state is DiaryRecordingState.PersistenceFailed) "放弃保存"
-                        else stringResource(R.string.diary_recording_action_finish),
-                        color = if (state is DiaryRecordingState.PersistenceFailed) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.primary,
-                    )
-                }
+        }
+        if (state.showsRecordingControls()) {
+            androidx.compose.material3.TextButton(onClick = onStop, modifier = Modifier.heightIn(min = Height.touchTarget)) {
+                Text(
+                    if (state is DiaryRecordingState.PersistenceFailed) "放弃保存"
+                    else stringResource(R.string.diary_recording_action_finish),
+                    color = if (state is DiaryRecordingState.PersistenceFailed) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                )
             }
         }
     }

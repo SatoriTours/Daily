@@ -1,6 +1,8 @@
 package com.dailysatori.core.task
 
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.data.repository.AsyncTaskFamilyEnqueueResult
+import com.dailysatori.data.repository.RemoteBatchSourceAdmission
 import com.dailysatori.data.repository.RemoteFeedHistoryRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
@@ -32,11 +34,16 @@ import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 @Serializable
 data class RemoteArticleSyncTaskPayload(
     val mode: String,
     val sourceId: Long? = null,
+    val controlEpoch: Long? = null,
 )
 
 internal class RemoteArticleSyncTaskHandler(
@@ -69,6 +76,11 @@ internal class RemoteArticleSyncTaskHandler(
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
+        val historyEpoch = payload.controlEpoch
+        if (payload.mode == MODE_HISTORY && historyEpoch != null &&
+            payload.sourceId?.let { historyRepo?.find(it)?.controlEpoch } != historyEpoch
+        ) return AsyncTaskExecutionResult.Success("""{"outcome":"skipped","sourceIds":[]}""")
+
         val sources = (payload.sourceId?.let { sourceId ->
             sourceRepo.getById(sourceId)?.takeIf { it.enabled == 1L }?.let(::listOf).orEmpty()
         } ?: sourceRepo.getEnabled()).filter { source ->
@@ -89,6 +101,8 @@ internal class RemoteArticleSyncTaskHandler(
         var updated = 0
         var skipped = 0
         var successfulSources = 0
+        val busySources = mutableListOf<Long>()
+        val completedSourceIds = mutableListOf<Long>()
         var transientFailures = 0
         var pendingCatchUpSources = 0
         var timelineRetrySources = 0
@@ -107,52 +121,48 @@ internal class RemoteArticleSyncTaskHandler(
         var completed = 0L
         reporter.report(0, total, "准备同步远程文章", checkpointJson = """{"mode":"${payload.mode}"}""")
         suspend fun syncOne(source: Remote_news_source) {
-            // One owner per source: a concurrent task for the same source is merged into this run, not
-            // fetched twice, while other sources keep running in parallel.
+            val lease = reporter.executionLease
+            val batchOwner = lease?.owner?.takeIf { payload.sourceId == null && payload.mode != MODE_HISTORY && taskRepo != null }
+            val admission = if (batchOwner != null) {
+                taskRepo?.admitRemoteBatchSource(taskId, batchOwner, source.id)
+            } else if (payload.sourceId != null && payload.mode != MODE_HISTORY && lease != null) {
+                taskRepo?.remoteSourceOwnerForRun(source.id, taskId)?.takeIf { it.id != taskId }
+                    ?.let { RemoteBatchSourceAdmission.Busy } ?: RemoteBatchSourceAdmission.Owned
+            } else RemoteBatchSourceAdmission.Owned
             syncStage("source_wait", source.id)
-            val shared = coordinator.share(
-                sourceId = source.id,
-                // Only a source that was fetched and synced without failures may be reused or counted.
-                isSuccess = { fetched -> fetched.successful > 0 && fetched.failures.isEmpty() },
-                // A user command (source sync / history round) owns its own fetch: reusing the previous
-                // successful run would silently drop a pause/resume intent or hide walk progress.
-                reuseSuccessfulFetch = payload.mode != MODE_HISTORY && payload.mode != MODE_MANUAL_SOURCE,
-            ) {
-                var priorBatches = RemoteArticleSyncProgress(0, 0, 0, 0, 0)
-                var cumulative = priorBatches
-                suspend fun reportProgress() = progressLock.withLock {
-                    reportArticleProgress(reporter, source.id, completed, total, cumulative)
-                }
-                val fetched = fetchSource(source, sourceDate, now, reporter.executionLease, payload.mode != MODE_AUTO_REFRESH) { progress ->
-                    // Gap promotion passes one article at a time. Count across the entire source, not each call.
-                    if (progress.processed == 1) priorBatches = cumulative
-                    cumulative = RemoteArticleSyncProgress(
-                        processed = priorBatches.processed + progress.processed,
-                        total = priorBatches.processed + progress.total,
-                        inserted = priorBatches.inserted + progress.inserted,
-                        updated = priorBatches.updated + progress.updated,
-                        skipped = priorBatches.skipped + progress.skipped,
-                    )
-                    if (cumulative.processed == 1 || cumulative.processed % ARTICLE_PROGRESS_STEP == 0) reportProgress()
-                }
-                if (cumulative.processed > 1 && cumulative.processed % ARTICLE_PROGRESS_STEP != 0) reportProgress()
-                if (source.transport == com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS &&
-                    fetched.successful > 0 && fetched.failures.isEmpty() && payload.mode != MODE_HISTORY
-                ) {
-                    val completedAt = clock.now().toEpochMilliseconds()
-                    val lease = reporter.executionLease
-                    onRssSuccess?.let { record ->
-                        if (lease == null) record(source, completedAt)
-                        else taskRepo?.withRunningLease(lease.taskId, lease.owner) { record(source, completedAt) }
+            var completedFetch = false
+            var retryFetch = true
+            val shared = when (admission) {
+                null, RemoteBatchSourceAdmission.Busy -> NewsSourceFetchShare.Busy
+                RemoteBatchSourceAdmission.Completed -> NewsSourceFetchShare.Merged
+                RemoteBatchSourceAdmission.Owned -> try {
+                    coordinator.share(
+                        sourceId = source.id,
+                        isSuccess = { it.isComplete() },
+                        reuseSuccessfulFetch = payload.mode != MODE_HISTORY && payload.mode != MODE_MANUAL_SOURCE,
+                        skipBusy = payload.mode != MODE_HISTORY,
+                    ) {
+                        fetchWithProgress(source, sourceDate, now, lease, payload.mode) { progress ->
+                            progressLock.withLock { reportArticleProgress(reporter, source.id, completed, total, progress) }
+                        }
+                    }.also { result ->
+                        val value = (result as? NewsSourceFetchShare.Owned)?.value
+                        completedFetch = result == NewsSourceFetchShare.Merged || value?.isComplete() == true
+                        retryFetch = !completedFetch && (result is NewsSourceFetchShare.Failed ||
+                            value?.let { it.transient || it.timelineRetry || it.historyTransient } == true)
+                    }
+                } finally {
+                    if (batchOwner != null) {
+                        taskRepo?.releaseRemoteBatchSource(taskId, batchOwner, source.id, completedFetch, retryFetch)
                     }
                 }
-                fetched
             }
             val value = (shared as? NewsSourceFetchShare.Owned)?.value
             val continueTimeline = value?.timelinePartial == true
             val continueHistory = value?.historyPending == true ||
                 (shared == NewsSourceFetchShare.Merged && historyRepo?.find(source.id)?.status?.open == true)
             progressLock.withLock {
+                if (completedFetch || shared == NewsSourceFetchShare.Merged) completedSourceIds += source.id
                 when (shared) {
                     is NewsSourceFetchShare.Owned -> {
                         val fetched = shared.value
@@ -173,6 +183,10 @@ internal class RemoteArticleSyncTaskHandler(
                         syncStage("source_reused", source.id)
                         successfulSources++
                     }
+                    NewsSourceFetchShare.Busy -> {
+                        syncStage("source_busy", source.id)
+                        busySources += source.id
+                    }
                     is NewsSourceFetchShare.Failed -> {
                         syncStage("source_failed", source.id)
                         transientFailures++
@@ -188,7 +202,8 @@ internal class RemoteArticleSyncTaskHandler(
                 reporter.report(
                     current = completed,
                     total = total,
-                    message = "已同步 $inserted 篇新文章，更新 $updated 篇",
+                    message = if (busySources.isEmpty()) "已同步 $inserted 篇新文章，更新 $updated 篇"
+                    else "已同步 $inserted 篇新文章，更新 $updated 篇，${busySources.size} 个来源已有任务",
                     checkpointJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped}""",
                 )
             }
@@ -205,8 +220,21 @@ internal class RemoteArticleSyncTaskHandler(
             runSources.forEach { syncOne(it) }
         }
 
-        val sourceIds = runSources.joinToString(",") { it.id.toString() }
-        val resultJson = """{"inserted":$inserted,"updated":$updated,"skipped":$skipped,"successfulSources":$successfulSources,"failureCount":${failures.size},"pendingCatchUp":${pendingCatchUpSources > 0},"gap":${gapSources > 0},"historyPending":${historyPendingSources > 0},"sourceIds":[$sourceIds]}"""
+        val resultJson = buildJsonObject {
+            put("inserted", inserted)
+            put("updated", updated)
+            put("skipped", skipped)
+            put("successfulSources", successfulSources)
+            put("failureCount", failures.size)
+            put("busySources", busySources.size)
+            put("busySourceIds", JsonArray(busySources.sorted().map(::JsonPrimitive)))
+            put("pendingCatchUp", pendingCatchUpSources > 0)
+            put("gap", gapSources > 0)
+            put("historyPending", historyPendingSources > 0)
+            put("sourceIds", JsonArray(runSources.map { it.id }.filterNot { it in busySources }.map(::JsonPrimitive)))
+            put("completedSourceIds", JsonArray(completedSourceIds.sorted().map(::JsonPrimitive)))
+            if (busySources.isNotEmpty() && successfulSources == 0 && failures.isEmpty()) put("outcome", "skipped")
+        }.toString()
         val outcome = remoteArticleSyncOutcome(
             successfulSources = successfulSources,
             failures = failures,
@@ -224,7 +252,7 @@ internal class RemoteArticleSyncTaskHandler(
         if (timelineContinuations.isNotEmpty()) {
             // The run identity, not the batch size, decides: a source-directed task continues itself and
             // never enqueues a copy, while a batch run schedules each source that still has a continuation.
-            val sourceScoped = payload.sourceId != null && payload.mode == MODE_MANUAL_SOURCE
+            val sourceScoped = payload.sourceId != null && payload.mode != MODE_HISTORY
             if (sourceScoped) return AsyncTaskExecutionResult.Yield(HISTORY_CONTINUATION_DELAY_MS)
             timelineContinuations.forEach { enqueueTimelineContinuation(it, reporter.executionLease) }
         }
@@ -248,6 +276,44 @@ internal class RemoteArticleSyncTaskHandler(
         }
     }
 
+    private fun SourceFetch.isComplete(): Boolean =
+        successful > 0 && failures.isEmpty() && !pendingCatchUp && !timelinePartial && !historyPending
+
+    private suspend fun fetchWithProgress(
+        source: Remote_news_source,
+        sourceDate: String,
+        now: Long,
+        lease: AsyncTaskExecutionLease?,
+        mode: String,
+        report: suspend (RemoteArticleSyncProgress) -> Unit,
+    ): SourceFetch {
+        var priorBatches = RemoteArticleSyncProgress(0, 0, 0, 0, 0)
+        var cumulative = priorBatches
+        val fetched = fetchSource(source, sourceDate, now, lease, mode != MODE_AUTO_REFRESH) { progress ->
+            // Gap promotion passes one article at a time. Count across the entire source.
+            if (progress.processed == 1) priorBatches = cumulative
+            cumulative = RemoteArticleSyncProgress(
+                processed = priorBatches.processed + progress.processed,
+                total = priorBatches.processed + progress.total,
+                inserted = priorBatches.inserted + progress.inserted,
+                updated = priorBatches.updated + progress.updated,
+                skipped = priorBatches.skipped + progress.skipped,
+            )
+            if (cumulative.processed == 1 || cumulative.processed % ARTICLE_PROGRESS_STEP == 0) report(cumulative)
+        }
+        if (cumulative.processed > 1 && cumulative.processed % ARTICLE_PROGRESS_STEP != 0) report(cumulative)
+        if (source.transport == com.dailysatori.data.repository.REMOTE_NEWS_TRANSPORT_RSS &&
+            fetched.successful > 0 && fetched.failures.isEmpty() && mode != MODE_HISTORY
+        ) {
+            val completedAt = clock.now().toEpochMilliseconds()
+            onRssSuccess?.let { record ->
+                if (lease == null) record(source, completedAt)
+                else taskRepo?.withRunningLease(lease.taskId, lease.owner) { record(source, completedAt) }
+            }
+        }
+        return fetched
+    }
+
     /**
      * Chains the next bounded history round for one source. The unique key is scoped to the source with a
      * trailing separator, so source 5 can never absorb source 50 and a repeated trigger reuses the task
@@ -257,11 +323,10 @@ internal class RemoteArticleSyncTaskHandler(
         // A timeline continuation is the same source-scoped fetch task: it reuses the stored cursor and
         // cannot create a second parallel pull for the same source.
         enqueueContinuation(lease) {
-            enqueueUniqueFamily(
+            enqueueWithResult(
                 type = TYPE,
                 payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_MANUAL_SOURCE, sourceId = sourceId),
                 uniqueKey = "remote_article_sync:source:" + sourceId,
-                uniqueKeyPrefix = "remote_article_sync:source:" + sourceId + ":",
             )
         }
     }
@@ -272,22 +337,25 @@ internal class RemoteArticleSyncTaskHandler(
         // The ownership epoch is part of the task identity: the same walk reuses one task, while a newer
         // user control action always gets its own, so a finishing task can never swallow the next round.
         enqueueContinuation(lease) {
-            enqueueUniqueFamily(
+            enqueueUniqueFamilyWithResult(
                 type = TYPE,
-                payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_HISTORY, sourceId = sourceId),
+                payloadJson = remoteArticleSyncTaskPayloadJson(mode = MODE_HISTORY, sourceId = sourceId, controlEpoch = walk.controlEpoch),
                 uniqueKey = remoteArticleSyncHistoryTaskKey(sourceId, walk.controlEpoch),
                 uniqueKeyPrefix = remoteArticleSyncHistoryTaskPrefix(sourceId, walk.controlEpoch),
             )
         }
     }
 
-    private fun enqueueContinuation(lease: AsyncTaskExecutionLease?, enqueue: AsyncTaskRepository.() -> Long) {
+    private fun enqueueContinuation(
+        lease: AsyncTaskExecutionLease?,
+        enqueue: AsyncTaskRepository.() -> AsyncTaskFamilyEnqueueResult,
+    ) {
         val repo = taskRepo ?: return
         val schedule = scheduleTask ?: return
-        val taskId = if (lease == null) enqueue(repo)
+        val result = if (lease == null) enqueue(repo)
         else repo.withRunningLease(lease.taskId, lease.owner) { enqueue(repo) } ?: return
         // Once durably created, the child owns a separate lease; a later batch cancellation cannot stop it.
-        schedule(taskId)
+        if (result.wake) schedule(result.taskId)
     }
 
     private class SourceFetch(
@@ -595,5 +663,5 @@ internal fun remoteArticleSyncOutcome(
     )
 }
 
-fun remoteArticleSyncTaskPayloadJson(mode: String, sourceId: Long? = null): String =
-    Json.encodeToString(RemoteArticleSyncTaskPayload(mode = mode, sourceId = sourceId))
+fun remoteArticleSyncTaskPayloadJson(mode: String, sourceId: Long? = null, controlEpoch: Long? = null): String =
+    Json.encodeToString(RemoteArticleSyncTaskPayload(mode, sourceId, controlEpoch))

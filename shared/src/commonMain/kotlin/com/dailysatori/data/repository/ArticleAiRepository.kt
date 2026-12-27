@@ -9,11 +9,20 @@ import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.shared.db.Article
 import com.dailysatori.shared.db.ArticleAiJobHistory
 import com.dailysatori.shared.db.Article_ai_job
+import com.dailysatori.shared.db.Article_ai_result
+import com.dailysatori.shared.db.Article_ai_source
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 class ArticleAiRepository(private val db: DailySatoriDatabase, private val settings: SettingRepository) {
@@ -54,8 +63,10 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
         input(article.id, article.title, article.reusableOriginalBody(), article.original_markdown_content)
 
     /** The same analysis for a caller that holds only the stored snapshot of one article row. */
-    private fun input(id: Long, title: String?, original: String?, storedOriginal: String?): ArticleBody {
-        val source = q.getArticleAiSource(id).executeAsOneOrNull()
+    private fun input(id: Long, title: String?, original: String?, storedOriginal: String?): ArticleBody =
+        input(q.getArticleAiSource(id).executeAsOneOrNull(), title, original, storedOriginal)
+
+    private fun input(source: Article_ai_source?, title: String?, original: String?, storedOriginal: String?): ArticleBody {
         val kind = source?.body_kind?.let(ArticleBodyKind::valueOf) ?: legacyKind(original, storedOriginal)
         val raw = analyzeArticleBody(original, kind, analyzeIncomplete = true)
         if (raw.kind != ArticleBodyKind.PREVIEW) return raw
@@ -82,8 +93,11 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
             ArticleBodyKind.BODY else ArticleBodyKind.UNVERIFIED
     }
 
-    private fun upstream(id: Long, hash: String): String? {
-        val source = q.getArticleAiSource(id).executeAsOneOrNull() ?: return null
+    private fun upstream(id: Long, hash: String): String? =
+        upstream(q.getArticleAiSource(id).executeAsOneOrNull(), hash)
+
+    private fun upstream(source: Article_ai_source?, hash: String): String? {
+        if (source == null) return null
         // Preview snapshots stored before fingerprinting kept an empty body hash; do not drop their
         // publisher summary just because the fingerprint is now derived from the preview text.
         val usable = source.body_hash == hash || (source.body_hash.isEmpty() && source.body_kind != ArticleBodyKind.BODY.name)
@@ -93,8 +107,11 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     internal fun listInput(article: Article, body: ArticleBody): ArticleBody =
         listInput(article.id, article.title, article.original_markdown_content, body)
 
-    private fun listInput(id: Long, title: String?, snapshot: String?, body: ArticleBody): ArticleBody {
-        val excerptSource = upstream(id, body.hash) ?: articleSourceExcerpt(snapshot)?.takeIf {
+    private fun listInput(id: Long, title: String?, snapshot: String?, body: ArticleBody): ArticleBody =
+        listInput(upstream(id, body.hash), title, snapshot, body)
+
+    private fun listInput(upstream: String?, title: String?, snapshot: String?, body: ArticleBody): ArticleBody {
+        val excerptSource = upstream ?: articleSourceExcerpt(snapshot)?.takeIf {
             it.length <= PUBLISHER_SUMMARY_INLINE_MAX_CHARS && !body.markdown.contains(it, ignoreCase = true)
         }
         val text = cleanNewsExcerpt(excerptSource, title)
@@ -137,27 +154,28 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     }
 
     fun view(article: Article): ArticleAiView {
-        val body = input(article)
-        val list = listInput(article, body)
+        val source = q.getArticleAiSource(article.id).executeAsOneOrNull()
+        val body = input(source, article.title, article.reusableOriginalBody(), article.original_markdown_content)
+        val upstream = upstream(source, body.hash)
+        val list = listInput(upstream, article.title, article.original_markdown_content, body)
         val summary = result(body.hash, SUMMARY)
         val translation = result(body.hash, TRANSLATION)
-        val upstream = cleanNewsExcerpt(upstream(article.id, body.hash), article.title)
+        val previewInput = listPreviewInput(article.title, body, list, upstream)
+        val preview = previewInput.preview(summary, translation, ::result)
         val sourceIntro = articleSourceExcerpt(article.original_markdown_content)
-        val excerptTranslation = result(list.hash, TRANSLATION)?.markdown
-            ?: translation?.takeIf { it.partial == 0L && body.kind == ArticleBodyKind.PREVIEW && body.markdown == upstream }?.markdown
+        val excerptTranslation = preview.excerptTranslation
         val titleKey = titleKey(article.title, body)
         val titleJobs = readingJobs(body, list, titleKey).filter {
             it.state != "failed" || work(it, article, body, list).needed
         }
         val job = titleJobs.firstOrNull { it.state == "running" } ?: titleJobs.firstOrNull { it.state == "queued" }
             ?: titleJobs.firstOrNull { it.state == "failed" } ?: titleJobs.maxByOrNull { it.id }
-        val translatedTitle = readingTitle(article, body, list)
+        val translatedTitle = preview.translatedTitle
         val titleMissing = translation?.partial == 0L && translatedTitle == null &&
             titleKey.isNotEmpty()
-        val introIsSummary = upstream != null
+        val introIsSummary = previewInput.upstream != null
         return ArticleAiView(body.kind, body.language, body.units,
-            if (introIsSummary) excerptTranslation ?: upstream else summary?.markdown,
-            translation?.markdown, summary?.partial == 1L && upstream == null, translation?.partial == 1L, upstream != null,
+            preview.summary, preview.translation, summary?.partial == 1L && !introIsSummary, translation?.partial == 1L, introIsSummary,
             job?.state, job?.mode?.let(ArticleAiMode::valueOf), job?.code, settings.get(BLOCKED).orEmpty(),
             article.reusableOriginalBody() ?: sourceIntro,
             body.isShort, translatedTitle, titleMissing,
@@ -167,6 +185,71 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
             translationPending = (body.manualProcessable() && body.language != ArticleLanguage.CHINESE &&
                 translation?.partial != 0L) || (list.markdown.isNotEmpty() && excerptTranslation == null) ||
                 (titleKey.isNotEmpty() && translatedTitle == null))
+    }
+
+    /** Two indexed reads per chunk. Queue state and settings are only needed by the detail view. */
+    fun observeListPreviews(articles: List<Article>): Flow<Map<Long, ArticleAiListPreview>> {
+        if (articles.isEmpty()) return flowOf(emptyMap())
+        // Bound SQLite parameters when the reader has loaded multiple pages.
+        val chunks = articles.chunked(100).map(::observeListPreviewChunk)
+        return combine(chunks) { previews -> buildMap { previews.forEach { putAll(it) } } }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeListPreviewChunk(articles: List<Article>): Flow<Map<Long, ArticleAiListPreview>> =
+        q.articleAiSourcesForPage(articles.map { it.id }).asFlow().mapToList(Dispatchers.IO)
+            .distinctUntilChangedBy { rows -> rows.map { it.copy(cache_hits = 0L) } }
+            .flatMapLatest { sources ->
+                val byId = sources.associateBy { it.article_id }
+                val inputs = articles.associate { article ->
+                    currentCoroutineContext().ensureActive()
+                    val source = byId[article.id]
+                    val body = input(source, article.title, article.reusableOriginalBody(), article.original_markdown_content)
+                    val upstream = upstream(source, body.hash)
+                    val list = listInput(upstream, article.title, article.original_markdown_content, body)
+                    article.id to listPreviewInput(article.title, body, list, upstream)
+                }
+                val hashes = inputs.values.flatMap { listOf(it.bodyHash, it.listHash) }.distinct()
+                val kinds = (listOf(SUMMARY, TRANSLATION) + inputs.values.mapNotNull { it.titleKind }).distinct()
+                q.articleAiResultsForPage(hashes, kinds, VERSION, TARGET).asFlow().mapToList(Dispatchers.IO)
+                    .distinctUntilChanged().map { results ->
+                        val byKey = results.associateBy { it.body_hash to it.kind }
+                        inputs.mapValues { (_, input) ->
+                            currentCoroutineContext().ensureActive()
+                            input.preview(byKey[input.bodyHash to SUMMARY], byKey[input.bodyHash to TRANSLATION]) { hash, kind ->
+                                byKey[hash to kind]
+                            }
+                        }
+                    }
+            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    private fun listPreviewInput(title: String?, body: ArticleBody, list: ArticleBody, upstream: String?): ListPreviewInput {
+        val cleaned = cleanNewsExcerpt(upstream, title)
+        return ListPreviewInput(body.hash, list.hash, translatedTitleKind(title), cleaned,
+            body.kind == ArticleBodyKind.PREVIEW && body.markdown == cleaned)
+    }
+
+    private data class ListPreviewInput(
+        val bodyHash: String,
+        val listHash: String,
+        val titleKind: String?,
+        val upstream: String?,
+        val previewIsWholeBody: Boolean,
+    ) {
+        fun preview(
+            summary: Article_ai_result?, translation: Article_ai_result?,
+            lookup: (String, String) -> Article_ai_result?,
+        ): ArticleAiListPreview {
+            val excerptTranslation = lookup(listHash, TRANSLATION)?.markdown
+                ?: translation?.takeIf { it.partial == 0L && previewIsWholeBody }?.markdown
+            val title = titleKind?.let { lookup(listHash, it)?.markdown ?: lookup(bodyHash, it)?.markdown }
+            return ArticleAiListPreview(
+                translatedTitle = title,
+                summary = upstream?.let { excerptTranslation ?: it } ?: summary?.markdown,
+                translation = translation?.markdown,
+                excerptTranslation = excerptTranslation,
+            )
+        }
     }
 
     fun observe(id: Long, article: () -> Article?): Flow<ArticleAiView?> =
@@ -529,8 +612,10 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
     }
 
     private fun translatedTitle(title: String?, hash: String): String? =
-        articleTitleKey(title, standalone = true).takeIf { it.isNotEmpty() }
-            ?.let { result(hash, TITLE_PREFIX + it)?.markdown }
+        translatedTitleKind(title)?.let { result(hash, it)?.markdown }
+
+    private fun translatedTitleKind(title: String?): String? =
+        articleTitleKey(title, standalone = true).takeIf { it.isNotEmpty() }?.let { TITLE_PREFIX + it }
 
     private fun cacheCount(hash: String, articleId: Long): Long =
         if (jobs(hash).any { it.article_id == articleId && it.state == "succeeded" }) 0
@@ -672,6 +757,13 @@ class ArticleAiRepository(private val db: DailySatoriDatabase, private val setti
 
 /** One history candidate: the article id only, never its body, so a status refresh keeps no bodies. */
 data class ArticleAiHistoryCandidate(val id: Long)
+
+data class ArticleAiListPreview(
+    val translatedTitle: String?,
+    val summary: String?,
+    val translation: String?,
+    val excerptTranslation: String?,
+)
 
 data class ArticleAiView(
     val kind: ArticleBodyKind,

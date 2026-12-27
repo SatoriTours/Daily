@@ -27,6 +27,7 @@ import androidx.work.workDataOf
 import androidx.lifecycle.Observer
 import com.dailysatori.core.task.externalFavoriteSyncTaskPayloadJson
 import com.dailysatori.data.repository.AsyncTaskRepository
+import com.dailysatori.data.repository.AsyncTaskFamilyEnqueueResult
 import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.shared.db.External_favorite_source
 import com.dailysatori.service.asynctask.AsyncTaskType
@@ -85,28 +86,29 @@ class ExternalFavoriteSyncScheduler(
         val prefix = "external_favorite_organize:$sourceId:"
         val dependency = afterTaskId?.let { ",\"_afterTaskId\":$it" }.orEmpty()
         val payload = """{"sourceId":$sourceId$dependency}"""
-        val id = if (afterTaskId == null) {
-            repo.enqueueUniqueFamily("external_favorite_organize", payload, "${prefix}latest", prefix)
+        val submission = if (afterTaskId == null) {
+            repo.enqueueUniqueFamilyWithResult("external_favorite_organize", payload, "${prefix}latest", prefix)
         } else {
-            repo.enqueue("external_favorite_organize", payload, "${prefix}after:$afterTaskId")
+            repo.enqueueWithResult("external_favorite_organize", payload, "${prefix}after:$afterTaskId")
         }
+        val id = submission.taskId
         // A running batch may already have taken its final pending-items snapshot.
         // Keep one successor so newly imported items cannot miss that handoff.
         if (afterTaskId == null && repo.getById(id)?.status !in setOf("queued", "retrying")) {
             return enqueueOrganization(sourceId, afterTaskId = id)
         }
-        asyncTaskScheduler?.enqueue(id)
+        if (submission.wake) asyncTaskScheduler?.enqueue(id)
         return id
     }
 
     fun enqueueHistoryBatch(sourceId: Long, automatic: Boolean) {
         val repo = asyncTaskRepo ?: return
-        val taskId = repo.enqueue(
+        val submission = repo.enqueueWithResult(
             type = AsyncTaskType.external_favorite_sync.name,
             payloadJson = """{"sourceId":$sourceId,"mode":"history","automatic":$automatic,"historyBatch":true}""",
             uniqueKey = externalFavoriteSyncUniqueKey(sourceId, FavoriteSyncMode.history.name, automatic),
         )
-        if (!repo.isRunning(taskId)) wake()
+        if (submission.wake) wake()
     }
 
     fun enqueue(
@@ -115,7 +117,7 @@ class ExternalFavoriteSyncScheduler(
         automatic: Boolean = false,
     ): Long? {
         if (asyncTaskRepo != null && asyncTaskScheduler != null) {
-            return enqueuePersisted(asyncTaskRepo, sourceId, mode, automatic)
+            return enqueuePersisted(asyncTaskRepo, sourceId, mode, automatic).taskId
         }
         val request = buildExternalFavoriteSyncWorkRequest(sourceId, mode)
         WorkManager.getInstance(context).enqueueUniqueWork(
@@ -150,16 +152,17 @@ class ExternalFavoriteSyncScheduler(
         automatic: Boolean,
         deliveryId: String? = null,
         kick: Boolean = true,
-    ): Long {
-        val taskId = repo.enqueueUniqueFamily(
+    ): AsyncTaskFamilyEnqueueResult {
+        val key = externalFavoriteSyncUniqueKey(sourceId, mode, automatic)
+        val submission = repo.enqueueUniqueFamilyWithResult(
             type = AsyncTaskType.external_favorite_sync.name,
             payloadJson = externalFavoriteSyncTaskPayloadJson(sourceId, mode, automatic),
-            uniqueKey = externalFavoriteSyncUniqueKey(sourceId, mode, automatic),
-            uniqueKeyPrefix = externalFavoriteSyncUniqueKeyPrefix(sourceId, automatic),
+            uniqueKey = key,
+            uniqueKeyPrefix = key,
             deliveryId = deliveryId,
         )
-        if (kick && repo.getById(taskId)?.status in setOf(AsyncTaskStatus.queued.name, AsyncTaskStatus.retrying.name)) wake()
-        return taskId
+        if (kick && submission.wake) wake()
+        return submission
     }
 
     fun wake() {
@@ -196,8 +199,8 @@ class ExternalFavoriteSyncScheduler(
         for (source in sources.getEnabled().sortedBy { it.last_sync_started_at ?: it.created_at }) {
             if (!canDeliverLatest(repo, source, now) ||
                 !work.canRecoverMissedPlan(externalFavoriteSyncWorkName(source.id, "periodic"), now)) continue
-            enqueuePersisted(repo, source.id, FavoriteSyncMode.recent.name, automatic = true, kick = false)
-            if (++recovered == 4) break
+            val submission = enqueuePersisted(repo, source.id, FavoriteSyncMode.recent.name, automatic = true, kick = false)
+            if (submission.created && ++recovered == 4) break
         }
     }
 

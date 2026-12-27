@@ -64,6 +64,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalConfiguration
@@ -335,6 +337,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             PageAction(stringResource(R.string.diary_action_tags), Icons.Default.Edit) { showTagSettings = true },
         ),
     ) { scaffoldModifier ->
+        val hazeState = rememberHazeState()
         LaunchedEffect(diaryListState.isScrollInProgress) {
             if (diaryListState.isScrollInProgress) dockEvent(DiaryDockEvent.Scroll)
         }
@@ -348,6 +351,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .hazeSource(state = hazeState)
                 .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = Spacing.m),
         ) {
@@ -431,6 +435,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             if (DiaryDockState(dockExpanded).presentation(state.recordingState) == DiaryDockPresentation.Recording) {
                 DiaryRecordingControls(
                     state = state.recordingState,
+                    hazeState = hazeState,
                     onPauseResume = { recordingController.pauseResume(state.recordingState is DiaryRecordingState.Paused) },
                     onStop = recordingController::stop,
                     onOpenDiary = {
@@ -464,6 +469,7 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
             }
             else DiaryCaptureDock(
                 expanded = dockExpanded,
+                hazeState = hazeState,
                 onExpand = { dockEvent(DiaryDockEvent.Expand) },
                 onAdd = {
                     dockEvent(DiaryDockEvent.ActionSelected)

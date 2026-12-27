@@ -95,16 +95,20 @@ class ExternalFavoriteQueueBlockedTest {
     }
 
     @Test
-    fun resubmittingTheRunningManualFamilyDoesNotDuplicateTheRowOrAppendAnotherDrain() = runBlocking {
+    fun resubmittingTheRunningSyncKeepsItsOwnerAndExplicitHistoryGetsItsOwnDrain() = runBlocking {
         withScheduler { repo, scheduler, _ ->
             val id = requireNotNull(scheduler.enqueue(7L))
             assertTrue(repo.claimForRun(id, "owner", Long.MAX_VALUE))
             val tag = ExternalFavoriteQueueWorker::class.java.name
             assertEquals(1, workManager.getWorkInfosByTag(tag).get().size)
             assertEquals(id, scheduler.enqueue(7L))
-            assertEquals(id, scheduler.enqueue(7L, "history"))
             assertEquals(listOf(id), repo.activeCancellationSnapshot().tasks.map { it.id })
             assertEquals(1, workManager.getWorkInfosByTag(tag).get().size)
+            val history = requireNotNull(scheduler.enqueue(7L, "history"))
+            assertTrue(id != history)
+            assertEquals(history, scheduler.enqueue(7L, "history"))
+            assertEquals(setOf(id, history), repo.activeCancellationSnapshot().tasks.map { it.id }.toSet())
+            assertEquals(2, workManager.getWorkInfosByTag(tag).get().size)
         }
     }
 

@@ -2,6 +2,7 @@ package com.dailysatori.core.task
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -19,6 +20,31 @@ import kotlin.test.assertTrue
  * mistaking a cancelled owner for success.
  */
 class RemoteArticleSyncOwnershipTest {
+    @Test
+    fun oneHundredOrdinaryOverlapsSkipBlockedOwnerAndLeaveDifferentSourceFree() = runBlocking {
+        val coordinator = RemoteArticleSyncCoordinator()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val owner = async {
+            coordinator.share(1L, skipBusy = true) {
+                started.complete(Unit)
+                release.await()
+                "owner result"
+            }
+        }
+        try {
+            withTimeout(2_000) { started.await() }
+            val overlaps = List(100) {
+                async { coordinator.share(1L, skipBusy = true) { error("duplicate fetch") } }
+            }
+            assertEquals(List(100) { NewsSourceFetchShare.Busy }, withTimeout(2_000) { overlaps.awaitAll() })
+            assertEquals(NewsSourceFetchShare.Owned("source ten"), coordinator.share(10L, skipBusy = true) { "source ten" })
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(NewsSourceFetchShare.Owned("owner result"), owner.await())
+    }
+
     @Test
     fun aWaiterTakesOverWhenTheOwnerIsCancelled() = runBlocking {
         val coordinator = RemoteArticleSyncCoordinator()

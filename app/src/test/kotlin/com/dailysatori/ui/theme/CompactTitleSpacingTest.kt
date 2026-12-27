@@ -22,9 +22,9 @@ class CompactTitleSpacingTest {
     fun localArticleDetailUsesCompactFirstBodyPadding() {
         val source = readProjectFile("app/src/main/kotlin/com/dailysatori/ui/feature/article/ArticleDetailScreen.kt")
         val reader = readProjectFile("app/src/main/kotlin/com/dailysatori/ui/feature/article/ArticleAiReader.kt")
-        assertTrue(source.substringBetween("private fun ArticleDetailBody(", "private fun localReaderTranslation(")
-            .contains("ArticleReadingContent(summary,"))
-        val firstBodyWrapper = reader.substringBetween("internal fun ArticleReadingContent(", "if (distinctSummary != null)")
+        val localBody = source.substringBetween("private fun ArticleDetailBody(", "\n}\n")
+        assertTrue(localBody.contains("ArticleReadingContent(summary, translation ?: original, translated = translation != null)"))
+        val firstBodyWrapper = reader.substringBetween("internal fun ArticleReadingContent(", "\n}\n")
 
         assertTrue(firstBodyWrapper.contains("Modifier.padding(horizontal = Spacing.l, vertical = Spacing.s)"))
         assertFalse(firstBodyWrapper.contains("Modifier.padding(Spacing.m)"))

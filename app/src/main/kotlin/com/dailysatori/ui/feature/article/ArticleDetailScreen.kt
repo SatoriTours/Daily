@@ -12,11 +12,14 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -46,6 +49,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.ui.Alignment
 import com.dailysatori.service.articleai.analyzeArticleBody
+import com.dailysatori.service.externalfavorites.githubProjectName
+import com.dailysatori.service.externalfavorites.githubOverviewExcerpt
+import com.dailysatori.service.externalfavorites.githubProjectFeatures
+import com.dailysatori.service.externalfavorites.githubProjectPreviews
+import com.dailysatori.service.externalfavorites.githubProjectReadmeUrl
+import com.dailysatori.service.externalfavorites.githubProjectReadableOriginal
+import com.dailysatori.service.externalfavorites.githubSummaryIsImported
+import com.dailysatori.service.externalfavorites.isGitHubImportMarkdown
+import com.dailysatori.service.externalfavorites.legacyGitHubFavorite
 import com.dailysatori.service.ideatopic.articleIdeaCaptureInput
 import com.dailysatori.ui.feature.ideatopic.IdeaTopicCaptureSheet
 import com.dailysatori.ui.feature.myspace.MarkNewsReadMenuItem
@@ -66,6 +78,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.compose.SubcomposeAsyncImage
 import com.dailysatori.core.diagnostics.performanceImageModel
 import coil3.request.ImageRequest
 import com.dailysatori.data.repository.reusableOriginalBody
@@ -111,11 +124,13 @@ fun ArticleDetailScreen(
     val ai = aiViewModel?.view?.collectAsStateWithLifecycle()?.value
     val failureKey = state.refreshError
     val remoteBusy = ai?.jobState in setOf("queued", "running")
-    val translation = if (isRemote) ai?.translation else state.article?.let(::localReaderTranslation)
+    val translation = if (isRemote) ai?.translation else state.article?.let { localReaderTranslation(it, state.isGitHubFavorite) }
     val hasOriginal = state.article?.reusableOriginalBody()?.isNotBlank() == true
-    val canProcess = !state.isRefreshing && if (isRemote) {
-        ai != null
-    } else state.article?.let(::canProcessLocalArticle) == true
+    val canProcess = !state.isRefreshing && when {
+        isRemote -> ai != null
+        state.isGitHubFavorite -> githubProjectName(state.article?.url) != null
+        else -> state.article?.let(::canProcessLocalArticle) == true
+    }
     val openOriginal = { showOriginalSheet = true }
     val remoteTranslate = remoteTranslationAction(ai, aiViewModel, onRecoverArticleAi)
     val processSavedBody: () -> Unit = {
@@ -123,7 +138,7 @@ fun ArticleDetailScreen(
     }
     val remoteRedo = remoteTranslationAction(ai, aiViewModel, onRecoverArticleAi, forceRedo = true)
     val retranslate: (() -> Unit)? = if (isRemote) remoteRedo.takeIf { ai?.hasCompleteTranslationForAction() == true }
-    else if (hasOriginal && translation != null) ({
+    else if (!state.isGitHubFavorite && hasOriginal && translation != null) ({
         viewModel.processWithExistingBody(retranslate = true)
     }) else null
 
@@ -141,7 +156,8 @@ fun ArticleDetailScreen(
     ) { modifier ->
         val article = state.article
         Column(modifier = modifier.fillMaxSize()) {
-        if (state.needsBodyFetch && article != null) {
+        if (state.needsBodyFetch && article != null &&
+            (!state.isGitHubFavorite || (!state.isRefreshing && state.refreshError == null))) {
             ArticleBodyRefetchCard(
                 state = state,
                 onFetch = viewModel::fetchFullTextFromOriginal,
@@ -177,6 +193,10 @@ fun ArticleDetailScreen(
             density = density,
             onProcess = processSavedBody.takeIf { canProcess },
             onRetranslate = retranslate.takeIf { !state.isRefreshing },
+            onGitHubRefresh = {
+                if (state.retryGitHubBodyOnly) viewModel.refetchBodyFromOriginal() else viewModel.refreshArticle()
+            },
+            onOriginal = openOriginal,
             modifier = Modifier.fillMaxSize().performanceContent(when {
                 article != null -> PerformanceResult.OK
                 state.initialLoadCompleted && !state.isLoading && !state.isRefreshing -> PerformanceResult.EMPTY
@@ -202,7 +222,7 @@ fun ArticleDetailScreen(
     if (showOriginalSheet) {
         state.article?.let { article ->
             ArticleOriginalBottomSheet(article, state.sourceNames, ai?.original, if (isRemote) ai?.sheetTranslation() else translation,
-                ai?.hasPartialTranslation() == true, onDismiss = { showOriginalSheet = false })
+                ai?.hasPartialTranslation() == true, state.isGitHubFavorite, onDismiss = { showOriginalSheet = false })
         }
     }
     if (showCaptureSheet) {
@@ -384,6 +404,8 @@ private fun ArticleDetailContent(
     density: Density,
     onProcess: (() -> Unit)?,
     onRetranslate: (() -> Unit)?,
+    onGitHubRefresh: () -> Unit,
+    onOriginal: () -> Unit,
     modifier: Modifier,
 ) {
     when {
@@ -395,30 +417,39 @@ private fun ArticleDetailContent(
             subtitle = "该文章可能已被删除",
         )
         else -> ArticleDetailLoadedContent(
-            state, coverHeightDp, onCoverHeightChange, density, onProcess, onRetranslate, modifier,
+            state, coverHeightDp, onCoverHeightChange, density, onProcess, onRetranslate, onGitHubRefresh, onOriginal, modifier,
         )
     }
 }
 
 @Composable
-private fun ArticleDetailLoadedContent(
+internal fun ArticleDetailLoadedContent(
     state: ArticleDetailState,
     coverHeightDp: Int,
     onCoverHeightChange: (Int) -> Unit,
     density: Density,
     onProcess: (() -> Unit)?,
     onRetranslate: (() -> Unit)?,
+    onGitHubRefresh: () -> Unit,
+    onOriginal: () -> Unit,
     modifier: Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         val article = state.article ?: return@Column
-        val errorKey = articleDetailErrorKey(state.refreshError, article.status, state.isRefreshing,
-            canProcessLocalArticle(article), localReaderTranslation(article) != null)
-        errorKey?.let { ArticleRefreshError(it, savedReadingRetry(it, onProcess, onRetranslate)) }
-        val coverImage = article.cover_image ?: article.cover_image_url
-        if (state.isRefreshing) ArticleProcessingStepper(state.processingStage, state.processingProgress,
-            modifier = Modifier.padding(Spacing.m))
-        ArticleDetailPage(article, coverImage, coverHeightDp, onCoverHeightChange, density)
+        val errorKey = if (state.isGitHubFavorite) state.refreshError else
+            articleDetailErrorKey(state.refreshError, article.status, state.isRefreshing,
+                canProcessLocalArticle(article), localReaderTranslation(article) != null)
+        errorKey?.let {
+            val retry = when {
+                state.isGitHubFavorite && it == "paused_configuration" -> null
+                state.isGitHubFavorite && it != "retranslation_failed" -> onGitHubRefresh
+                else -> savedReadingRetry(it, onProcess, onRetranslate)
+            }
+            ArticleRefreshError(it, retry)
+        }
+        val coverImage = (article.cover_image ?: article.cover_image_url).takeUnless { state.isGitHubFavorite }
+        if (state.isRefreshing) ArticleProcessingStepper(state.processingStage, state.processingProgress)
+        ArticleDetailPage(article, coverImage, coverHeightDp, onCoverHeightChange, density, state.githubFavoriteText, onOriginal)
     }
 }
 
@@ -467,6 +498,8 @@ private fun ArticleDetailPage(
     coverHeightDp: Int,
     onCoverHeightChange: (Int) -> Unit,
     density: Density,
+    githubFavoriteText: String?,
+    onOriginal: () -> Unit,
 ) {
     val hasCover = !coverImage.isNullOrBlank()
     val listState = rememberLazyListState()
@@ -477,9 +510,13 @@ private fun ArticleDetailPage(
         if (hasCover && coverHeightDp > 0) {
             ArticleCoverImage(imagePath = coverImage.orEmpty(), modifier = Modifier.fillMaxWidth().height(coverHeightDp.dp))
         }
-        ArticleReadingTitle(articleMagazineTitle(article))
+        val title = if (githubFavoriteText != null) githubProjectName(article.url) else null
+        ArticleReadingTitle(title ?: articleMagazineTitle(article))
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
-            item(key = "summary-content") { ArticleDetailBody(article) }
+            item(key = "summary-content") {
+                if (githubFavoriteText != null) GitHubProjectReading(article, githubFavoriteText, onOriginal)
+                else ArticleDetailBody(article)
+            }
         }
     }
 }
@@ -494,16 +531,93 @@ private fun ArticleDetailBody(article: Article) {
     ArticleReadingContent(summary, translation ?: original, translated = translation != null)
 }
 
-private fun localReaderTranslation(article: Article): String? =
-    articleTranslationMarkdown(article.original_markdown_content, article.ai_markdown_content)
-        ?.takeUnless { it == article.ai_content?.trim() }
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GitHubProjectReading(article: Article, importedText: String, onOriginal: () -> Unit) {
+    val context = LocalContext.current
+    val name = githubProjectName(article.url)
+    val original = article.original_markdown_content
+    val readmeUrl = remember(original, name) { githubProjectReadmeUrl(original, name) }
+    val features = remember(original, importedText, article.ai_markdown_content) {
+        githubProjectFeatures(original, importedText, article.ai_markdown_content)
+    }
+    val overview = remember(article, importedText, features) {
+        article.ai_content?.takeUnless { githubSummaryIsImported(it, importedText, article.ai_markdown_content) }
+            ?: githubOverviewExcerpt(importedText.ifBlank { legacyGitHubFavorite(article.ai_markdown_content)?.description.orEmpty() },
+                original, name, shortIntro = features.isNotEmpty())
+    }
+    val translation = remember(article) {
+        localReaderTranslation(article, isGitHubFavorite = true)?.let { tidyArticleTranslation(it, name ?: articleMagazineTitle(article)) }
+    }
+    val screenshots = remember(original) { githubProjectPreviews(original) }
+    Column(Modifier.padding(horizontal = Spacing.l, vertical = Spacing.s),
+        verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+        if (overview != null) ArticleReaderBody(overview, typography = MarkdownStyles.readingTypography(),
+            padding = MarkdownStyles.summaryPadding())
+        if (features.isNotEmpty()) GitHubFeatureLines(features)
+        if (screenshots.isNotEmpty()) GitHubScreenshots(screenshots)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            TextButton(onClick = onOriginal) { Text("阅读原文") }
+            if (name != null) TextButton(onClick = {
+                openArticleUrl(context, readmeUrl ?: article.url)
+            }) { Text(if (readmeUrl != null) "查看 README" else "GitHub 仓库") }
+        }
+        if (translation != null && translation.trim() != overview?.trim())
+            ArticleReaderBody(translation, typography = MarkdownStyles.readingTypography(), padding = MarkdownStyles.translationPadding())
+    }
+}
 
-private fun originalSheetText(article: Article, readerOriginal: String?): String =
-    readerOriginal ?: if (article.source_type == "remote_news") {
-        storedRemoteOriginalText(article.original_markdown_content, article.title).orEmpty()
-    } else articleDetailPageContent(page = 1, summary = article.ai_content,
+@Composable
+private fun GitHubFeatureLines(features: List<String>) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        features.forEach { feature ->
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text("•", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                Text(feature, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitHubScreenshots(screenshots: List<String>) {
+    val i18n = koinInject<I18nService>()
+    var selected by remember(screenshots) { mutableIntStateOf(0) }
+    SubcomposeAsyncImage(
+        model = screenshots[selected],
+        contentDescription = i18n.t("article.github_screenshot"),
+        modifier = Modifier.fillMaxWidth().heightIn(max = articleCoverMaxHeightDp.dp),
+        contentScale = ContentScale.Fit,
+        loading = {},
+        error = {},
+    )
+    if (screenshots.size > 1) {
+        TextButton(onClick = { selected = (selected + 1) % screenshots.size }) {
+            Text("${i18n.t("article.github_next_screenshot")} · ${selected + 1}/${screenshots.size}")
+        }
+    }
+}
+
+internal fun localReaderTranslation(article: Article, isGitHubFavorite: Boolean = false): String? =
+    articleTranslationMarkdown(article.original_markdown_content, article.ai_markdown_content)
+        ?.takeUnless {
+            it == article.ai_content?.trim() || (isGitHubFavorite && isGitHubImportMarkdown(it))
+        }
+
+internal fun originalSheetText(article: Article, readerOriginal: String?, isGitHubFavorite: Boolean = false): String {
+    if (readerOriginal != null) return readerOriginal
+    if (article.source_type == "remote_news") {
+        return storedRemoteOriginalText(article.original_markdown_content, article.title).orEmpty()
+    }
+    val original = articleDetailPageContent(page = 1, summary = article.ai_content,
         original = article.ai_markdown_content, storedOriginal = article.original_markdown_content,
         originalImageUrls = listOfNotNull(article.cover_image_url))
+    if (!isGitHubFavorite) return original
+    val legacy = legacyGitHubFavorite(article.ai_markdown_content)
+    val source = article.original_markdown_content?.takeIf(String::isNotBlank) ?: legacy?.original ?: original
+    return listOfNotNull(githubProjectReadableOriginal(source), legacy?.organized?.let { "## 旧整理\n\n$it" })
+        .joinToString("\n\n")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -513,12 +627,13 @@ private fun ArticleOriginalBottomSheet(
     readerOriginal: String?,
     translation: String?,
     partialTranslation: Boolean,
+    isGitHubFavorite: Boolean,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val i18n = koinInject<I18nService>()
     val clipboardMonitor = koinInject<ClipboardMonitorService>()
-    val original = originalSheetText(article, readerOriginal)
+    val original = originalSheetText(article, readerOriginal, isGitHubFavorite)
     var showTranslation by remember(article.id) { mutableStateOf(false) }
     val readableTranslation = remember(translation, article) { translation?.let { tidyArticleTranslation(it, articleMagazineTitle(article)) } }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface,
@@ -607,10 +722,11 @@ private fun canProcessLocalArticle(article: Article): Boolean {
         !com.dailysatori.service.parser.articleNeedsTranslation(article.ai_content.orEmpty())
     val mode = body.automatic(hasSummary)
     // A translated article that still shows the foreign source title is repairable from this button too.
-    val titleMissing = localReaderTranslation(article) != null &&
+    val translation = localReaderTranslation(article)
+    val titleMissing = translation != null &&
         com.dailysatori.service.articleai.articleDisplayTitleNeedsTranslation(article.title, article.ai_title)
     return mode?.summary == true || titleMissing ||
-        (mode?.translation == true && localReaderTranslation(article) == null)
+        (mode?.translation == true && translation == null)
 }
 
 internal fun copyArticleUrl(context: Context, url: String, i18n: I18nService, monitor: ClipboardMonitorService) {

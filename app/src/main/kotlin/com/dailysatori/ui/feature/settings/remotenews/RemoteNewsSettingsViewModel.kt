@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import com.dailysatori.core.task.RemoteArticleSyncTaskHandler
 import com.dailysatori.core.task.remoteArticleSyncTaskPayloadJson
+import com.dailysatori.core.task.remoteArticleSyncHistoryTaskKey
 import com.dailysatori.core.worker.AsyncTaskScheduler
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
@@ -650,7 +651,8 @@ class RemoteNewsSettingsViewModel(
                 }
                 return@launch
             }
-            enqueueSourceSync(id)
+            val walk = historyRepo.find(id) ?: return@launch
+            enqueueSourceSync(id, historyEpoch = walk.controlEpoch)
         }
     }
 
@@ -663,7 +665,7 @@ class RemoteNewsSettingsViewModel(
             }
         }
         if (!legitimateContinuation(id)) return false
-        if (!remoteNewsHasActiveSync(_state.value)) return true
+        if (rejectApiHistory || !remoteNewsHasActiveSync(_state.value, id)) return true
         _state.update { it.copy(message = remoteNewsDuplicateSyncMessage()) }
         return false
     }
@@ -690,37 +692,30 @@ class RemoteNewsSettingsViewModel(
         }
     }
 
-    private suspend fun enqueueSourceSync(id: Long) {
-        _state.update {
-            it.updateSync { sync ->
-                sync.copy(
-                    syncingSourceId = id,
-                    workBySourceId = sync.workBySourceId + (id to remoteNewsQueuedSyncWork()),
-                )
-            }.copy(message = null)
-        }
-        observeSource(id)
+    private suspend fun enqueueSourceSync(id: Long, historyEpoch: Long? = null) {
         try {
             sourceRepo.getById(id) ?: return
-            val taskId = asyncTaskRepo.enqueue(
+            val task = asyncTaskRepo.enqueueWithResult(
                 type = AsyncTaskType.remote_article_sync.name,
                 payloadJson = remoteArticleSyncTaskPayloadJson(
-                    mode = RemoteArticleSyncTaskHandler.MODE_MANUAL_SOURCE,
+                    mode = if (historyEpoch == null) RemoteArticleSyncTaskHandler.MODE_MANUAL_SOURCE
+                        else RemoteArticleSyncTaskHandler.MODE_HISTORY,
                     sourceId = id,
+                    controlEpoch = historyEpoch,
                 ),
-                uniqueKey = "remote_article_sync:source:$id",
+                uniqueKey = historyEpoch?.let { remoteArticleSyncHistoryTaskKey(id, it) } ?: remoteNewsSyncUniqueKey(id),
             )
-            asyncTaskScheduler.enqueue(taskId)
-            observeExactSyncTask(id, taskId)
-            _state.update {
-                val current = it.sync.workBySourceId[id] ?: remoteNewsQueuedSyncWork()
-                it.copyRemoteNewsSyncCounts().updateSync { sync ->
-                    sync.copy(
-                        syncingSourceId = id,
-                        workBySourceId = sync.workBySourceId + (id to current.copy(taskId = taskId)),
-                    )
-                }.copy(message = null)
+            val taskId = task.taskId
+            val stored = asyncTaskRepo.getById(taskId) ?: return
+            if (!isSourceScopedSync(id, stored.unique_key)) {
+                _state.update { it.copy(message = "该来源已有批次同步任务") }
+                return
             }
+            observeSource(id)
+            applySyncWorkState(id, remoteNewsSyncWorkFromAsyncTask(stored))
+            if (task.created) asyncTaskScheduler.enqueue(taskId)
+            observeExactSyncTask(id, taskId)
+            _state.update { it.copy(message = null) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -734,13 +729,22 @@ class RemoteNewsSettingsViewModel(
 
     fun cancelSync(id: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            asyncTaskRepo.cancelLatestByUniqueKey(remoteNewsSyncUniqueKey(id))?.let(asyncTaskScheduler::cancel)
+            val task = _state.value.sync.workBySourceId[id]?.taskId?.let(asyncTaskRepo::getById)
+                ?.takeIf { it.status in asyncTaskRepo.activeStatusNames() && isSourceScopedSync(id, it.unique_key) }
+                ?: asyncTaskRepo.activeRemoteSourceTask(id) ?: return@launch
+            if (!isSourceScopedSync(id, task.unique_key)) return@launch
+            asyncTaskScheduler.cancel(task.id)
             _state.update {
                 it.updateSync { sync ->
                     sync.copy(syncingSourceId = if (sync.syncingSourceId == id) null else sync.syncingSourceId)
                 }.copy(message = "已取消本次同步")
             }
         }
+    }
+
+    private fun isSourceScopedSync(sourceId: Long, key: String?): Boolean {
+        val exact = remoteNewsSyncUniqueKey(sourceId)
+        return key == exact || key?.startsWith("$exact:") == true || key?.startsWith("remote_article_sync:history:$sourceId:") == true
     }
 
     fun testConnection() {
@@ -970,8 +974,9 @@ private const val DEFAULT_REMOTE_NEWS_SOURCE_NAME = "远程新闻"
 internal fun remoteNewsSyncUniqueKey(sourceId: Long): String =
     "remote_article_sync:source:$sourceId"
 
-internal fun remoteNewsHasActiveSync(state: RemoteNewsSettingsState): Boolean =
-    state.sync.active
+internal fun remoteNewsHasActiveSync(state: RemoteNewsSettingsState, sourceId: Long? = null): Boolean =
+    if (sourceId == null) state.sync.active
+    else state.sync.syncingSourceId == sourceId || state.sync.workBySourceId[sourceId]?.active == true
 
 internal fun remoteNewsDuplicateSyncMessage(): String =
     "远程新闻同步任务正在执行，请稍后再试"
@@ -993,15 +998,6 @@ internal fun remoteNewsApplySyncWorkState(
         syncingSourceId = nextSettingsSyncingSourceId(sync.syncingSourceId, sourceId, nextMap),
     ))
 }
-
-private fun remoteNewsQueuedSyncWork(): RemoteNewsSyncWorkUi =
-    RemoteNewsSyncWorkUi(
-        createdAt = Clock.System.now().toEpochMilliseconds(),
-        state = WorkInfo.State.ENQUEUED,
-        current = 0,
-        total = 1,
-        message = "等待同步",
-    )
 
 fun remoteNewsSyncWorkFromAsyncTask(task: Async_task): RemoteNewsSyncWorkUi? {
     val status = AsyncTaskStatus.entries.firstOrNull { it.name == task.status } ?: return null

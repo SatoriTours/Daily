@@ -662,7 +662,7 @@ class AiChatUiStateTest {
     @Test
     fun ordinaryHomeTabsKeepTheirOwnBottomBar() {
         val home = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/home/HomeScreen.kt").readText()
-        val bottomBar = home.substringAfter("private fun HomeBottomBarSurface(").substringBefore("@Composable\nprivate fun AiCompactInputRow(")
+        val bottomBar = home.substringAfter("private fun HomeBottomBarSurface(").substringBefore("internal fun homeBottomBarHazeStyle(")
         val scaffoldCall = home.substringAfter("Scaffold(").substringBefore(") { innerPadding ->")
 
         assertTrue(homeBottomBarVisibleForTab(TODAY_TAB_INDEX))
@@ -740,23 +740,14 @@ class AiChatUiStateTest {
         assertTrue(home.contains("Modifier.fillMaxSize().hazeSource(state = hazeState).background(MaterialTheme.colorScheme.background)"))
         assertTrue(glassBody.contains(".hazeEffect("))
         assertTrue(glassBody.contains("state = hazeState"))
-        assertTrue(glassBody.contains("style = homeBottomBarHazeStyle(MaterialTheme.colorScheme.surface)"))
-        assertTrue(home.contains("private val HomeBottomBarHazeBlurRadius = 10.dp"))
-        assertTrue(home.contains("private const val HomeBottomBarGlassAlpha = 0.10f"))
-        assertTrue(home.contains("private const val HomeBottomBarHazeTintAlpha = 0.08f"))
-        assertTrue(home.contains("private const val HomeBottomBarHazeNoiseFactor = 0.02f"))
-        assertTrue(home.contains("private const val HomeBottomBarGlassTopHighlightAlpha = 0.08f"))
-        assertTrue(home.contains("private const val HomeBottomBarGlassBottomRefractionAlpha = 0.04f"))
-        assertTrue(bottomBar.contains("color = MaterialTheme.colorScheme.surface.copy(alpha = HomeBottomBarGlassAlpha)"))
+        assertTrue(glassBody.contains("style = homeBottomBarHazeStyle("))
         assertTrue(bottomBar.contains("Box(\n        modifier = Modifier\n            .navigationBarsPadding()"))
+        assertTrue(bottomBar.contains(".imePadding()"))
         assertTrue(bottomBar.contains("HomeGlassSurface(\n            modifier = Modifier.fillMaxWidth()"))
         assertFalse(bottomBar.contains("HomeGlassSurface(\n        modifier = Modifier\n            .navigationBarsPadding()"))
         assertFalse(glassBody.contains("navigationBarsPadding()"))
         assertFalse(glassBody.contains("imePadding()"))
-        assertTrue(home.contains("Brush.verticalGradient("))
-        assertTrue(glassBody.contains("Brush.horizontalGradient("))
-        assertTrue(glassBody.contains("HomeBottomBarGlassTopHighlightAlpha"))
-        assertTrue(glassBody.contains("HomeBottomBarGlassBottomRefractionAlpha"))
+        assertFalse(glassBody.contains(".border("))
         assertFalse(bottomBar.contains("border ="))
         assertFalse(home.contains("BorderStroke("))
         assertFalse(bottomBar.contains("home-bottom-container-alpha"))
@@ -803,11 +794,13 @@ class AiChatUiStateTest {
     }
 
     @Test
-    fun aiChatListAvoidsExtraBottomGapAboveHomeOwnedInput() {
+    fun aiChatListReservesMeasuredFloatingInputHeight() {
         val screen = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/aichat/AiChatScreen.kt").readText()
         val lazyList = screen.substringAfter("LazyColumn(").substringBefore(") {\n                items(")
 
-        assertTrue(lazyList.contains("contentPadding = PaddingValues(top = Spacing.m, bottom = 0.dp)"))
+        assertTrue(lazyList.contains("bottom = padding.calculateBottomPadding()"))
+        assertTrue(lazyList.contains("hazeSource(state = hazeState)"))
+        assertFalse(lazyList.contains(".padding(padding)"))
         assertFalse(lazyList.contains("bottom = Spacing.l"))
     }
 

@@ -87,31 +87,31 @@ class AsyncTaskRunner(
     private suspend fun runRecorded(taskId: Long): AsyncTaskRunOutcome {
         if (taskId <= 0L) return AsyncTaskRunOutcome.Failed
         repository.markExpiredRunningForRetry(nowMs())
-        val task = repository.getById(taskId) ?: return AsyncTaskRunOutcome.Skipped
-        if (task.status == AsyncTaskStatus.running.name || task.status !in repository.activeStatusNames()) {
+        val pending = repository.getById(taskId) ?: return AsyncTaskRunOutcome.Skipped
+        if (pending.status == AsyncTaskStatus.running.name || pending.status !in repository.activeStatusNames()) {
             return AsyncTaskRunOutcome.Skipped
         }
         if (repository.waitingForPredecessor(taskId, nowMs())) {
             val dependency = repository.predecessorIdOf(taskId)
-            taskStage(task.type, "blocked_predecessor", predecessorTaskId = dependency)
+            taskStage(pending.type, "blocked_predecessor", predecessorTaskId = dependency)
             return AsyncTaskRunOutcome.Blocked("predecessor", dependency)
         }
+        val leaseOwner = leaseOwnerProvider()
+        val claimAt = nowMs()
+        val claimed = if (pending.type in SERIAL_TASK_TYPES) {
+            repository.claimForSerialRun(taskId, pending.type, leaseOwner, claimAt + leaseMs, claimAt, respectPredecessor = true)
+        } else {
+            repository.claimForRun(taskId, leaseOwner, claimAt + leaseMs, claimAt, respectPredecessor = true)
+        }
+        if (!claimed) return rejectedClaim(pending)
+        val task = repository.withRunningLease(taskId, leaseOwner) { requireNotNull(repository.getById(taskId)) }
+            ?: return AsyncTaskRunOutcome.Skipped
         val executionPayload = runCatching {
             JsonObject(Json.parseToJsonElement(task.payload_json).jsonObject - "_afterTaskId").toString()
         }.getOrDefault(task.payload_json)
-        val leaseOwner = leaseOwnerProvider()
-        val claimed = if (task.type in SERIAL_TASK_TYPES) {
-            repository.claimForSerialRun(taskId, task.type, leaseOwner, nowMs() + leaseMs)
-        } else {
-            repository.claimForRun(taskId, leaseOwner, nowMs() + leaseMs)
-        }
-        if (!claimed) return rejectedClaim(task)
         log(taskId, "TASK started type=${task.type}")
 
-        val exhausted = repository.withRunningLease(taskId, leaseOwner) {
-            val current = requireNotNull(repository.getById(taskId))
-            current.attempt_count >= asyncTaskMaxAttempts(current.type, current.max_attempts)
-        } ?: return AsyncTaskRunOutcome.Skipped
+        val exhausted = task.attempt_count >= asyncTaskMaxAttempts(task.type, task.max_attempts)
         if (exhausted) return finishWithLease(task, leaseOwner, AsyncTaskExecutionResult.PermanentFailure(
             "retry_budget_exhausted", "任务已达到尝试上限，已停止自动执行；已完成的结果和历史记录仍保留",
         ))
@@ -198,6 +198,9 @@ class AsyncTaskRunner(
         }
         val now = Clock.System.now().toEpochMilliseconds()
         if ((current.run_after_ms ?: Long.MIN_VALUE) > now) return AsyncTaskRunOutcome.RetryScheduled
+        if (repository.waitingForPredecessor(task.id, now)) {
+            return AsyncTaskRunOutcome.Blocked("predecessor", repository.predecessorIdOf(task.id))
+        }
         val blocker = if (isSerialAsyncTaskType(task.type)) repository.serialClaimBlocker(task.id, now) else null
         if (blocker != null) {
             taskStage(task.type, "blocked_serial_owner", blockingTaskId = blocker)

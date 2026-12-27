@@ -4,6 +4,7 @@ import com.dailysatori.service.diagnostics.DiagnosticLog
 import com.dailysatori.service.diagnostics.DiagnosticTrace
 import com.dailysatori.service.diagnostics.PerformancePoint
 import com.dailysatori.service.diagnostics.PerformanceSpan
+import com.dailysatori.service.externalfavorites.ExternalFavoriteAiOrganizer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dailysatori.core.task.ArticlePostProcessingScheduler
@@ -29,6 +30,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -44,12 +47,16 @@ data class ArticleDetailState(
     val processingStage: String = "",
     val processingProgress: String = "",
     val refreshError: String? = null,
+    val githubFavoriteText: String? = null,
+    val retryGitHubBodyOnly: Boolean = false,
     /** Only a link/discussion metadata record: the original page was never fetched (or gave no body). */
     val needsBodyFetch: Boolean = false,
     val isFetchingBody: Boolean = false,
     val bodyFetchMessage: String? = null,
     val bodyFetchError: String? = null,
-)
+) {
+    val isGitHubFavorite: Boolean get() = githubFavoriteText != null
+}
 
 /** A refresh only counts when the page produced a complete body; a preview is reported, not silently reused. */
 internal fun refreshedRemoteArticleBody(content: String?): com.dailysatori.service.articleai.ArticleBody {
@@ -70,13 +77,14 @@ class ArticleDetailViewModel(
     private val webpageParserService: WebpageParserService,
     private val articleAi: com.dailysatori.data.repository.ArticleAiRepository,
     private val articleAiQueue: com.dailysatori.service.articleai.ArticleAiQueue,
+    private val externalFavoriteOrganizer: ExternalFavoriteAiOrganizer,
     initialTrace: DiagnosticTrace? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ArticleDetailState())
     val state: StateFlow<ArticleDetailState> = _state.asStateFlow()
 
     init {
-        loadArticle(initialTrace)
+        loadArticle(initialTrace, loadMissingReadme = true)
         viewModelScope.launch(Dispatchers.IO) {
             tagRepo.getByArticle(articleId).collect { tags ->
                 _state.update { it.copy(tags = tags) }
@@ -84,8 +92,8 @@ class ArticleDetailViewModel(
         }
         viewModelScope.launch(Dispatchers.Default) {
             var contentRevision = 0L
-            webpageParserService.processingStates.collect { states ->
-                states[articleId]?.let { processing ->
+            webpageParserService.processingStates.map { it[articleId] }.distinctUntilChanged().collect { state ->
+                state?.let { processing ->
                     val statusText = articleProcessingMessage(processing.status, processing.progress).orEmpty()
                     _state.update {
                         it.copy(
@@ -105,7 +113,7 @@ class ArticleDetailViewModel(
         }
     }
 
-    fun loadArticle(trace: DiagnosticTrace? = null) {
+    private fun loadArticle(trace: DiagnosticTrace? = null, loadMissingReadme: Boolean = false) {
         val timing = PerformanceSpan(PerformancePoint.ARTICLE_DETAIL_LOAD, trace = trace ?: DiagnosticTrace(DiagnosticLog.newId()))
         viewModelScope.launch(Dispatchers.IO + DiagnosticLog.traceContext(timing.trace)) {
             _state.update { it.copy(isLoading = true) }
@@ -115,6 +123,7 @@ class ArticleDetailViewModel(
             val processing = webpageParserService.processingStates.value[articleId]
             val stage = processing?.status ?: article?.status.orEmpty()
             val progress = processing?.progress.orEmpty()
+            val githubFavoriteText = article?.let { externalFavoriteOrganizer.gitHubFavoriteText(articleId) }
             _state.update {
                 it.copy(
                     article = article,
@@ -125,8 +134,18 @@ class ArticleDetailViewModel(
                     processingStatus = articleProcessingMessage(stage, progress).orEmpty(),
                     processingStage = stage,
                     processingProgress = progress,
+                    githubFavoriteText = githubFavoriteText,
                     needsBodyFetch = article?.needsBodyFetch() == true,
                 )
+            }
+            if (loadMissingReadme && githubFavoriteText != null &&
+                externalFavoriteOrganizer.loadMissingGitHubReadme(articleId)) {
+                val updated = articleRepo.getById(articleId)
+                _state.update {
+                    if (it.article == article && !it.isRefreshing) {
+                        it.copy(article = updated, needsBodyFetch = updated?.needsBodyFetch() == true)
+                    } else it
+                }
             }
         }
     }
@@ -142,7 +161,13 @@ class ArticleDetailViewModel(
     fun refetchBodyFromOriginal() = refetchBody(ArticleBodyRefetchMode.RefreshExisting)
 
     private fun refetchBody(mode: ArticleBodyRefetchMode) {
-        if (_state.value.isFetchingBody || _state.value.isRefreshing) return
+        if (manualProcessing?.isActive == true || _state.value.isFetchingBody || _state.value.isRefreshing) return
+        if (state.value.isGitHubFavorite) {
+            manualProcessing = refreshArticleWithMessage("正在获取项目资料", failureKey = "fetch_failed", githubBodyOnly = true) {
+                refreshGitHubArticle(includeAi = false)
+            }
+            return
+        }
         _state.update {
             it.copy(
                 isFetchingBody = true, bodyFetchError = null,
@@ -217,11 +242,24 @@ class ArticleDetailViewModel(
     }
 
     fun refreshArticle(owner: DiagnosticTrace? = null) {
-        refreshArticleWithMessage("正在打开网页...", owner, failureKey = "fetch_failed") {
+        if (manualProcessing?.isActive == true || state.value.isRefreshing || state.value.isFetchingBody) return
+        manualProcessing = refreshArticleWithMessage("正在打开网页...", owner, failureKey = "fetch_failed") {
             val article = articleRepo.getById(articleId)
-            if (article?.source_type == "remote_news") refreshRemoteOriginal(article)
-            else webpageParserService.refreshArticle(articleId)
+            when {
+                article?.source_type == "remote_news" -> refreshRemoteOriginal(article)
+                externalFavoriteOrganizer.gitHubFavoriteText(articleId) != null -> refreshGitHubArticle()
+                else -> webpageParserService.refreshArticle(articleId)
+            }
         }
+    }
+
+    private suspend fun refreshGitHubArticle(includeAi: Boolean = true) {
+        _state.update { it.copy(processingProgress = "Fetching GitHub README", bodyFetchMessage = null, bodyFetchError = null) }
+        check(externalFavoriteOrganizer.refreshGitHubArticle(articleId, includeAi) {
+            val article = articleRepo.getById(articleId)
+            _state.update { it.copy(article = article, processingStage = "aiProcessing",
+                processingProgress = "Generating GitHub overview") }
+        }) { "GitHub 收藏关联已移除" }
     }
 
     private suspend fun refreshRemoteOriginal(article: Article) {
@@ -249,8 +287,13 @@ class ArticleDetailViewModel(
         manualProcessing = refreshArticleWithMessage("正在用已保存的正文进行 AI 处理...",
             failureKey = if (retranslate) "retranslation_failed" else "retry_saved_reading") {
             val article = articleRepo.getById(articleId) ?: error("文章已删除")
-            if (article.source_type == "remote_news") processStoredBody("文章没有可处理的正文或来源预览")
-            else webpageParserService.reprocessArticle(articleId, retranslate)
+            when {
+                article.source_type == "remote_news" -> processStoredBody("文章没有可处理的正文或来源预览")
+                externalFavoriteOrganizer.gitHubFavoriteText(articleId) != null -> {
+                    if (!retranslate) refreshGitHubArticle()
+                }
+                else -> webpageParserService.reprocessArticle(articleId, retranslate)
+            }
         }
     }
 
@@ -265,6 +308,7 @@ class ArticleDetailViewModel(
         initialStatus: String,
         owner: DiagnosticTrace? = null,
         failureKey: String,
+        githubBodyOnly: Boolean = false,
         refresh: suspend () -> Unit,
     ): Job = viewModelScope.launch(owner?.let { Dispatchers.IO + DiagnosticLog.traceContext(it) } ?: Dispatchers.IO) {
         _state.update {
@@ -274,6 +318,7 @@ class ArticleDetailViewModel(
                 processingStage = "pending",
                 processingProgress = "",
                 refreshError = null,
+                retryGitHubBodyOnly = githubBodyOnly,
             )
         }
         var errorKey: String? = null
@@ -281,12 +326,17 @@ class ArticleDetailViewModel(
             refresh()
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
-            errorKey = articleDetailFailureKey(error, failureKey)
+            val fallback = if (_state.value.processingProgress == "Generating GitHub overview")
+                "retry_saved_reading" else failureKey
+            errorKey = articleDetailFailureKey(error, fallback)
         }
         val article = articleRepo.getById(articleId)
         _state.update {
+            val githubFetched = it.isGitHubFavorite && it.processingProgress in
+                setOf("Fetching GitHub README", "Generating GitHub overview")
             it.copy(isRefreshing = false, article = article,
-                refreshError = errorKey ?: failureKey.takeIf { article?.status == "error" })
+                needsBodyFetch = if (githubFetched) article?.needsBodyFetch() == true else it.needsBodyFetch,
+                refreshError = errorKey ?: failureKey.takeIf { article?.status == "error" && !githubFetched })
         }
     }
 }

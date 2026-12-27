@@ -1,40 +1,25 @@
 package com.dailysatori.ui.feature.article
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.dailysatori.ui.theme.BorderWidth
-import com.dailysatori.ui.theme.IconSize
-import com.dailysatori.ui.theme.Radius
 import com.dailysatori.ui.theme.Spacing
-import com.dailysatori.ui.theme.editorial
 
 @Composable
 internal fun ArticleProcessingStepper(
@@ -42,106 +27,42 @@ internal fun ArticleProcessingStepper(
     progress: String?,
     modifier: Modifier = Modifier,
 ) {
-    val currentStep = articleProcessingStepIndex(status, progress).coerceAtLeast(0)
-
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(Spacing.m),
-        shape = RoundedCornerShape(Radius.card),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(BorderWidth.xs, MaterialTheme.colorScheme.outline),
+    val githubStep = when (progress) {
+        "Fetching GitHub README" -> 0
+        "Generating GitHub overview" -> 1
+        else -> null
+    }
+    val step = githubStep ?: if (status == "retrying") -1 else articleProcessingStepIndex(status, progress)
+    val steps = if (githubStep == null) articleProcessingStepLabels.size else 2
+    val label = when {
+        status == "retrying" -> "等待自动重试"
+        progress == "Fetching GitHub README" -> "获取项目资料"
+        progress == "Generating GitHub overview" -> "生成项目简介"
+        progress == "Fetching X post" -> "获取 X 内容"
+        progress == "Translating article" -> "翻译全文"
+        progress == "Running AI tasks" -> "整理文章"
+        progress == "Content ready" || progress == "Original saved" -> "正文已保存"
+        progress == "Cover saved" -> "封面已保存"
+        else -> articleProcessingStepLabels.getOrNull(step)
+    }
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = Spacing.l, vertical = Spacing.xs)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(Spacing.l),
-            verticalArrangement = Arrangement.spacedBy(Spacing.m),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
-                Text(
-                    text = "正在更新文章",
-                    style = MaterialTheme.typography.titleMedium.editorial(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "重新获取网页、生成摘要，并整理原文排版。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            articleProcessingStepLabels.forEachIndexed { index, label ->
-                ProcessingStepRow(
-                    label = label,
-                    isCompleted = index < currentStep,
-                    isCurrent = index == currentStep,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProcessingStepRow(
-    label: String,
-    isCompleted: Boolean,
-    isCurrent: Boolean,
-) {
-    val transition = rememberInfiniteTransition(label = "processing-step")
-    val pulse by transition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "processing-step-pulse",
-    )
-    val contentColor = when {
-        isCurrent -> MaterialTheme.colorScheme.onPrimaryContainer
-        isCompleted -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    val rowContent: @Composable () -> Unit = {
         Row(
-            modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            when {
-                isCompleted -> Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    modifier = Modifier.size(IconSize.m),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                isCurrent -> CircularProgressIndicator(
-                    modifier = Modifier.size(IconSize.m).scale(pulse),
-                    strokeWidth = BorderWidth.m,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                else -> Box(
-                    modifier = Modifier
-                        .size(IconSize.m)
-                        .background(MaterialTheme.colorScheme.outline, CircleShape),
-                )
-            }
-            Spacer(modifier = Modifier.width(Spacing.m))
-            Text(
-                text = label,
-                style = if (isCurrent) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-                color = contentColor,
-            )
+            Text(listOfNotNull("正在更新", label).joinToString(" · "), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+            if (step >= 0) Text("${step + 1}/$steps",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-    }
-
-    if (isCurrent) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(Radius.m),
-            color = MaterialTheme.colorScheme.primaryContainer,
-        ) {
-            rowContent()
-        }
-    } else {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            rowContent()
+        Box(Modifier.fillMaxWidth().height(BorderWidth.m).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.outlineVariant)) {
+            if (step >= 0) Box(Modifier.fillMaxWidth((step + 1f) / steps)
+                .height(BorderWidth.m).background(MaterialTheme.colorScheme.primary))
         }
     }
 }

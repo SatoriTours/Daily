@@ -62,6 +62,9 @@ WHERE body_hash = :hash AND article_id != :requestOwner;
 getArticleAiSource:
 SELECT * FROM article_ai_source WHERE article_id = ?;
 
+articleAiSourcesForPage:
+SELECT * FROM article_ai_source WHERE article_id IN ? ORDER BY article_id;
+
 articleAiCandidateIds:
 SELECT article_id FROM article_ai_source WHERE body_hash = ? ORDER BY article_id;
 
@@ -83,6 +86,11 @@ SELECT EXISTS(SELECT 1 FROM article_ai_result);
 
 articleAiResult:
 SELECT * FROM article_ai_result WHERE body_hash = ? AND kind = ? AND version = ? AND target = ?;
+
+articleAiResultsForPage:
+SELECT * FROM article_ai_result
+WHERE body_hash IN :hashes AND kind IN :kinds AND version = :version AND target = :target
+ORDER BY body_hash, kind;
 
 putArticleAiResult:
 INSERT INTO article_ai_result VALUES (?, ?, ?, ?, ?, ?)

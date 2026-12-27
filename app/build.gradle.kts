@@ -128,6 +128,7 @@ dependencies {
     implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(kotlin("test"))
     androidTestImplementation(libs.sqldelight.android.driver)
     testImplementation(kotlin("test"))

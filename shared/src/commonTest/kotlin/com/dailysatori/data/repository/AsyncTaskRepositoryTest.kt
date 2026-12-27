@@ -328,7 +328,20 @@ class AsyncTaskRepositoryTest {
     }
 
     @Test
-    fun enqueueRefreshesExistingRetryingUniqueTaskForImmediateManualRun() {
+    fun ordinaryDuplicateEnqueuePreservesRetryAndPayload() {
+        withRepository { repository ->
+            val key = "external_favorite_sync:1:sync"
+            val id = repository.enqueue("external_favorite_sync", "{}", key)
+            assertTrue(repository.claimForRun(id, "worker", Long.MAX_VALUE))
+            repository.markRetry(id, "rate_limited", "retry later", Long.MAX_VALUE)
+            val before = repository.getById(id)
+            assertEquals(id, repository.enqueue("external_favorite_sync", """{"mode":"different"}""", key, priority = 4))
+            assertEquals(before, repository.getById(id))
+        }
+    }
+
+    @Test
+    fun explicitRetryRefreshesExistingRetryingUniqueTaskForImmediateManualRun() {
         withRepository { repository ->
             val taskId = repository.enqueue(
                 type = AsyncTaskType.external_favorite_sync.name,
@@ -345,18 +358,102 @@ class AsyncTaskRepositoryTest {
             val retrying = repository.getById(taskId)!!
             Thread.sleep(2)
 
-            val reusedTaskId = repository.enqueue(
-                type = AsyncTaskType.external_favorite_sync.name,
-                payloadJson = "{}",
-                uniqueKey = "external_favorite_sync:1:sync",
-            )
+            assertTrue(repository.retryPendingNow(taskId))
 
             val refreshed = repository.getById(taskId)!!
-            assertEquals(taskId, reusedTaskId)
+            assertEquals(taskId, refreshed.id)
             assertEquals(AsyncTaskStatus.retrying.name, refreshed.status)
             assertNull(refreshed.run_after_ms)
             assertTrue(refreshed.updated_at > retrying.updated_at)
+            assertEquals(retrying.attempt_count, refreshed.attempt_count)
+            assertEquals(retrying.checkpoint_json, refreshed.checkpoint_json)
         }
+    }
+
+    @Test
+    fun remoteSourceAliasesPreserveBackoffAndKeepSourceTenAndHistoryIndependent() = withRepository { repo ->
+        val source = "remote_article_sync:source:"
+        val mode = """{"mode":"auto_refresh","sourceId":1}"""
+        val first = repo.enqueueWithResult("remote_article_sync", mode, "${source}1:freshness")
+        assertTrue(first.created)
+        assertTrue(repo.claimForRun(first.taskId, "owner", Long.MAX_VALUE))
+        repo.markRetry(first.taskId, "network", "", Long.MAX_VALUE)
+        val before = repo.getById(first.taskId)
+        val manual = repo.enqueueWithResult("remote_article_sync", """{"mode":"manual_source","sourceId":1}""", "${source}1")
+        assertEquals(first.taskId, manual.taskId)
+        assertEquals(false, manual.wake)
+        assertEquals(before, repo.getById(first.taskId))
+        assertTrue(repo.enqueueWithResult("remote_article_sync", """{"sourceId":10}""", "${source}10").created)
+        assertTrue(repo.enqueueWithResult("remote_article_sync", """{"mode":"history","sourceId":1}""", "${source}1:history").created)
+        repo.cancel(first.taskId)
+        assertTrue(repo.enqueueWithResult("remote_article_sync", mode, "${source}1").created)
+    }
+
+    @Test
+    fun batchScopeIsFencedByLeaseAndSurvivesRestartOnlyForCompletedSources() = withRepository { repo ->
+        val type = "remote_article_sync"
+        val id = repo.enqueue(type, """{"mode":"due"}""", "remote_article_sync:due:1")
+        assertTrue(repo.claimForRun(id, "before-restart", Long.MAX_VALUE))
+        assertEquals(RemoteBatchSourceAdmission.Owned, repo.admitRemoteBatchSource(id, "before-restart", 1))
+        assertEquals(RemoteBatchSourceAdmission.Owned, repo.admitRemoteBatchSource(id, "before-restart", 10))
+        repo.releaseRemoteBatchSource(id, "before-restart", 10, success = true)
+        val merged = repo.enqueueWithResult(type, """{"sourceId":1}""", "remote_article_sync:source:1")
+        assertEquals(id, merged.taskId)
+        assertEquals(false, merged.created)
+        repo.markRunningForRetryAfterProcessRestart(100)
+        assertTrue(repo.claimForRun(id, "after-restart", Long.MAX_VALUE))
+        assertEquals(RemoteBatchSourceAdmission.Completed, repo.admitRemoteBatchSource(id, "after-restart", 10))
+        assertEquals(RemoteBatchSourceAdmission.Owned, repo.admitRemoteBatchSource(id, "after-restart", 1))
+        repo.releaseRemoteBatchSource(id, "before-restart", 1, success = true)
+        assertEquals(id, repo.activeRemoteSourceTask(1)?.id)
+        repo.releaseRemoteBatchSource(id, "after-restart", 1, success = false, retry = true)
+        repo.markRetry(id, "network", "retry later", Long.MAX_VALUE)
+        assertEquals(id, repo.activeRemoteSourceTask(1)?.id)
+        assertEquals(Long.MAX_VALUE, repo.getById(id)?.run_after_ms)
+        repo.cancel(id)
+        assertNull(repo.activeRemoteSourceTask(1))
+    }
+
+    @Test
+    fun staggeredBatchReusesOnlyCoveredSourcesAndSkipsAnOverlapWithPartialFailure() = withRepository { repo ->
+        val type = "remote_article_sync"
+        val old = repo.enqueue(type, """{"mode":"due"}""", "batch-old")
+        val overlapping = repo.enqueue(type, """{"mode":"due"}""", "batch-overlap")
+        assertTrue(repo.claimForRun(old, "old", Long.MAX_VALUE))
+        repo.finishSuccess(old, """{"sourceIds":[1,10],"completedSourceIds":[10],"successfulSources":1,"failureCount":1}""")
+        assertTrue(repo.claimForRun(overlapping, "new", Long.MAX_VALUE))
+        assertEquals(RemoteBatchSourceAdmission.Busy, repo.admitRemoteBatchSource(overlapping, "new", 1))
+        assertEquals(RemoteBatchSourceAdmission.Completed, repo.admitRemoteBatchSource(overlapping, "new", 10))
+        val fresh = repo.enqueueRemoteFreshness(10, """{"mode":"auto_refresh","sourceId":10}""", sampledAt = 0)
+        assertEquals(old, fresh.taskId)
+        assertEquals(false, fresh.created)
+        assertTrue(repo.enqueueWithResult(type, """{"mode":"manual_source","sourceId":1}""", "remote_article_sync:source:1").created)
+    }
+
+    @Test
+    fun favoriteIngressCoalescesEquivalentRequestsButKeepsDifferentPoliciesAndModes() = withRepository { repo ->
+        val type = "external_favorite_sync"
+        val latest = repo.enqueueWithResult(type, """{"mode":"recent"}""", "external_favorite_auto_sync:5:recent")
+        val duplicate = repo.enqueueWithResult(type, """{"mode":"recent"}""", "external_favorite_auto_sync:5:recent")
+        assertEquals(latest.taskId, duplicate.taskId)
+        assertEquals(false, duplicate.wake)
+        assertTrue(repo.enqueueWithResult(type, """{"mode":"recent"}""", "external_favorite_sync:5:recent").created)
+        assertTrue(repo.enqueueWithResult(type, """{"mode":"history"}""", "external_favorite_sync:5:history").created)
+        assertTrue(repo.enqueueWithResult(type, """{"mode":"full_rescan"}""", "external_favorite_sync:5:full_rescan").created)
+    }
+
+    @Test
+    fun batchOnlyRecordsNewWorkAndDoesNotRelinkTheExistingOwner() = withRepository { repo ->
+        val first = repo.enqueue("save_article", """{"first":true}""", "save_article:1")
+        val before = repo.getById(first)
+        val batch = repo.enqueueBatch("new", listOf(
+            AsyncTaskEnqueueRequest("save_article", "{}", "save_article:1"),
+            AsyncTaskEnqueueRequest("save_article", "{}", "save_article:2"),
+            AsyncTaskEnqueueRequest("save_article", "{}", "save_article:2"),
+        ))
+        assertEquals(before, repo.getById(first))
+        assertEquals(batch.batchId, repo.getById(batch.taskIds.single())?.batch_id)
+        assertNull(repo.enqueueBatch("duplicate", listOf(AsyncTaskEnqueueRequest("save_article", "{}", "save_article:2"))).batchId)
     }
 
     @Test

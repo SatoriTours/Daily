@@ -67,7 +67,8 @@ class RemoteNewsSettingsTextTest {
         assertTrue(screen.contains("RemoteNewsSyncProgressBox(syncWork)"))
         assertTrue(screen.contains("Text(remoteNewsSyncActionLabel(syncWork))"))
         assertTrue(viewModel.contains("RemoteArticleSyncTaskHandler.MODE_MANUAL_SOURCE"))
-        assertTrue(viewModel.contains("uniqueKey = \"remote_article_sync:source:${'$'}id\""))
+        assertTrue(viewModel.contains("remoteNewsSyncUniqueKey(id)"))
+        assertTrue(viewModel.contains("remoteArticleSyncHistoryTaskKey(id, it)"))
     }
 
     @Test
@@ -145,6 +146,9 @@ class RemoteNewsSettingsTextTest {
 
         assertTrue(remoteNewsHasActiveSync(RemoteNewsSettingsState(sync = RemoteNewsSyncState(syncingSourceId = 7))))
         assertTrue(remoteNewsHasActiveSync(RemoteNewsSettingsState(sync = RemoteNewsSyncState(workBySourceId = mapOf(7L to running)))))
+        val state = RemoteNewsSettingsState(sync = RemoteNewsSyncState(workBySourceId = mapOf(7L to running)))
+        assertTrue(remoteNewsHasActiveSync(state, 7L))
+        assertFalse(remoteNewsHasActiveSync(state, 70L))
         assertEquals("远程新闻同步任务正在执行，请稍后再试", remoteNewsDuplicateSyncMessage())
     }
 

@@ -28,7 +28,7 @@ data class AsyncTaskEnqueueRequest(
 )
 
 data class AsyncTaskBatchEnqueueResult(
-    val batchId: Long,
+    val batchId: Long?,
     val taskIds: List<Long>,
 )
 
@@ -36,7 +36,15 @@ data class AsyncTaskFamilyEnqueueResult(
     val taskId: Long,
     val created: Boolean,
     val predecessorId: Long? = null,
+    val wake: Boolean = created,
+    val predecessorCreated: Boolean = false,
 )
+
+sealed interface RemoteBatchSourceAdmission {
+    data object Owned : RemoteBatchSourceAdmission
+    data object Completed : RemoteBatchSourceAdmission
+    data object Busy : RemoteBatchSourceAdmission
+}
 
 data class AsyncTaskCenterPage(
     val tasks: List<AsyncTaskListItem>,
@@ -55,6 +63,8 @@ data class AsyncTaskCancellationSnapshot(
 
 const val REDUNDANT_ARTICLE_AI_WAKEUP = "redundant_article_ai_wakeup"
 private const val NEWS_SYNC_GRACE_MS = 5 * 60_000L
+private const val REMOTE_SOURCE_KEY = "remote_article_sync:source:"
+private val claimableStatuses = setOf(AsyncTaskStatus.queued.name, AsyncTaskStatus.retrying.name)
 
 fun articleSaveKey(url: String): String = "save_article:" + url.trim().trimEnd('/')
 
@@ -210,7 +220,16 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         batchId: Long? = null,
         maxAttempts: Long = 5,
         priority: Long = 0,
-    ): Long = q.transactionWithResult {
+    ): Long = enqueueWithResult(type, payloadJson, uniqueKey, batchId, maxAttempts, priority).taskId
+
+    fun enqueueWithResult(
+        type: String,
+        payloadJson: String,
+        uniqueKey: String? = null,
+        batchId: Long? = null,
+        maxAttempts: Long = 5,
+        priority: Long = 0,
+    ): AsyncTaskFamilyEnqueueResult = q.transactionWithResult {
         insertTask(type, payloadJson, uniqueKey, batchId, maxAttempts, priority)
     }
 
@@ -220,7 +239,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             // Cancel previews must not cancel a shared wake that accepted a newer request.
             SettingRepository(db).upsert(ARTICLE_AI_WAKE_REVISION, (articleAiWakeRevision + 1).toString())
             reused
-        } else insertTask(AsyncTaskType.article_ai.name, "{}", null, null, 5, 0)
+        } else insertTask(AsyncTaskType.article_ai.name, "{}", null, null, 5, 0).taskId
     }
 
     fun reconcileArticleAiWakeups() = q.transaction {
@@ -264,26 +283,39 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         maxAttempts: Long = 5,
         priority: Long = 0,
         deliveryId: String? = null,
-    ): Long = q.transactionWithResult {
+    ): Long = enqueueUniqueFamilyWithResult(type, payloadJson, uniqueKey, uniqueKeyPrefix, maxAttempts, priority, deliveryId).taskId
+
+    fun enqueueUniqueFamilyWithResult(
+        type: String,
+        payloadJson: String,
+        uniqueKey: String,
+        uniqueKeyPrefix: String,
+        maxAttempts: Long = 5,
+        priority: Long = 0,
+        deliveryId: String? = null,
+    ): AsyncTaskFamilyEnqueueResult = q.transactionWithResult {
         // An OS one-time request may survive after its task finishes or is cancelled; never bind it again.
         val receipt = deliveryId?.let { "async_task_delivery:$it" }
         val settings = SettingRepository(db)
-        receipt?.let { settings.get(it)?.toLongOrNull() }?.let { return@transactionWithResult it }
-        val existing = q.selectActiveAsyncTaskByUniqueKeyPrefix(type, uniqueKeyPrefix).executeAsOneOrNull()
-        val taskId = if (existing != null) {
-            reuseActiveTask(existing, payloadJson, priority, Clock.System.now().toEpochMilliseconds())
-            existing.id
-        } else {
-            insertTask(type, payloadJson, uniqueKey, null, maxAttempts, priority)
+        receipt?.let { settings.get(it)?.toLongOrNull() }?.let {
+            return@transactionWithResult AsyncTaskFamilyEnqueueResult(it, created = false)
         }
-        receipt?.let { settings.upsert(it, taskId.toString()) }
-        taskId
+        val existing = findActiveTask(type, uniqueKey, payloadJson)
+            ?: q.selectActiveAsyncTaskByUniqueKeyPrefix(type, uniqueKeyPrefix).executeAsOneOrNull()
+        val result = existing?.let { reuseActiveTask(it, payloadJson, priority) }
+            ?: insertTask(type, payloadJson, uniqueKey, null, maxAttempts, priority)
+        receipt?.let { settings.upsert(it, result.taskId.toString()) }
+        result
     }
 
     fun enqueueBatch(name: String, requests: List<AsyncTaskEnqueueRequest>): AsyncTaskBatchEnqueueResult =
         q.transactionWithResult {
-            val batchId = insertBatch(name, requests.size.toLong())
-            val taskIds = requests.map { request ->
+            val pending = requests.distinctBy { it.uniqueKey ?: Any() }.filter {
+                findActiveTask(it.type, it.uniqueKey, it.payloadJson) == null
+            }
+            if (pending.isEmpty()) return@transactionWithResult AsyncTaskBatchEnqueueResult(null, emptyList())
+            val batchId = insertBatch(name, pending.size.toLong())
+            val taskIds = pending.mapNotNull { request ->
                 insertTask(
                     type = request.type,
                     payloadJson = request.payloadJson,
@@ -291,8 +323,9 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
                     batchId = batchId,
                     maxAttempts = request.maxAttempts,
                     priority = request.priority,
-                )
+                ).takeIf { it.created }?.taskId
             }
+            db.asyncTaskIngressQueries.setAsyncTaskBatchTotal(taskIds.size.toLong(), batchId)
             AsyncTaskBatchEnqueueResult(batchId = batchId, taskIds = taskIds)
         }
 
@@ -305,7 +338,8 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     ): AsyncTaskFamilyEnqueueResult = q.transactionWithResult {
         val uniqueKey = requireNotNull(request.uniqueKey)
         require(uniqueKey.startsWith(uniqueKeyPrefix))
-        val existing = q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, uniqueKeyPrefix).executeAsOneOrNull()
+        val existing = findActiveTask(request.type, uniqueKey, request.payloadJson)
+            ?: q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, uniqueKeyPrefix).executeAsOneOrNull()
             ?: legacyUniqueKeyPrefix?.let { q.selectActiveAsyncTaskByUniqueKeyPrefix(request.type, it).executeAsOneOrNull() }
             ?: if (reuseTerminal) {
                 q.selectAsyncTaskByUniqueKey(uniqueKey).executeAsOneOrNull()
@@ -318,17 +352,35 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             // Reuse the task without changing its payload, retry deadline or dependency.
             AsyncTaskFamilyEnqueueResult(existing.id, created = false, predecessorId = predecessorId)
         } else {
-            val predecessorId = predecessor?.let {
+            val dependency = predecessor?.let {
                 insertTask(it.type, it.payloadJson, it.uniqueKey, null, it.maxAttempts, it.priority)
             }
-            val id = insertTask(request.type, request.payloadJson, request.uniqueKey, null, request.maxAttempts, request.priority)
-            if (predecessorId != null) linkSequentialTasks(listOf(predecessorId, id))
-            AsyncTaskFamilyEnqueueResult(id, created = true, predecessorId = predecessorId)
+            val created = insertTask(request.type, request.payloadJson, request.uniqueKey, null, request.maxAttempts, request.priority)
+            val id = created.taskId
+            check(created.created)
+            if (dependency != null) linkSequentialTasks(listOf(dependency.taskId, id))
+            AsyncTaskFamilyEnqueueResult(id, created = true, predecessorId = dependency?.taskId,
+                predecessorCreated = dependency?.created == true)
         }
     }
 
     fun activeArticleSave(url: String): Async_task? =
         q.selectActiveArticleSave(articleSaveKey(url), url.trim().trimEnd('/')).executeAsOneOrNull()
+
+    private fun saveTaskUrl(type: String, uniqueKey: String?): String? =
+        uniqueKey?.removePrefix("save_article:")?.takeIf {
+            type == "save_article" && (it.startsWith("https://", true) || it.startsWith("http://", true))
+        }
+
+    private fun findActiveTask(type: String, uniqueKey: String?, payloadJson: String): Async_task? {
+        saveTaskUrl(type, uniqueKey)?.let { activeArticleSave(it)?.let { row -> return row } }
+        val sourceId = uniqueKey?.takeIf { type == "remote_article_sync" && it.startsWith(REMOTE_SOURCE_KEY) }
+            ?.removePrefix(REMOTE_SOURCE_KEY)?.substringBefore(':')?.toLongOrNull()
+        if (sourceId != null && taskMode(payloadJson) != "history") {
+            activeRemoteSourceTask(sourceId)?.let { return it }
+        }
+        return uniqueKey?.let { q.selectAsyncTaskByUniqueKey(it).executeAsOneOrNull() }?.takeIf { it.status in activeStatuses }
+    }
 
     private fun insertTask(
         type: String,
@@ -337,18 +389,10 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
         batchId: Long?,
         maxAttempts: Long,
         priority: Long,
-    ): Long {
+    ): AsyncTaskFamilyEnqueueResult {
         val now = Clock.System.now().toEpochMilliseconds()
-        val saveUrl = uniqueKey?.removePrefix("save_article:")?.takeIf {
-            type == "save_article" && (it.startsWith("https://", true) || it.startsWith("http://", true))
-        }
-        // Keep the existing payload, lease and backoff even when the previous key used the article id.
-        if (saveUrl != null) activeArticleSave(saveUrl)?.let { return it.id }
-        val existing = uniqueKey?.let { q.selectAsyncTaskByUniqueKey(it).executeAsOneOrNull() }
-        if (existing != null && existing.status in activeStatuses) {
-            reuseActiveTask(existing, payloadJson, priority, now)
-            return existing.id
-        }
+        val saveUrl = saveTaskUrl(type, uniqueKey)
+        findActiveTask(type, uniqueKey, payloadJson)?.let { return reuseActiveTask(it, payloadJson, priority) }
         q.insertAsyncTask(
             type = type,
             status = AsyncTaskStatus.queued.name,
@@ -373,29 +417,142 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             created_at = now,
             updated_at = now,
         )
-        return q.selectLastInsertedAsyncTaskId().executeAsOne()
+        return AsyncTaskFamilyEnqueueResult(q.selectLastInsertedAsyncTaskId().executeAsOne(), created = true)
     }
 
-    private fun reuseActiveTask(existing: Async_task, payload: String, priority: Long, now: Long) {
-        if (existing.status == AsyncTaskStatus.running.name) return
-        if (existing.type == "news_opportunity_analysis") {
-            promoteOpportunityIfManual(existing, payload, priority, now)
-        } else {
-            q.refreshActiveAsyncTaskEnqueue(updated_at = now, id = existing.id)
+    private fun reuseActiveTask(existing: Async_task, payload: String, priority: Long): AsyncTaskFamilyEnqueueResult {
+        val promoted = existing.status != AsyncTaskStatus.running.name && existing.type == "news_opportunity_analysis" &&
+            promoteOpportunityIfManual(existing, payload, priority)
+        return AsyncTaskFamilyEnqueueResult(existing.id, created = false, wake = promoted)
+    }
+
+    private fun promoteOpportunityIfManual(existing: Async_task, payload: String, priority: Long): Boolean {
+        if (priority < 10) return false
+        val old = runCatching { Json.parseToJsonElement(existing.payload_json).jsonObject }.getOrNull() ?: return false
+        val isManual = runCatching { Json.parseToJsonElement(payload).jsonObject["automatic"]?.jsonPrimitive?.booleanOrNull == false }
+            .getOrDefault(false)
+        if (!isManual || old["automatic"] != JsonPrimitive(true)) return false
+        q.promoteQueuedNewsOpportunity(
+            payload = JsonObject(old + ("automatic" to JsonPrimitive(false))).toString(),
+            newPriority = priority, now = Clock.System.now().toEpochMilliseconds(), id = existing.id,
+        )
+        return true
+    }
+
+    /** An explicit retry may advance a pending deadline without changing its attempts or checkpoint. */
+    fun retryPendingNow(id: Long): Boolean = q.transactionWithResult {
+        if (getById(id)?.status != AsyncTaskStatus.retrying.name) return@transactionWithResult false
+        q.refreshActiveAsyncTaskEnqueue(Clock.System.now().toEpochMilliseconds(), id)
+        true
+    }
+
+    fun activeRemoteSourceTask(sourceId: Long): Async_task? =
+        remoteSourceCandidates(sourceId).firstOrNull { it.status in activeStatuses } ?: remoteBatchOwner(sourceId)
+
+    /** Eligibility was sampled before this transaction. A successful overlapping fetch satisfies it. */
+    fun enqueueRemoteFreshness(sourceId: Long, payloadJson: String, sampledAt: Long): AsyncTaskFamilyEnqueueResult =
+        q.transactionWithResult {
+            val covered = activeRemoteSourceTask(sourceId)
+                ?: remoteSourceCandidates(sourceId, sampledAt).firstOrNull { it.status == "succeeded" && it.hasRemoteSourceResult() }
+                ?: db.asyncTaskIngressQueries.remoteBatchTaskCandidates(sampledAt).executeAsList().firstOrNull {
+                    it.status == "succeeded" && it.resultObject().didCompleteSource(sourceId)
+                }
+            if (covered != null) AsyncTaskFamilyEnqueueResult(covered.id, created = false)
+            else insertTask("remote_article_sync", payloadJson, "$REMOTE_SOURCE_KEY$sourceId:freshness", null, 5, 0)
+        }
+
+    /** Older legacy aliases still own their pending retry even if another row was already queued. */
+    fun remoteSourceOwnerForRun(sourceId: Long, taskId: Long): Async_task? =
+        remoteBatchOwner(sourceId) ?: remoteSourceCandidates(sourceId)
+            .filter { it.status == "running" || it.id < taskId }
+            .minByOrNull { it.id }
+
+    private fun remoteSourceCandidates(sourceId: Long, completedSince: Long = Long.MAX_VALUE): List<Async_task> {
+        val key = REMOTE_SOURCE_KEY + sourceId
+        return db.asyncTaskIngressQueries.remoteSourceTaskCandidates(key, "$key:", completedSince)
+            .executeAsList().filter {
+                taskMode(it.payload_json) != "history" && it.unique_key?.startsWith("$key:history") != true
+            }
+    }
+
+    private fun remoteBatchOwner(sourceId: Long, exceptId: Long? = null): Async_task? =
+        db.asyncTaskIngressQueries.remoteBatchTaskCandidates(Long.MAX_VALUE).executeAsList().firstOrNull { task ->
+            val claims = task.resultObject()
+            task.id != exceptId && (sourceId in claims.sourceIds("retrySources") ||
+                claims["sourceLease"] == task.lease_owner?.let(::JsonPrimitive) && sourceId in claims.sourceIds("inFlight"))
+        }
+
+    /** A batch claims one source in its own leased task row before starting network work. */
+    fun admitRemoteBatchSource(taskId: Long, owner: String, sourceId: Long): RemoteBatchSourceAdmission? =
+        withRunningLease(taskId, owner) {
+            val task = requireNotNull(getById(taskId))
+            val claims = task.resultObject()
+            val completed = claims.sourceIds("completed")
+            if (sourceId in completed) return@withRunningLease RemoteBatchSourceAdmission.Completed
+            val candidates = remoteSourceCandidates(sourceId, task.created_at)
+            if (candidates.any { it.status == "succeeded" && it.hasRemoteSourceResult() }) {
+                return@withRunningLease RemoteBatchSourceAdmission.Completed
+            }
+            if (candidates.any { it.status in activeStatuses } || remoteBatchOwner(sourceId, exceptId = taskId) != null) {
+                return@withRunningLease RemoteBatchSourceAdmission.Busy
+            }
+            overlappingRemoteBatchResult(task, sourceId)?.let { return@withRunningLease it }
+            val inFlight = if (claims["sourceLease"] == JsonPrimitive(owner)) claims.sourceIds("inFlight") else emptySet()
+            writeRemoteBatchClaims(taskId, owner, inFlight + sourceId, completed, claims.sourceIds("retrySources"))
+            RemoteBatchSourceAdmission.Owned
+        }
+
+    private fun overlappingRemoteBatchResult(task: Async_task, sourceId: Long): RemoteBatchSourceAdmission? {
+        val previous = db.asyncTaskIngressQueries.remoteBatchTaskCandidates(task.created_at).executeAsList()
+            .firstOrNull { it.id != task.id && it.status == "succeeded" && sourceId in it.resultObject().sourceIds("sourceIds") }
+            ?: return null
+        return if (previous.resultObject().didCompleteSource(sourceId)) RemoteBatchSourceAdmission.Completed
+            else RemoteBatchSourceAdmission.Busy
+    }
+
+    fun releaseRemoteBatchSource(taskId: Long, owner: String, sourceId: Long, success: Boolean, retry: Boolean = false) {
+        withRunningLease(taskId, owner) {
+            val claims = requireNotNull(getById(taskId)).resultObject()
+            if (claims["sourceLease"] != JsonPrimitive(owner)) return@withRunningLease
+            val completed = claims.sourceIds("completed")
+            val retrySources = claims.sourceIds("retrySources")
+            writeRemoteBatchClaims(taskId, owner, claims.sourceIds("inFlight") - sourceId,
+                if (success) completed + sourceId else completed, if (retry) retrySources + sourceId else retrySources - sourceId)
         }
     }
 
-    private fun promoteOpportunityIfManual(existing: Async_task, payload: String, priority: Long, now: Long) {
-        if (priority < 10) return
-        val old = runCatching { Json.parseToJsonElement(existing.payload_json).jsonObject }.getOrNull() ?: return
-        val isManual = runCatching { Json.parseToJsonElement(payload).jsonObject["automatic"]?.jsonPrimitive?.booleanOrNull == false }
-            .getOrDefault(false)
-        if (!isManual || old["automatic"] != JsonPrimitive(true)) return
-        q.promoteQueuedNewsOpportunity(
-            payload = JsonObject(old + ("automatic" to JsonPrimitive(false))).toString(),
-            newPriority = priority, now = now, id = existing.id,
-        )
+    private fun writeRemoteBatchClaims(taskId: Long, owner: String, inFlight: Set<Long>, completed: Set<Long>, retry: Set<Long>) {
+        val claims = buildJsonObject {
+            put("sourceLease", owner)
+            put("inFlight", JsonArray(inFlight.map(::JsonPrimitive)))
+            put("completed", JsonArray(completed.map(::JsonPrimitive)))
+            put("retrySources", JsonArray(retry.map(::JsonPrimitive)))
+        }
+        db.asyncTaskIngressQueries.writeRemoteBatchClaims(claims.toString(), taskId, owner)
     }
+
+    private fun taskMode(payload: String) = runCatching {
+        Json.parseToJsonElement(payload).jsonObject["mode"]?.jsonPrimitive?.contentOrNull
+    }.getOrNull()
+
+    private fun Async_task.resultObject() = runCatching { Json.parseToJsonElement(result_json).jsonObject }
+        .getOrElse { JsonObject(emptyMap()) }
+
+    private fun JsonObject.sourceIds(key: String): Set<Long> =
+        (this[key] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.longOrNull }.toSet()
+
+    private fun JsonObject.didCompleteSource(id: Long): Boolean =
+        if ("completedSourceIds" in this) id in sourceIds("completedSourceIds")
+        else id in sourceIds("sourceIds") && hasRemoteSourceResult()
+
+    private fun Async_task.hasRemoteSourceResult(): Boolean {
+        return resultObject().hasRemoteSourceResult()
+    }
+
+    private fun JsonObject.hasRemoteSourceResult(): Boolean =
+        ((this["successfulSources"] as? JsonPrimitive)?.intOrNull ?: 0) > 0 &&
+            (this["failureCount"] as? JsonPrimitive)?.intOrNull == 0 &&
+            (this["pendingCatchUp"] as? JsonPrimitive)?.booleanOrNull != true
 
     fun createBatch(name: String, totalCount: Long): Long {
         return insertBatch(name, totalCount)
@@ -531,8 +688,13 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
     fun recoveryWakeups(type: String, nowMs: Long): Pair<Boolean, Long?> =
         q.selectRecoveryWakeups(type, nowMs) { due, next -> due to next }.executeAsOne()
 
-    fun claimForRun(id: Long, leaseOwner: String, leaseUntilMs: Long): Boolean {
-        val now = Clock.System.now().toEpochMilliseconds()
+    fun claimForRun(
+        id: Long, leaseOwner: String, leaseUntilMs: Long, now: Long = Clock.System.now().toEpochMilliseconds(),
+        respectPredecessor: Boolean = false,
+    ): Boolean = q.transactionWithResult {
+        if (getById(id)?.status !in claimableStatuses || respectPredecessor && waitingForPredecessor(id, now)) {
+            return@transactionWithResult false
+        }
         q.claimAsyncTaskForRun(
             status = AsyncTaskStatus.running.name,
             lease_owner = leaseOwner,
@@ -542,11 +704,16 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             id = id,
             run_after_ms = now,
         )
-        return q.selectAsyncTaskById(id).executeAsOneOrNull()?.lease_owner == leaseOwner
+        q.selectAsyncTaskById(id).executeAsOneOrNull()?.lease_owner == leaseOwner
     }
 
-    fun claimForSerialRun(id: Long, type: String, leaseOwner: String, leaseUntilMs: Long): Boolean {
-        val now = Clock.System.now().toEpochMilliseconds()
+    fun claimForSerialRun(
+        id: Long, type: String, leaseOwner: String, leaseUntilMs: Long, now: Long = Clock.System.now().toEpochMilliseconds(),
+        respectPredecessor: Boolean = false,
+    ): Boolean = q.transactionWithResult {
+        if (getById(id)?.status !in claimableStatuses || respectPredecessor && waitingForPredecessor(id, now)) {
+            return@transactionWithResult false
+        }
         q.claimAsyncTaskForSerialRun(
             new_status = AsyncTaskStatus.running.name,
             new_lease_owner = leaseOwner,
@@ -558,7 +725,7 @@ class AsyncTaskRepository(private val db: DailySatoriDatabase) {
             runnable_at = now,
             assistant_slots = ASSISTANT_SLOTS,
         )
-        return q.selectAsyncTaskById(id).executeAsOneOrNull()?.lease_owner == leaseOwner
+        q.selectAsyncTaskById(id).executeAsOneOrNull()?.lease_owner == leaseOwner
     }
 
     fun isRunning(id: Long): Boolean = getById(id)?.status == AsyncTaskStatus.running.name

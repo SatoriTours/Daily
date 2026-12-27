@@ -15,6 +15,7 @@ internal suspend fun resolveSharedSourceArticles(
 ) {
     when (share) {
         is NewsSourceFetchShare.Merged -> onLoaded(reload())
+        is NewsSourceFetchShare.Busy -> onLoaded(reload())
         is NewsSourceFetchShare.Failed -> onFailure("来源文章同步失败，请稍后重试")
         is NewsSourceFetchShare.Owned -> Unit
     }

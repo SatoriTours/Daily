@@ -31,6 +31,7 @@ class HotNewsService(
     private val mutableBoards = MutableStateFlow(HotNewsPlatform.entries.map { store.load(it) ?: HotNewsBoard(it) })
     val boards = mutableBoards.asStateFlow()
     private val refreshMutexes = HotNewsPlatform.entries.associateWith { Mutex() }
+    private val refreshIntents = MutableStateFlow(emptySet<Pair<HotNewsPlatform, Long>>())
     private val contentMutex = Mutex()
     private val configMutex = Mutex()
     private val translationSlots = Semaphore(2)
@@ -93,15 +94,30 @@ class HotNewsService(
             .filter { preferences.value.source(it).enabled }
         coroutineScope {
             platforms.map { source -> async {
-                refreshMutexes.getValue(source).withLock {
-                    DiagnosticLog.diagnostics.operation(DiagnosticSource.AI,
-                        fields = mapOf("operation" to "hot_news_refresh", "hotNewsPlatform" to source.key,
-                            "aiPurpose" to "external_content"),
-                        isFailure = { _: Unit -> board(source).error != null }) {
-                        refreshBoard(source, force, freshForMs = freshForMs)
+                val version = preferences.value.source(source).version
+                if (!reserveRefresh(source to version)) return@async
+                try {
+                    refreshMutexes.getValue(source).withLock {
+                        if (preferences.value.source(source).version != version) return@withLock
+                        DiagnosticLog.diagnostics.operation(DiagnosticSource.AI,
+                            fields = mapOf("operation" to "hot_news_refresh", "hotNewsPlatform" to source.key,
+                                "aiPurpose" to "external_content"),
+                            isFailure = { _: Unit -> board(source).error != null }) {
+                            refreshBoard(source, force, freshForMs = freshForMs)
+                        }
                     }
+                } finally {
+                    refreshIntents.update { it - (source to version) }
                 }
             } }.awaitAll()
+        }
+    }
+
+    private fun reserveRefresh(intent: Pair<HotNewsPlatform, Long>): Boolean {
+        while (true) {
+            val active = refreshIntents.value
+            if (intent in active) return false
+            if (refreshIntents.compareAndSet(active, active + intent)) return true
         }
     }
 

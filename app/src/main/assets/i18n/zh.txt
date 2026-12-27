@@ -687,6 +687,8 @@ article.favorite	收藏
 article.unfavorite	取消收藏
 article.more_actions	文章更多操作
 article.retranslate	重新翻译
+article.github_screenshot	项目截图
+article.github_next_screenshot	下一张截图
 article.refresh_article	重新获取原文
 article.copy_link	复制链接
 article.web_link	网页链接

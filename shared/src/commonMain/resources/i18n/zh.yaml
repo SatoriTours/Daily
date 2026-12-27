@@ -744,6 +744,8 @@ personal_settings:
   updates: "版本更新"
 
 article:
+  github_screenshot: "项目截图"
+  github_next_screenshot: "下一张截图"
   retranslate: "重新翻译"
   favorite: "收藏"
   unfavorite: "取消收藏"
