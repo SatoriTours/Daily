@@ -54,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,8 +61,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.dailysatori.ui.component.appbar.AppTopBar
-import com.dailysatori.ui.component.appbar.HomeCompactHeader
 import com.dailysatori.ui.component.appbar.HomeCompactTab
 import com.dailysatori.ui.component.indicator.EmptyState
 import com.dailysatori.ui.component.indicator.LoadingIndicator
@@ -79,10 +76,8 @@ import com.dailysatori.ui.theme.IconSize
 import com.dailysatori.ui.theme.Radius
 import com.dailysatori.ui.theme.Spacing
 import org.koin.androidx.compose.koinViewModel
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 /**
  * Per-entry effects kept out of the routing function: a content row opens that platform's ranking, and
@@ -312,10 +307,10 @@ private fun UnifiedNewsSummaryPage(
     }
     val pages = remember(state.remoteSources, state.externalFavoriteSources) { unifiedNewsSourcePages(state) }
     val currentPages = rememberUpdatedState(pages)
-    val pagerState = rememberUnifiedNewsSourcePager(currentPages, state.sourceSelection, viewModel::selectNewsPage)
+    val pagerState = rememberUnifiedNewsSourcePager(
+        currentPages, state.sourceSelection, { viewModel.state.value.sourceSelection }, viewModel::selectNewsPage,
+    )
     val pageKey = remember(currentPages) { unifiedNewsSourcePagerKey(currentPages) }
-    val scope = rememberCoroutineScope()
-    var tabScrollJob by remember { mutableStateOf<Job?>(null) }
     val selectedKey = unifiedNewsSourcePageKey(state.sourceSelection)
     val pageVisit = rememberUiVisit(performanceScreen(state.sourceSelection), selectedKey)
     val scrollRequests = remember { mutableStateMapOf<String, Int>() }
@@ -327,23 +322,22 @@ private fun UnifiedNewsSummaryPage(
         refreshRequests[selectedKey] = state.localArticleRefreshRequestKey
     }
     val headerTabs = unifiedNewsHeaderTabs(pages) { index ->
-        if (index == pagerState.settledPage && !pagerState.isScrollInProgress) {
-            viewModel.requestScrollToTop()
-        } else {
-            tabScrollJob?.cancel()
-            tabScrollJob = scope.launch { pagerState.animateScrollToPage(index) }
-        }
+        val target = pages[index]
+        pagerState.selectUnifiedNewsTab(
+            index, unifiedNewsSourcePageKey(target) == unifiedNewsSourcePageKey(viewModel.state.value.sourceSelection),
+            onSelect = { viewModel.selectNewsPage(target) }, onReselect = viewModel::requestScrollToTop,
+        )
     }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            val activeSelection = pages.getOrNull(pagerState.currentPage) ?: state.sourceSelection
+            val displayedIndex = pagerState.currentPage.coerceIn(pages.indices)
             UnifiedNewsTopBar(
                 state = state,
                 viewModel = viewModel,
-                activeSelection = activeSelection,
+                activeSelection = pages[displayedIndex],
                 tabs = headerTabs,
-                selectedTabIndex = pagerState.currentPage,
+                selectedTabIndex = displayedIndex,
                 onOpportunities = onOpportunities,
             )
         },
@@ -461,7 +455,12 @@ private fun UnifiedNewsTopBar(
             tabs = tabs,
             selectedTabIndex = selectedTabIndex,
             onSearch = viewModel::toggleSearch,
-            onRefresh = viewModel::refreshSelectedSource,
+            onRefresh = {
+                if (unifiedNewsSourcePageKey(activeSelection) != unifiedNewsSourcePageKey(viewModel.state.value.sourceSelection)) {
+                    viewModel.selectNewsPage(activeSelection)
+                }
+                viewModel.refreshSelectedSource()
+            },
             extraActions = extraActions + articleActions,
         )
     }

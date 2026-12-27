@@ -5,6 +5,7 @@ import com.dailysatori.data.repository.ArticleAiRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.data.repository.articleOriginalMarkdown
+import com.dailysatori.core.diagnostics.SafeAndroidLog
 import com.dailysatori.service.remotenews.RemoteArticle
 import com.dailysatori.service.articleai.ArticleLanguage
 import com.dailysatori.service.articleai.analyzeArticleBody
@@ -49,6 +50,20 @@ class UnifiedNewsSourceArticleLoader(
     private val syncRepo: RemoteArticleSyncRepository,
     private val articleAi: ArticleAiRepository? = null,
 ) {
+    internal fun readFirstLocalPage(sourceId: Long): UnifiedNewsSourceArticlePage? = try {
+        val rows = syncRepo.getArticlesBySource(sourceId, SOURCE_ARTICLE_PAGE_SIZE + 1, offset = 0)
+        UnifiedNewsSourceArticlePage(
+            articles = rows.take(SOURCE_ARTICLE_PAGE_SIZE.toInt()).map { it.toRemoteArticleForDisplay(null) },
+            hasMore = rows.size > SOURCE_ARTICLE_PAGE_SIZE,
+            missingSource = false,
+        )
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        SafeAndroidLog.w("UnifiedNews", "Remote tab local preload failed", error)
+        null
+    }
+
     fun observe(sourceId: Long, limit: Long, cached: List<RemoteArticle> = emptyList()): Flow<UnifiedNewsSourceArticlePage> = flow {
         val source = sourceRepo.getById(sourceId)
         if (source == null || source.removed_at != 0L) {

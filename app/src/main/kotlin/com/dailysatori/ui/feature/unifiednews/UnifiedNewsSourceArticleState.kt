@@ -112,20 +112,21 @@ internal fun UnifiedNewsState.withUnifiedNewsSourceArticlesLoaded(
     articles: List<RemoteArticle>,
     hasMore: Boolean,
     previewReadFailed: Boolean = false,
-): UnifiedNewsState {
-    val nextArticles = articles.associateBy { it.id }.values.toList()
-    return copy(
-        sourceArticlesBySourceId = sourceArticlesBySourceId + (sourceId to nextArticles),
+): UnifiedNewsState = withCachedSourceArticlePage(sourceId, articles, hasMore).copy(
+    sourceArticlesLoadingSourceId = null,
+    sourceArticlesLoadingMoreSourceId = null,
+    sourceArticlesError = if (previewReadFailed) "译文或摘要读取失败，请稍后重试" else null,
+)
+
+internal fun UnifiedNewsState.withCachedSourceArticlePage(sourceId: Long, articles: List<RemoteArticle>, hasMore: Boolean): UnifiedNewsState =
+    copy(
+        sourceArticlesBySourceId = sourceArticlesBySourceId + (sourceId to articles.associateBy { it.id }.values.toList()),
         sourceArticlesHasMoreSourceIds = if (hasMore) {
             sourceArticlesHasMoreSourceIds + sourceId
         } else {
             sourceArticlesHasMoreSourceIds - sourceId
         },
-        sourceArticlesLoadingSourceId = null,
-        sourceArticlesLoadingMoreSourceId = null,
-        sourceArticlesError = if (previewReadFailed) "译文或摘要读取失败，请稍后重试" else null,
     )
-}
 
 internal fun UnifiedNewsState.withUnifiedNewsSourceArticleRequestInvalidated(): UnifiedNewsState = copy(
     sourceArticlesLoadingSourceId = null,

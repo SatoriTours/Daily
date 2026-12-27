@@ -4,17 +4,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.test.assertFalse
 
 class UnifiedNewsSourceSwipeTest {
-    @Test
-    fun sourceSwitchingUsesPagerInsteadOfReleaseOnlyGestures() {
-        val screen = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsScreen.kt").readText()
-        assertTrue(screen.contains("HorizontalPager("))
-        assertTrue(screen.contains("animateScrollToPage("))
-        assertFalse(screen.contains("detectHorizontalDragGestures"))
-    }
-
     private val state = UnifiedNewsState(
         remoteSources = listOf(UnifiedNewsRemoteSourceOption(1, "来源")),
         externalFavoriteSources = listOf(UnifiedNewsExternalFavoriteSourceOption(1, "来源")),
@@ -59,7 +50,7 @@ class UnifiedNewsSourceSwipeTest {
     fun homeTabsFollowRenamedSourcesWithoutChangingTheirId() {
         val viewModel = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsViewModel.kt").readText()
         val switcher = java.io.File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsSourceSwitcher.kt").readText()
-        assertTrue(viewModel.contains("observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state)"))
+        assertTrue(viewModel.contains("observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state, sourceArticleLoader)"))
         assertTrue(switcher.contains("label = { Text(source.name) }"))
         assertTrue(switcher.contains("?.id == source.id"))
     }

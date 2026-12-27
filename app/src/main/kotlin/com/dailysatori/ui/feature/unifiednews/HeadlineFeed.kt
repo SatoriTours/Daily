@@ -256,17 +256,37 @@ private fun retainedHeadline(repo: UnifiedNewsSummaryRepository, rows: List<Unif
 }
 
 internal suspend fun observeHeadlineTabs(remoteNewsSourceRepo: RemoteNewsSourceRepository,
-    externalFavoriteSourceRepo: ExternalFavoriteSourceRepository, state: MutableStateFlow<UnifiedNewsState>): Unit = coroutineScope {
+    externalFavoriteSourceRepo: ExternalFavoriteSourceRepository, state: MutableStateFlow<UnifiedNewsState>,
+    sourceArticleLoader: UnifiedNewsSourceArticleLoader,
+): Unit = coroutineScope {
     launch {
         remoteNewsSourceRepo.observeTabLabels().collect { read ->
             val options = read.getOrNull()?.map { UnifiedNewsRemoteSourceOption(it.id, it.name) }
+            if (options == null) {
+                state.update { it.copy(remoteTabsReadFailed = true) }
+                return@collect
+            }
+            val cached = state.value.sourceArticlesBySourceId
+            // Publish new tabs with their local first page so the pager can render the first frame.
+            val preloaded = options.mapNotNull { source ->
+                currentCoroutineContext().ensureActive()
+                if (source.id in cached) null else sourceArticleLoader.readFirstLocalPage(source.id)?.let { source.id to it }
+            }
+            val ids = options.map { it.id }.toSet()
             state.update { current ->
-                if (options == null) return@update current.copy(remoteTabsReadFailed = true)
                 val selected = current.sourceSelection
-                val removed = selected is UnifiedNewsSourceSelection.RemoteSource && options.none { it.id == selected.id }
+                val removed = selected is UnifiedNewsSourceSelection.RemoteSource && selected.id !in ids
                 val next = if (removed) current.withUnifiedNewsSourceArticleRequestInvalidated() else current
                 next.copy(remoteSources = options, remoteTabsReadFailed = false, sourceSelection =
-                    if (removed) UnifiedNewsSourceSelection.Summary else selected.withUpdatedRemoteSourceName(options))
+                    if (removed) UnifiedNewsSourceSelection.Summary else selected.withUpdatedRemoteSourceName(options),
+                    sourceArticlesBySourceId = next.sourceArticlesBySourceId.filterKeys { it in ids },
+                    sourceArticlesHasMoreSourceIds = next.sourceArticlesHasMoreSourceIds.intersect(ids),
+                ).let { updated ->
+                    preloaded.fold(updated) { result, (id, page) ->
+                        if (id in result.sourceArticlesBySourceId) result
+                        else result.withCachedSourceArticlePage(id, page.articles, page.hasMore)
+                    }
+                }
             }
         }
     }

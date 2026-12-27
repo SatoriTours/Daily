@@ -65,7 +65,8 @@ class HeadlineReadRecoveryTest {
             val selected = if (blockRemote) UnifiedNewsSourceSelection.RemoteSource(1,"old remote")
                 else UnifiedNewsSourceSelection.ExternalFavoriteSource(1,"old external")
             val state = MutableStateFlow(UnifiedNewsState(sourceSelection = selected))
-            val job = launch(Dispatchers.IO) { observeHeadlineTabs(remotes, externals, state) }
+            val loader = UnifiedNewsSourceArticleLoader(remotes, RemoteArticleSyncRepository(db))
+            val job = launch(Dispatchers.IO) { observeHeadlineTabs(remotes, externals, state, loader) }
             try {
                 assertTrue(entered.await(4, TimeUnit.SECONDS))
                 val first = state.await { if (blockRemote) it.externalFavoriteSources.isNotEmpty() else it.remoteSources.isNotEmpty() }

@@ -8,7 +8,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.filterNotNull
 
 internal fun unifiedNewsSourcePages(state: UnifiedNewsState): List<UnifiedNewsSourceSelection> = buildList {
     add(UnifiedNewsSourceSelection.Summary)
@@ -46,26 +45,43 @@ internal fun unifiedNewsSourcePagerKey(pages: State<List<UnifiedNewsSourceSelect
 internal fun rememberUnifiedNewsSourcePager(
     pages: State<List<UnifiedNewsSourceSelection>>,
     selection: UnifiedNewsSourceSelection,
+    latestSelection: () -> UnifiedNewsSourceSelection,
     onSelected: (UnifiedNewsSourceSelection) -> Unit,
 ): PagerState {
     val pagerState = rememberPagerState(initialPage = unifiedNewsSourcePageIndex(pages.value, selection)) { pages.value.size }
-    val currentSelection by rememberUpdatedState(selection)
+    val readSelection by rememberUpdatedState(latestSelection)
     val select by rememberUpdatedState(onSelected)
-    LaunchedEffect(unifiedNewsSourcePageKey(selection)) {
+    val selectionKey = unifiedNewsSourcePageKey(selection)
+    val pageKeys = pages.value.map(::unifiedNewsSourcePageKey)
+    LaunchedEffect(selectionKey, pageKeys) {
+        if (unifiedNewsSourcePageKey(readSelection()) != selectionKey) return@LaunchedEffect
+        // Tabs and external navigation select by source id. Only a completed scroll reports back.
         val expected = unifiedNewsSourcePageIndex(pages.value, selection)
-        if (!pagerState.isScrollInProgress && pagerState.settledPage != expected) pagerState.scrollToPage(expected)
-    }
-    LaunchedEffect(pages.value.map(::unifiedNewsSourcePageKey)) {
-        // Resolve by source identity when sources are added, removed, or reordered.
-        pagerState.scrollToPage(unifiedNewsSourcePageIndex(pages.value, currentSelection))
-        snapshotFlow { pagerState.settledPage.takeUnless { pagerState.isScrollInProgress } }
-            .filterNotNull()
-            .collect { index ->
-                val settled = pages.value.getOrNull(index) ?: return@collect
-                if (unifiedNewsSourcePageKey(settled) != unifiedNewsSourcePageKey(currentSelection)) select(settled)
+        if (pagerState.isScrollInProgress || pagerState.currentPage != expected || pagerState.settledPage != expected) {
+            pagerState.requestScrollToPage(expected)
+        }
+        var scrolling = false
+        snapshotFlow { pagerState.settledPage.takeUnless { pagerState.isScrollInProgress } }.collect { index ->
+            if (index == null) {
+                scrolling = true
+                return@collect
             }
+            val finished = scrolling
+            scrolling = false
+            if (!finished || index == expected || unifiedNewsSourcePageKey(readSelection()) != selectionKey) return@collect
+            val settled = pages.value.getOrNull(index) ?: return@collect
+            if (unifiedNewsSourcePageKey(settled) == pageKeys.getOrNull(index)) select(settled)
+        }
     }
     return pagerState
+}
+
+internal fun PagerState.selectUnifiedNewsTab(index: Int, isSelected: Boolean, onSelect: () -> Unit, onReselect: () -> Unit) {
+    when {
+        !isSelected -> onSelect()
+        !isScrollInProgress && currentPage == index && settledPage == index -> onReselect()
+        else -> requestScrollToPage(index)
+    }
 }
 
 internal fun UnifiedNewsViewModel.selectNewsPage(selection: UnifiedNewsSourceSelection) {

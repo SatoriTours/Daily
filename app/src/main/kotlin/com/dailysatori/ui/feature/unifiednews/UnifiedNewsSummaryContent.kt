@@ -2,12 +2,11 @@ package com.dailysatori.ui.feature.unifiednews
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -54,57 +53,7 @@ internal fun NewsFocusHeader(
                 .padding(start = Spacing.m, end = Spacing.s, top = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(end = Spacing.l),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.m),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    tabs.forEachIndexed { index, tab ->
-                        val selected = index == selectedTabIndex
-                        val bringIntoViewRequester = remember { BringIntoViewRequester() }
-                        LaunchedEffect(selected) {
-                            if (selected) bringIntoViewRequester.bringIntoView()
-                        }
-                        Column(
-                            Modifier
-                                .width(IntrinsicSize.Max)
-                                .bringIntoViewRequester(bringIntoViewRequester)
-                                .selectable(selected, role = Role.Tab, onClick = tab.onClick),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                tab.label,
-                                Modifier.padding(vertical = Spacing.s),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                            Box(
-                                Modifier.fillMaxWidth().height(BorderWidth.l).background(
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
-                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(Radius.xxs),
-                                ),
-                            )
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(Spacing.l)
-                        .height(Height.appBarCompact)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color.Transparent, MaterialTheme.colorScheme.background),
-                            ),
-                        ),
-                )
-            }
+            NewsFocusTabs(tabs, selectedTabIndex, Modifier.weight(1f))
             PageActions(
                 listOf(
                     PageAction(stringResource(R.string.news_focus_search), Icons.Default.Search, onClick = onSearch),
@@ -114,6 +63,49 @@ internal fun NewsFocusHeader(
             AssistantTopBarAction()
         }
         HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outline)
+    }
+}
+
+@Composable
+private fun NewsFocusTabs(
+    tabs: List<com.dailysatori.ui.component.appbar.HomeCompactTab>,
+    selectedTabIndex: Int,
+    modifier: Modifier,
+) {
+    BoxWithConstraints(modifier.padding(end = Spacing.xs)) {
+        val viewportWidth = maxWidth
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).height(IntrinsicSize.Min).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                val selected = index == selectedTabIndex
+                val requester = remember { BringIntoViewRequester() }
+                LaunchedEffect(selected, viewportWidth, tab.label) {
+                    if (selected) requester.bringIntoView()
+                }
+                Box(
+                    Modifier.widthIn(max = viewportWidth).width(IntrinsicSize.Max)
+                        .heightIn(min = Height.touchTarget).fillMaxHeight()
+                        .bringIntoViewRequester(requester)
+                        .selectable(selected, role = Role.Tab, onClick = tab.onClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        tab.label,
+                        Modifier.padding(vertical = Spacing.s),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (selected) Box(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(BorderWidth.l)
+                            .background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.RoundedCornerShape(Radius.xxs)),
+                    )
+                }
+            }
+        }
     }
 }
 

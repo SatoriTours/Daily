@@ -253,7 +253,7 @@ class UnifiedNewsViewModel(
      */
     private fun observeRemoteSourceOptions() {
         viewModelScope.launch(Dispatchers.IO) {
-            observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state)
+            observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state, sourceArticleLoader)
         }
     }
 

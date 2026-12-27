@@ -55,8 +55,7 @@ class UnifiedNewsSearchDesignTest {
 
         assertTrue(viewModel.contains("val scrollToTopRequestKey: Int = 0"))
         assertTrue(viewModel.contains("fun requestScrollToTop()"))
-        assertTrue(screen.contains("index == pagerState.settledPage && !pagerState.isScrollInProgress"))
-        assertTrue(screen.contains("viewModel.requestScrollToTop()"))
+        assertTrue(screen.contains("onReselect = viewModel::requestScrollToTop"))
         assertTrue(screen.contains("scrollRequests[selectedKey] = state.scrollToTopRequestKey"))
         assertTrue(appTopBar.contains("combinedClickable"))
         assertTrue(appTopBar.contains("onDoubleClick = onTitleDoubleClick"))

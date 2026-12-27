@@ -57,7 +57,7 @@ class UnifiedNewsLocalArticleBackTest {
         assertTrue(source.contains("remoteArticleSyncService.readLocalArticle"))
         assertTrue(source.contains("UnifiedNewsNavigationTarget.LocalArticle(local.id)"))
         assertTrue(source.contains("observeSelectedRemoteArticles(_state, sourceArticleLoader)"))
-        assertTrue(source.contains("observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state)"))
+        assertTrue(source.contains("observeHeadlineTabs(remoteNewsSourceRepo, externalFavoriteSourceRepo, _state, sourceArticleLoader)"))
         assertTrue(selectRemoteSource.contains("_state.update { it.withRemoteSourceSelected(source) }"))
     }
 

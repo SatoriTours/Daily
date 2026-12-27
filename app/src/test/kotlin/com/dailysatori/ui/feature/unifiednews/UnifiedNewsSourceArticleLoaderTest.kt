@@ -10,6 +10,7 @@ import com.dailysatori.data.ObservationTrackingDriver
 import com.dailysatori.data.repository.ArticleAiListPreview
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.ArticleAiRepository
+import com.dailysatori.data.repository.ExternalFavoriteSourceRepository
 import com.dailysatori.data.repository.RemoteArticleSyncRepository
 import com.dailysatori.data.repository.RemoteNewsSourceRepository
 import com.dailysatori.data.repository.SettingRepository
@@ -41,6 +42,42 @@ import kotlin.test.assertTrue
  * download or write a row, which is what makes pull-to-refresh and list paging safe.
  */
 class UnifiedNewsSourceArticleLoaderTest {
+    @Test
+    fun tabsPublishWithLocalPagesBeforeFirstVisitAndKeepThemAcrossRapidSwitches() = runBlocking {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { raw ->
+            DailySatoriDatabase.Schema.create(raw)
+            val driver = ReadTrackingDriver(raw)
+            val db = DailySatoriDatabase(driver)
+            val fixture = SourceFixture(db)
+            val first = fixture.seed("first", 31)
+            val second = fixture.seed("second", 1)
+            val empty = fixture.seed("empty", 0)
+            val state = MutableStateFlow(UnifiedNewsState())
+            driver.reads.clear()
+            val tabs = launch(Dispatchers.IO) {
+                observeHeadlineTabs(RemoteNewsSourceRepository(db), ExternalFavoriteSourceRepository(db), state, fixture.loader)
+            }
+            try {
+                val ready = state.await { it.remoteSources.size == 3 }
+                assertEquals(30, ready.sourceArticlesBySourceId.getValue(first).size)
+                assertEquals(setOf(first), ready.sourceArticlesHasMoreSourceIds)
+                assertEquals(emptyList(), ready.sourceArticlesBySourceId.getValue(empty))
+                assertEquals(3, driver.reads.count { "AS page" in it })
+                assertFalse(driver.reads.any { "FROM article_ai_" in it })
+                for ((id, name) in listOf(first to "first", second to "second", first to "first", second to "second")) {
+                    state.selectSource(id)
+                    val frame = state.value
+                    assertEquals(id, frame.remoteSourceArticleRequest()?.sourceId)
+                    assertEquals(null, frame.sourceArticlesLoadingSourceId)
+                    assertTrue(frame.sourceArticlesBySourceId.getValue(id).all { name in it.title.orEmpty() })
+                }
+                assertEquals(3, driver.reads.count { "AS page" in it })
+            } finally {
+                tabs.cancelAndJoin()
+            }
+        }
+    }
+
     @Test
     fun cachedPreviewTranslationWinsWithoutRemovingSearchableSourceText() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
