@@ -152,7 +152,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                 onLedger = { navController.navigate(LedgerRoute()) },
                 onPendingLedger = { navController.navigate(LedgerRoute(pending = true)) },
                 onTaskFailures = { navController.navigate(TaskCenterRoute(recentFailures = true)) },
-                onOpenHotNewsSettings = { platformKey -> navController.navigate(HotNewsSettingsRoute(platform = platformKey)) },
+                onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute(hotlistsFirst = true)) },
                 onOpenXFavoritesRss = { sourceId -> navController.navigate(XFavoritesRssSettingsRoute(sourceId)) },
                 initialHotNewsPlatform = homeRoute.hotNewsPlatform,
                 settingsViewModel = settingsViewModel,
@@ -290,8 +290,7 @@ private fun DailySatoriNavigationGraph(navController: NavHostController, setting
                     navController.navigate(RemoteNewsSettingsRoute(sourceId, addTransport))
                 },
                 onOpenHotNewsRanking = { platformKey -> navController.navigate(HomeRoute(hotNewsPlatform = platformKey)) },
-                initialPlatformKey = route.platform,
-                initialPlatformAdding = route.adding,
+                hotlistsFirst = route.hotlistsFirst,
             )
         }
         measuredDestination<XFavoritesRssSettingsRoute>(

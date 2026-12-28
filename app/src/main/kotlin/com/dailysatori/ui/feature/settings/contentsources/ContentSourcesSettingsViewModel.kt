@@ -37,7 +37,7 @@ import kotlinx.coroutines.withContext
 data class ContentSourcesSettingsState(
     /** News subscriptions and favorite accounts; platform feeds live in [platforms]. */
     val sources: List<LogicalContentSource> = emptyList(),
-    /** Only the hot-list platforms the user added; an unadded platform is never a row. */
+    /** Configured hot-list platforms, including defaults and disabled rows. */
     val platforms: List<PlatformSourceUi> = emptyList(),
     val notice: ContentSourceNotice? = null,
     val testingPlatformKey: String? = null,
@@ -96,7 +96,9 @@ class ContentSourcesSettingsViewModel(
         links = linkRepo,
         history = historyRepo,
     )
-    private val _state = MutableStateFlow(ContentSourcesSettingsState())
+    private val _state = MutableStateFlow(
+        ContentSourcesSettingsState(platforms = platformRows(), platformsToAdd = platformsToAdd()),
+    )
     val state: StateFlow<ContentSourcesSettingsState> = _state.asStateFlow()
     private var loadJob: Job? = null
     private var loadPending = false
@@ -238,6 +240,7 @@ class ContentSourcesSettingsViewModel(
         val snapshot = service.preferences.value
         if (!snapshot.isAdded(platform)) return
         val current = snapshot.source(platform)
+        if (current.enabled == enabled) return
         val official = current.usesOfficialRanking(platform)
         val title = current.name.ifBlank { platform.displayName }
         if (enabled && !official && current.feedUrl.isBlank()) {
@@ -247,20 +250,6 @@ class ContentSourcesSettingsViewModel(
         _state.update { it.copy(togglingPlatformKey = platformKey, notice = null) }
         viewModelScope.launch {
             try {
-                if (enabled) {
-                    val readable = hotNewsClient?.let { client ->
-                        runCatching {
-                            withContext(ioDispatcher) {
-                                if (official) client.fetchOfficial(platform).isNotEmpty()
-                                else client.fetch(platform, current.feedUrl).isNotEmpty()
-                            }
-                        }.getOrDefault(false)
-                    } ?: true
-                    if (!readable) {
-                        showNotice("news_sources.test_failed")
-                        return@launch
-                    }
-                }
                 val saved = withContext(ioDispatcher) {
                     runCatching {
                         service.configureIfUnchanged(
@@ -273,6 +262,7 @@ class ContentSourcesSettingsViewModel(
                         )
                     }.getOrDefault(false)
                 }
+                _state.update { it.copy(platforms = platformRows()) }
                 load()
                 showNotice(
                     if (saved) {
@@ -434,7 +424,7 @@ internal fun platformSourceRows(
                 config.enabled -> ContentSourceRegistry.STATUS_ENABLED
                 else -> ContentSourceRegistry.STATUS_DISABLED
             },
-            needsAttention = !configured || board?.error != null,
+            needsAttention = !configured || board?.error?.isSourceFailure == true,
         )
     }
 }

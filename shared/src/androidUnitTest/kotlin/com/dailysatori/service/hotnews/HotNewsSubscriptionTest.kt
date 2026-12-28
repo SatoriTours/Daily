@@ -59,13 +59,14 @@ class HotNewsSubscriptionTest {
             DailySatoriDatabase.Schema.create(driver)
             val settings = SettingRepository(DailySatoriDatabase(driver))
             val store = HotNewsStore(settings)
+            store.configure(HotNewsPlatform.V2EX, true, "https://feed.example/v2ex")
             store.save(HotNewsBoard(HotNewsPlatform.V2EX, listOf(HotNewsItem("8", HotNewsPlatform.V2EX, 1,
                 "新的新闻", "https://www.v2ex.com/t/8", originalContent = "这是已经缓存的完整正文内容。".repeat(5))),
                 fetchedAt = Clock.System.now().toEpochMilliseconds()))
             HttpClient(MockEngine { error("Disabled sources must not fetch") }).use { http ->
                 val service = HotNewsService(HotNewsClient(http), store, { error("Must not translate") },
                     { error("Must not fetch content") })
-                HotNewsPlatform.entries.filter { it.core }.forEach { platform ->
+                store.preferences.value.addedPlatforms(HotNewsPlatform.entries).forEach { platform ->
                     service.configure(platform, false, store.preferences.value.source(platform).feedUrl)
                 }
                 assertTrue(service.summarySources().isEmpty())

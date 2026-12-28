@@ -9,7 +9,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -38,21 +37,32 @@ fun HotNewsSettingsScreen(
     val platform = remember(initialPlatform) {
         HotNewsPlatform.entries.firstOrNull { it.key == initialPlatform }
     }
-    var openedForPlatform by rememberSaveable(initialPlatform) { mutableStateOf(false) }
     LaunchedEffect(platform, adding, addingOfficial) {
         if (platform == null) {
             onBack()
             return@LaunchedEffect
         }
+        val current = viewModel.state.value
+        if (current.editor == platform || current.saveCompleted) return@LaunchedEffect
         if (adding) viewModel.add(platform, official = addingOfficial) else viewModel.edit(platform)
     }
-    // Saving or cancelling returns to content management instead of falling back to any old list.
-    LaunchedEffect(state.editor) {
-        if (state.editor != null) openedForPlatform = true else if (openedForPlatform) onBack()
+    val finishedSaving = state.saveCompleted && !state.saving
+    LaunchedEffect(finishedSaving) {
+        if (finishedSaving) {
+            viewModel.closeEditor()
+            onBack()
+        }
     }
+    val cancel = {
+        if (!viewModel.state.value.saving) {
+            viewModel.closeEditor()
+            onBack()
+        }
+    }
+    BackHandler(onBack = cancel)
     val editing = state.editor ?: return
-    if (platform == null || editing != platform) return
-    FeedEditor(editing, state, viewModel, i18n)
+    if (editing != platform) return
+    FeedEditor(editing, state, viewModel, i18n, cancel)
 }
 
 @Composable
@@ -61,13 +71,13 @@ private fun FeedEditor(
     state: HotNewsSettingsState,
     viewModel: HotNewsSettingsViewModel,
     i18n: I18nService,
+    onCancel: () -> Unit,
 ) {
-    BackHandler(onBack = viewModel::closeEditor)
     val official = state.modeDraft == HOT_NEWS_MODE_OFFICIAL && platform.supportsOfficialRanking
     SettingsScaffold(
         // The row and the editor agree: a default name still says what the source is.
         title = state.nameDraft.ifBlank { platform.hotListTitle },
-        onBack = viewModel::closeEditor,
+        onBack = onCancel,
         navigationBusy = state.saving,
         showAssistant = false,
     ) { modifier ->

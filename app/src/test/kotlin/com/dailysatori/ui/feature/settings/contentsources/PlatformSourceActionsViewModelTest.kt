@@ -14,6 +14,7 @@ import com.dailysatori.service.contentsource.ContentSourceRemovalService
 import com.dailysatori.service.hotnews.HOT_NEWS_MODE_OFFICIAL
 import com.dailysatori.service.hotnews.HOT_NEWS_MODE_RSS
 import com.dailysatori.service.hotnews.HotNewsClient
+import com.dailysatori.service.hotnews.HotNewsError
 import com.dailysatori.service.hotnews.HotNewsPlatform
 import com.dailysatori.service.hotnews.HotNewsService
 import com.dailysatori.service.hotnews.HotNewsStore
@@ -22,10 +23,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -48,8 +47,6 @@ class PlatformSourceActionsViewModelTest {
 
     private fun runVmTest(
         failFetch: Boolean = false,
-        delayGate: CompletableDeferred<Unit>? = null,
-        requestStarted: CompletableDeferred<Unit>? = null,
         block: suspend (Fixture) -> Unit,
     ) = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -67,15 +64,14 @@ class PlatformSourceActionsViewModelTest {
                 val body = """<rss version="2.0"><channel><item><title>测试新闻</title><link>https://x.com/sample/status/123</link></item></channel></rss>"""
                 HttpClient(MockEngine { request ->
                     requests += request.url.toString()
-                    requestStarted?.complete(Unit)
-                    delayGate?.await()
                     if (failFetch) respond("", HttpStatusCode.InternalServerError)
                     else respond(body)
                 }).use { http ->
                     val client = HotNewsClient(http)
+                    val settings = SettingRepository(db).apply { upsert("hot_news.sources.v1", "{}") }
                     val service = HotNewsService(
                         client,
-                        HotNewsStore(SettingRepository(db)),
+                        HotNewsStore(settings),
                         { error("Platform test must not call AI") },
                     )
                     val viewModel = ContentSourcesSettingsViewModel(
@@ -128,7 +124,7 @@ class PlatformSourceActionsViewModelTest {
         assertTrue(fixture.service.preferences.value.source(HotNewsPlatform.X).enabled)
         assertTrue(enabledRow.enabled)
         assertEquals(ContentSourceRegistry.STATUS_ENABLED, enabledRow.statusKey)
-        assertTrue(fixture.requests.isNotEmpty(), "enabling verifies the feed before saving")
+        assertTrue(fixture.requests.isEmpty(), "an enable switch writes preferences without waiting on the feed")
 
         val beforeDisable = fixture.requests.size
         fixture.viewModel.setPlatformEnabled("x", false)
@@ -216,113 +212,20 @@ class PlatformSourceActionsViewModelTest {
     }
 
     @Test
-    fun staleEnableResultCannotReviveAPlatformDeletedWhileTheFeedWasBeingChecked() {
-        val gate = CompletableDeferred<Unit>()
-        val started = CompletableDeferred<Unit>()
-        runVmTest(delayGate = gate, requestStarted = started) { fixture ->
-            try {
-                fixture.service.configure(HotNewsPlatform.X, false, "https://feed.example/x", "X 热点", HOT_NEWS_MODE_RSS)
-                fixture.viewModel.load()
-                awaitPlatformRow(fixture)
+    fun reenableSucceedsOfflineAndAFailedRefreshLeavesTheSourceEnabled() = runVmTest(failFetch = true) { fixture ->
+        fixture.service.configure(HotNewsPlatform.X, false, "https://feed.example/x")
+        fixture.viewModel.load()
+        awaitPlatformRow(fixture)
 
-                fixture.viewModel.setPlatformEnabled("x", true)
-                withTimeout(5_000) { started.await() }
-                assertEquals("x", fixture.viewModel.state.value.togglingPlatformKey,
-                    "the row shows a visible busy state while validating")
+        fixture.viewModel.setPlatformEnabled("x", true)
+        val (row, _) = awaitPlatformRow(fixture) { it.enabled }
+        assertTrue(row.enabled)
+        assertTrue(fixture.requests.isEmpty())
 
-                fixture.viewModel.removePlatform("x")
-                withTimeout(5_000) { fixture.viewModel.state.first { it.platforms.isEmpty() } }
-
-                gate.complete(Unit)
-                val finalState = withTimeout(5_000) {
-                    fixture.viewModel.state.first {
-                        it.togglingPlatformKey == null &&
-                            it.notice?.key in setOf(
-                                "content_sources.notice.platform_enabled",
-                                "content_sources.notice.platform_failed",
-                            )
-                    }
-                }
-
-                assertFalse(fixture.service.preferences.value.isAdded(HotNewsPlatform.X),
-                    "a late enable must not revive a platform deleted during the check")
-                assertTrue(finalState.platforms.isEmpty())
-                assertEquals("content_sources.notice.platform_failed", finalState.notice?.key)
-            } finally {
-                gate.complete(Unit)
-            }
-        }
-    }
-
-    @Test
-    fun staleEnableResultCannotOverwriteAConfigurationChangedWhileTheFeedWasBeingChecked() {
-        val gate = CompletableDeferred<Unit>()
-        val started = CompletableDeferred<Unit>()
-        runVmTest(delayGate = gate, requestStarted = started) { fixture ->
-            try {
-                fixture.service.configure(HotNewsPlatform.X, false, "https://feed.example/x", "旧名字", HOT_NEWS_MODE_RSS)
-                fixture.viewModel.load()
-                awaitPlatformRow(fixture)
-
-                fixture.viewModel.setPlatformEnabled("x", true)
-                withTimeout(5_000) { started.await() }
-                assertEquals("x", fixture.viewModel.state.value.togglingPlatformKey)
-
-                fixture.viewModel.renamePlatform("x", "新名字")
-                withTimeout(5_000) {
-                    fixture.viewModel.state.first { state -> state.platforms.singleOrNull()?.title == "新名字" }
-                }
-
-                gate.complete(Unit)
-                withTimeout(5_000) {
-                    fixture.viewModel.state.first {
-                        it.togglingPlatformKey == null &&
-                            it.notice?.key in setOf(
-                                "content_sources.notice.platform_enabled",
-                                "content_sources.notice.platform_failed",
-                            )
-                    }
-                }
-
-                val stored = fixture.service.preferences.value.source(HotNewsPlatform.X)
-                assertFalse(stored.enabled, "a late enable must not enable a newer configuration")
-                assertEquals("新名字", stored.name, "a late enable must not overwrite a newer name")
-                assertEquals("https://feed.example/x", stored.feedUrl)
-            } finally {
-                gate.complete(Unit)
-            }
-        }
-    }
-
-    @Test
-    fun repeatedEnableClicksWhileCheckingDoNotStartASecondRequest() {
-        val gate = CompletableDeferred<Unit>()
-        val started = CompletableDeferred<Unit>()
-        runVmTest(delayGate = gate, requestStarted = started) { fixture ->
-            try {
-                fixture.service.configure(HotNewsPlatform.X, false, "https://feed.example/x", "X 热点", HOT_NEWS_MODE_RSS)
-                fixture.viewModel.load()
-                awaitPlatformRow(fixture)
-
-                fixture.viewModel.setPlatformEnabled("x", true)
-                withTimeout(5_000) { started.await() }
-                assertEquals("x", fixture.viewModel.state.value.togglingPlatformKey)
-                fixture.viewModel.setPlatformEnabled("x", true)
-                delay(200)
-
-                assertEquals(1, fixture.requests.size, "repeated clicks while busy must be ignored")
-
-                gate.complete(Unit)
-                withTimeout(5_000) {
-                    fixture.viewModel.state.first {
-                        it.togglingPlatformKey == null && it.notice?.key == "content_sources.notice.platform_enabled"
-                    }
-                }
-                assertEquals(1, fixture.requests.size)
-                assertTrue(fixture.service.preferences.value.source(HotNewsPlatform.X).enabled)
-            } finally {
-                gate.complete(Unit)
-            }
-        }
+        fixture.service.refresh(HotNewsPlatform.X, force = true)
+        assertEquals(1, fixture.requests.size)
+        assertTrue(fixture.service.preferences.value.source(HotNewsPlatform.X).enabled)
+        assertEquals(HotNewsError.FETCH_FAILED,
+            fixture.service.boards.value.single { it.platform == HotNewsPlatform.X }.error)
     }
 }

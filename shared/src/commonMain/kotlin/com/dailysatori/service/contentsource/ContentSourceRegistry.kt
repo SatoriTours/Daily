@@ -11,6 +11,7 @@ import com.dailysatori.service.remotenews.RemoteFeedHistoryStatus
 import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.externalfavorites.usesGitHubPublicTransport
 import com.dailysatori.service.externalfavorites.ExternalSourceHealth
+import com.dailysatori.service.externalfavorites.effectiveFavoriteSyncStatus
 import com.dailysatori.service.externalfavorites.sourceHealth
 import com.dailysatori.shared.db.Content_source_link
 import com.dailysatori.shared.db.External_favorite_source
@@ -64,7 +65,7 @@ class ContentSourceRegistry(
         link: Content_source_link?,
         twin: Remote_news_source?,
     ): LogicalContentSource {
-        val health = sourceHealth(source.status, source.last_success_at, source.last_error_code)
+        val health = sourceHealth(source.effectiveFavoriteSyncStatus(), source.last_success_at, source.last_error_code)
         val ownTransport = externalTransportOrNull(source)
         val remoteActive = link != null && twin != null &&
             link.active_side == ContentSourceLinkSide.REMOTE.value
@@ -109,7 +110,7 @@ class ContentSourceRegistry(
             needsAttention = when {
                 remoteActive -> twin?.enabled == 0L
                 ownTransport == null -> true
-                else -> health == ExternalSourceHealth.needs_auth || health == ExternalSourceHealth.failing
+                else -> statusKey == STATUS_NEEDS_AUTH || statusKey == STATUS_FAILING
             },
             linkId = link?.id,
             linkActiveSide = link?.active_side,

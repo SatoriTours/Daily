@@ -42,6 +42,7 @@ import com.dailysatori.service.externalfavorites.ExternalFavoriteProvider
 import com.dailysatori.service.externalfavorites.FavoriteSyncService
 import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.service.externalfavorites.FavoriteAuthException
+import com.dailysatori.service.externalfavorites.effectiveFavoriteSyncStatus
 import com.dailysatori.service.externalfavorites.FavoriteRateLimitException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -545,12 +546,13 @@ internal fun externalFavoriteShouldSchedulePeriodic(enabled: Long, intervalMinut
     enabled == 1L && intervalMinutes > 0L
 
 internal fun externalFavoriteLatestDue(source: External_favorite_source, now: Long): Boolean {
+    val status = source.effectiveFavoriteSyncStatus()
     if (!externalFavoriteShouldSchedulePeriodic(source.enabled, source.sync_interval_minutes) ||
         source.removed_at != 0L || externalFavoriteSourceRequiresRss(source) ||
-        source.status in setOf("paused", "auth_required", "auth_check_required", "rss_required")
+        status in setOf("paused", "auth_required", "auth_check_required", "rss_required")
     ) return false
     val reset = source.rate_limit_reset_at
-    if (reset != null && reset > now || source.status == "rate_limited" && reset == null) return false
+    if (reset != null && reset > now || status == "rate_limited" && reset == null) return false
     val interval = TimeUnit.MINUTES.toMillis(externalFavoriteAutomaticIntervalMinutes(source.provider, source.sync_interval_minutes))
     val anchor = maxOf(source.last_success_at ?: source.created_at,
         source.last_sync_started_at ?: 0L, source.last_sync_completed_at ?: 0L)

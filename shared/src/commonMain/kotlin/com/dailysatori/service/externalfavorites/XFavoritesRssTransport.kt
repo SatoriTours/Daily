@@ -28,7 +28,17 @@ const val X_FAVORITES_RSS_URL_SECRET_KEY = "rss_url"
 const val X_FAVORITES_RSS_TOKEN_SECRET_KEY = "rss_token"
 
 /** The private subscription is stored only in the encrypted auth_json column. */
-data class XFavoritesRssSubscription(val url: String, val token: String)
+data class XFavoritesRssSubscription(val url: String, val token: String) {
+    override fun toString(): String = "XFavoritesRssSubscription(<redacted>)"
+}
+
+class XFavoritesRssAccessException(val entryDocument: Boolean) : FavoriteProviderException(
+    401,
+    if (entryDocument) "无法访问 X 收藏 RSS 订阅，请检查已保存的地址和凭据"
+    else "X 收藏 RSS 的后续页面拒绝访问，已保存的收藏和同步进度已保留",
+) {
+    val code: String get() = if (entryDocument) "rss_auth_failed" else "rss_page_access_denied"
+}
 
 enum class XFavoritesRssErrorCode {
     source_not_found,
@@ -248,13 +258,33 @@ internal fun xFavoritesApiConfigJson(existingConfigJson: String, generation: Lon
 fun External_favorite_source.usesXRssTransport(): Boolean =
     provider == ExternalFavoriteProvider.X.id && xFavoriteTransport(config_json) == X_FAVORITES_RSS_TRANSPORT
 
+/** Old snapshots may store an OAuth restore flag or an auth error from any RSS document. */
+fun External_favorite_source.effectiveFavoriteSyncStatus(): String {
+    if (!usesXRssTransport() || status !in setOf("auth_required", "auth_check_required")) return status
+    val subscription = xFavoritesRssSubscription(auth_json) ?: return "auth_required"
+    return when (last_error_code) {
+        "rss_auth_failed" -> "auth_required"
+        "auth_failed" -> {
+            val entry = sha256Hex(subscription.url)
+            // Old runs recorded the document before reading it. An unknown or later page gets a retry.
+            val pending = runCatching { readRssWalkCheckpoint(config_json, entry)?.pendingDocument }.getOrNull()
+            if (pending == entry) "auth_required" else "failed"
+        }
+        "rate_limited" -> "rate_limited"
+        "" -> if (status == "auth_check_required") "idle" else "failed"
+        else -> "failed"
+    }
+}
+
 fun xFavoritesRssSubscription(authJson: String): XFavoritesRssSubscription? {
-    val root = runCatching { Json.parseToJsonElement(authJson).jsonObject }.getOrNull() ?: return null
-    val url = root[X_FAVORITES_RSS_URL_SECRET_KEY]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    val root = runCatching { Json.parseToJsonElement(authJson) as? JsonObject }.getOrNull() ?: return null
+    val url = (root[X_FAVORITES_RSS_URL_SECRET_KEY] as? JsonPrimitive)
+        ?.takeIf { it.isString }?.contentOrNull?.trim().orEmpty()
     if (url.isBlank()) return null
     return XFavoritesRssSubscription(
         url = url,
-        token = root[X_FAVORITES_RSS_TOKEN_SECRET_KEY]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+        token = (root[X_FAVORITES_RSS_TOKEN_SECRET_KEY] as? JsonPrimitive)
+            ?.takeIf { it.isString }?.contentOrNull?.trim().orEmpty(),
     )
 }
 

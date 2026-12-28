@@ -21,14 +21,19 @@ import kotlin.test.*
 class HotNewsSettingsViewModelTest {
     @Test fun editorRejectsInvalidAddressesThenPersistsValidFeedAndEnabledState() = withModel { model, service, _ ->
         model.edit(HotNewsPlatform.XIAOHONGSHU)
+        assertFalse(model.state.value.saveCompleted)
         model.updateFeedUrl("javascript:alert(1)")
         model.saveFeedUrl()
         assertNotNull(model.state.value.editorError)
+        assertFalse(model.state.value.saveCompleted)
         assertEquals(HotNewsPlatform.XIAOHONGSHU, model.state.value.editor)
         assertEquals("", service.preferences.value.source(HotNewsPlatform.XIAOHONGSHU).feedUrl)
         model.updateFeedUrl(" https://feed.example/xiaohongshu/user-id/notes ")
         model.saveFeedUrl()
         withTimeout(5_000) { model.state.first { !it.saving && it.editor == null } }
+        assertTrue(model.state.value.saveCompleted)
+        model.closeEditor()
+        assertFalse(model.state.value.saveCompleted)
         assertEquals("https://feed.example/xiaohongshu/user-id/notes",
             service.preferences.value.source(HotNewsPlatform.XIAOHONGSHU).feedUrl)
         model.setEnabled(HotNewsPlatform.XIAOHONGSHU, false)

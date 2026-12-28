@@ -162,13 +162,15 @@ class XBookmarksConnector(
 
     private suspend fun fetchRssPage(source: External_favorite_source, cursor: String?): FavoriteFetchPage {
         val subscription = xFavoritesRssSubscription(source.auth_json)
-            ?: throw FavoriteAuthException(401, "X 收藏 RSS 订阅地址缺失，请重新配置")
+            ?: throw XFavoritesRssAccessException(entryDocument = true)
         val reader = rssReader ?: error("X favorites RSS reader is not configured")
         // One document per call, and only the next document the feed itself declared: no page number is
         // guessed. maxItems still caps how much one run may write, and the service owns the run budget.
         return when (val result = reader.read(subscription, limit = X_RSS_MAX_ENTRIES, pageUrl = cursor)) {
             is XFavoritesRssReadResult.Failure -> throw when (result.code) {
-                XFavoritesRssErrorCode.auth_failed -> FavoriteAuthException(401, result.message)
+                XFavoritesRssErrorCode.auth_failed -> XFavoritesRssAccessException(
+                    entryDocument = cursor == null || cursor == subscription.url,
+                )
                 XFavoritesRssErrorCode.rate_limited -> FavoriteRateLimitException(429, null, result.message)
                 else -> FavoriteProviderException(422, result.message)
             }

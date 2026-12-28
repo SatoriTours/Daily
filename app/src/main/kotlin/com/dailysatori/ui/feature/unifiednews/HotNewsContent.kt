@@ -25,7 +25,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,7 +100,7 @@ internal fun hotNewsFeedEntries(
     }
     return HotNewsFeedModel(
         items = items,
-        failedBoards = activeBoards.filter { it.error != null },
+        failedBoards = activeBoards.filter { it.error?.isSourceFailure == true },
         hasAnyItemsInScope = activeBoards.any { it.items.isNotEmpty() },
         isRefreshing = activeBoards.any { it.refreshing },
     )
@@ -124,6 +128,7 @@ internal fun HotNewsContent(
         onClearPlatform = { viewModel.selectHotNewsPlatform(null) },
         onOpen = { viewModel.openHotNews(it, owner) },
         onManage = onOpenSourceSettings,
+        onRetry = { viewModel.refreshHotNews(force = true, platform = it) },
     )
 }
 
@@ -138,6 +143,7 @@ internal fun HotNewsFeedList(
     onClearPlatform: () -> Unit = {},
     onOpen: (HotNewsItem) -> Unit,
     onManage: (HotNewsPlatform?) -> Unit,
+    onRetry: ((HotNewsPlatform?) -> Unit)? = null,
 ) {
     val i18n: I18nService = koinInject()
     val listState = rememberLazyListState()
@@ -145,9 +151,19 @@ internal fun HotNewsFeedList(
         hotNewsFeedEntries(boards, selectedPlatform, query)
     }
     BackHandler(enabled = isActive && selectedPlatform != null) { onClearPlatform() }
-    LaunchedEffect(selectedPlatform) { listState.scrollToItem(0) }
+    var previousPlatform by rememberSaveable { mutableStateOf(selectedPlatform?.key) }
+    LaunchedEffect(selectedPlatform) {
+        if (previousPlatform != selectedPlatform?.key) {
+            previousPlatform = selectedPlatform?.key
+            listState.scrollToItem(0)
+        }
+    }
+    var consumedScrollRequest by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(scrollToTopRequestKey) {
-        if (scrollToTopRequestKey > 0) listState.animateScrollToItem(0)
+        if (scrollToTopRequestKey > 0 && scrollToTopRequestKey != consumedScrollRequest) {
+            consumedScrollRequest = scrollToTopRequestKey
+            listState.animateScrollToItem(0)
+        }
     }
     LazyColumn(
         state = listState,
@@ -214,6 +230,11 @@ internal fun HotNewsFeedList(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (!feed.isRefreshing) {
+                        if (onRetry != null && feed.failedBoards.any { it.error == HotNewsError.FETCH_FAILED }) {
+                            TextButton(onClick = { onRetry(selectedPlatform) }) {
+                                Text(stringResource(R.string.news_hotnews_retry))
+                            }
+                        }
                         TextButton(
                             onClick = { onManage(hotNewsFailureTarget(feed.failedBoards)) },
                             modifier = Modifier.heightIn(min = Height.touchTarget),
@@ -330,7 +351,7 @@ internal fun HotNewsFeedRow(
     }
 }
 
-/** Exactly one failed platform opens that platform; several open the related hot-list management. */
+/** A single failure names its platform; management opens the same hot-list group for any failure. */
 internal fun hotNewsFailureTarget(failedBoards: List<HotNewsBoard>): HotNewsPlatform? =
     failedBoards.singleOrNull()?.platform
 
@@ -355,11 +376,7 @@ internal fun hotNewsFailureSummaryText(failedBoards: List<HotNewsBoard>): String
     )
 }
 
-/**
- * One short line above readable stories for every failing source. The action follows the number of
- * failed platforms, never the current view, so an aggregate feed with one failure still goes straight
- * to that platform.
- */
+/** One short line above readable stories for source failures. */
 @Composable
 internal fun HotNewsFailureNotice(
     failedBoards: List<HotNewsBoard>,

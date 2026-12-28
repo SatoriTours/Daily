@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
@@ -79,9 +80,11 @@ class XFavoritesRssSettingsViewModelTest {
         sources: ExternalFavoriteSourceRepository,
         items: ExternalFavoriteItemRepository,
         nowMs: () -> Long,
+        onAuthorization: (String?) -> Unit = {},
         responder: suspend (String) -> Pair<HttpStatusCode, String>,
     ): XFavoritesRssSourceService {
         val client = HttpClient(MockEngine { request ->
+            onAuthorization(request.headers[HttpHeaders.Authorization])
             val (status, body) = responder(request.url.toString())
             respond(
                 content = body,
@@ -155,8 +158,7 @@ class XFavoritesRssSettingsViewModelTest {
             val updated = sources.getById(sourceId)!!
             assertTrue(updated.usesXRssTransport())
             assertEquals(secretUrl, xFavoritesRssSubscription(updated.auth_json)?.url)
-            // After switch, URL input is cleared and the in-page note does not leak URL or token
-            assertEquals("", afterSwitch.urlInput)
+            assertEquals(secretUrl, afterSwitch.urlInput)
             assertFalse(afterSwitch.canConfirmSwitch)
             assertEquals("已切换为私有 RSS，可直接同步收藏", afterSwitch.statusMessage)
             assertFalse(afterSwitch.statusMessage!!.contains("super-secret-999"))
@@ -391,12 +393,17 @@ class XFavoritesRssSettingsViewModelTest {
     }
 
     @Test
-    fun alreadySwitchedSourceShowsRedactedPlaceholderWithoutExposingSavedUrl() = runVmTest {
+    fun reopeningShowsOnlyThisAccountsSavedAddressAndReloadKeepsEdits() = runVmTest {
         val (driver, db) = newDb()
         driver.use {
             val sources = ExternalFavoriteSourceRepository(db)
             val items = ExternalFavoriteItemRepository(db)
             val sourceId = seedXSource(sources)
+            val otherId = sources.save(
+                provider = "x", accountId = "other", accountName = "@other", displayName = "另一账号",
+                authJson = """{"rss_url":"https://other.example.test/feed"}""",
+                configJson = """{"transport":"rss"}""",
+            )
             sources.switchToRssTransport(
                 id = sourceId,
                 authJson = """{"rss_url":"$secretUrl","rss_token":"tok-123"}""",
@@ -415,10 +422,63 @@ class XFavoritesRssSettingsViewModelTest {
 
             val state = vm.state.value
             assertTrue(state.isAlreadyRss)
-            assertEquals("", state.urlInput)
+            assertEquals(secretUrl, state.urlInput)
             assertFalse(state.toString().contains("super-secret-999"))
             assertFalse(state.toString().contains("tok-123"))
             assertFalse(state.toString().contains("rss.example.test"))
+
+            vm.updateUrl("")
+            vm.loadSource()
+            assertEquals("", vm.state.value.urlInput)
+            vm.updateUrl("https://draft.example.test/feed")
+            vm.loadSource()
+            assertEquals("https://draft.example.test/feed", vm.state.value.urlInput)
+
+            val other = XFavoritesRssSettingsViewModel(otherId, sources, service, ioDispatcher = Dispatchers.Unconfined)
+            assertEquals("https://other.example.test/feed", other.state.value.urlInput)
+            vm.clearSession()
+            assertEquals(secretUrl, vm.state.value.urlInput)
+            assertEquals("tok-123", xFavoritesRssSubscription(sources.getById(sourceId)!!.auth_json)?.token)
+
+            val delayedIo = StandardTestDispatcher()
+            val delayed = XFavoritesRssSettingsViewModel(sourceId, sources, service, ioDispatcher = delayedIo)
+            delayed.updateUrl("https://draft.example.test/before-load")
+            delayedIo.scheduler.runCurrent()
+            assertTrue(delayed.state.value.isSourceLoaded)
+            assertTrue(delayed.state.value.isUrlDraft)
+            assertEquals("https://draft.example.test/before-load", delayed.state.value.urlInput)
+        }
+    }
+
+    @Test
+    fun retestingSavedAddressKeepsItsTokenButEditingAddressDoesNotSendItElsewhere() = runVmTest {
+        val (driver, db) = newDb()
+        driver.use {
+            val sources = ExternalFavoriteSourceRepository(db)
+            val sourceId = seedXSource(sources)
+            sources.switchToRssTransport(
+                sourceId, """{"rss_url":"$secretUrl","rss_token":"fixture-token"}""",
+                """{"transport":"rss","x_transport_generation":1}""",
+            )
+            val authorizations = mutableListOf<String?>()
+            val service = newService(sources, ExternalFavoriteItemRepository(db), { 1_000_000L }, { authorizations += it }) {
+                HttpStatusCode.OK to sampleRss("Post 1" to "https://x.com/alice/status/1001")
+            }
+            val vm = XFavoritesRssSettingsViewModel(
+                sourceId, sources, service, ioDispatcher = Dispatchers.Unconfined, nowMs = { 1_000_000L },
+            )
+
+            vm.runPrimaryAction()
+            vm.awaitSettled()
+            vm.runPrimaryAction()
+            vm.awaitSettled()
+            assertEquals(secretUrl, vm.state.value.urlInput)
+            assertEquals("fixture-token", xFavoritesRssSubscription(sources.getById(sourceId)!!.auth_json)?.token)
+
+            vm.updateUrl("https://other.example.test/replacement")
+            vm.runPrimaryAction()
+            vm.awaitSettled()
+            assertEquals(listOf("Bearer fixture-token", "Bearer fixture-token", null), authorizations)
         }
     }
 

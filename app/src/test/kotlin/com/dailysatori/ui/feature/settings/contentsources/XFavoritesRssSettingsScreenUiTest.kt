@@ -225,7 +225,15 @@ class XFavoritesRssSettingsScreenUiTest {
                 failureCode = "auth_failed",
             ),
         )
-        composeRule.onNodeWithText("X 授权已失效，请重新授权后再同步").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("同步失败，请稍后重试").performScrollTo().assertIsDisplayed()
+
+        uiState = uiState.copy(rssEntryNeedsCredentials = true)
+        composeRule.onNodeWithText("检查地址或访问令牌", substring = true).assertIsDisplayed()
+        uiState = uiState.copy(
+            rssEntryNeedsCredentials = false,
+            syncWork = uiState.syncWork?.copy(failureCode = "rss_page_access_denied"),
+        )
+        composeRule.onNodeWithText("RSS 后续页面拒绝访问", substring = true).assertIsDisplayed()
 
         uiState = uiState.copy(
             syncErrorMessage = "外部收藏同步失败：订阅暂时无法读取",
@@ -268,7 +276,9 @@ class XFavoritesRssSettingsScreenUiTest {
         composeRule.onNodeWithTag(SYNC_ACTION_TAG).assertIsNotEnabled()
 
         // An unconfirmed draft is excluded from the sync target in plain words.
-        uiState = uiState.copy(isSourceEnabled = true, urlInput = "https://rss.example.test/private/new")
+        uiState = uiState.copy(isSourceEnabled = true, urlInput = longSecretUrl)
+        composeRule.onNodeWithText("未测试的新地址不会参与同步，同步仍使用已保存的订阅").assertDoesNotExist()
+        uiState = uiState.copy(urlInput = "https://rss.example.test/private/new", isUrlDraft = true)
         composeRule.onNodeWithText("未测试的新地址不会参与同步，同步仍使用已保存的订阅")
             .performScrollTo()
             .assertIsDisplayed()

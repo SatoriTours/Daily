@@ -23,6 +23,7 @@ data class HotNewsSettingsState(
     /** RSS feed or the platform's own public ranking; only a platform that really has one offers it. */
     val modeDraft: String = HOT_NEWS_MODE_RSS,
     val editorError: String? = null,
+    val saveCompleted: Boolean = false,
     /** Opened from the add entry: saving must leave the platform enabled, not merely stored. */
     val enableOnSave: Boolean = false,
 )
@@ -55,7 +56,7 @@ class HotNewsSettingsViewModel(
                 nameDraft = current.name,
                 modeDraft = if (current.usesOfficialRanking(platform)) HOT_NEWS_MODE_OFFICIAL else HOT_NEWS_MODE_RSS,
                 editorError = null,
-                enableOnSave = current.feedUrl.isBlank() && !current.usesOfficialRanking(platform),
+                enableOnSave = !it.preferences.isAdded(platform),
             )
         }
     }
@@ -85,7 +86,9 @@ class HotNewsSettingsViewModel(
         mutableState.update { it.copy(modeDraft = value, editorError = null) }
     }
     fun closeEditor() {
-        if (!state.value.saving) mutableState.update { it.copy(editor = null, feedUrlDraft = "", editorError = null, enableOnSave = false) }
+        if (!state.value.saving) mutableState.update {
+            it.copy(editor = null, feedUrlDraft = "", editorError = null, enableOnSave = false, saveCompleted = false)
+        }
     }
 
     fun saveFeedUrl() {
@@ -134,19 +137,13 @@ class HotNewsSettingsViewModel(
                 val stored = service.preferences.value.source(platform)
                 val storedOfficial = stored.usesOfficialRanking(platform)
                 val modeChanged = storedOfficial != official
-                if (enabled || modeChanged) {
-                    val readable = runCatching {
-                        if (official) client.fetchOfficial(platform) else client.fetch(platform, url)
-                    }.getOrNull()
-                    if (readable.isNullOrEmpty()) {
-                        val message = i18n.t("news_sources.test_failed")
-                        mutableState.update { if (closeEditor) it.copy(saving = false, editorError = message) else it.copy(saving = false, message = message) }
-                        return@launch
-                    }
+                if (modeChanged || (!official && url.isNotBlank() && url != stored.feedUrl)) {
+                    if (official) client.fetchOfficial(platform) else client.fetch(platform, url)
                 }
                 service.configure(platform, enabled, url, name, mode)
                 if (closeEditor) mutableState.update {
-                    it.copy(editor = null, feedUrlDraft = "", nameDraft = "", enableOnSave = false)
+                    it.copy(editor = null, feedUrlDraft = "", nameDraft = "", enableOnSave = false,
+                        saveCompleted = true)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {

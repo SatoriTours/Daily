@@ -142,6 +142,7 @@ class OpportunityReadingItemRenderTest {
         assertTrue(item.matchesOpportunityQuery("Text Dropbox"))
 
         var openedManagement = 0
+        var openedHotListManagement = 0
         var selectedPlatform: HotNewsPlatform? = HotNewsPlatform.GITHUB
         val state = UnifiedNewsState(
             hotNewsBoards = listOf(
@@ -165,6 +166,7 @@ class OpportunityReadingItemRenderTest {
                 state = state,
                 onOpportunities = { openedManagement++ },
                 onSelectHotNewsPlatform = { selectedPlatform = it },
+                onManageHotNews = { openedHotListManagement++ },
             )
             summaryActions = unifiedNewsTabMenuActions(
                 activeSelection = UnifiedNewsSourceSelection.Summary,
@@ -177,8 +179,11 @@ class OpportunityReadingItemRenderTest {
         oppActions.single().perform()
         assertEquals(1, openedManagement)
 
-        assertEquals(listOf("全部平台", "GitHub", "Hacker News"), hotActions.map { it.label })
+        assertEquals(listOf("管理热榜", "全部平台", "GitHub", "Hacker News"), hotActions.map { it.label })
         hotActions.first().perform()
+        assertEquals(1, openedHotListManagement)
+        assertEquals(HotNewsPlatform.GITHUB, selectedPlatform)
+        hotActions[1].perform()
         assertEquals(null, selectedPlatform)
         hotActions.last().perform()
         assertEquals(HotNewsPlatform.HACKER_NEWS, selectedPlatform)

@@ -355,7 +355,10 @@ class HotNewsDailyGenerationTest {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
             val db = DailySatoriDatabase(driver)
-            val store = HotNewsStore(SettingRepository(db))
+            val settings = SettingRepository(db).apply {
+                addHotNewsSourcesForTesting(*HotNewsPlatform.entries.filter { it.core }.toTypedArray())
+            }
+            val store = HotNewsStore(settings)
             val now = Clock.System.now().toEpochMilliseconds()
             HotNewsPlatform.entries.filter { it.core }.forEach { platform ->
                 store.configure(platform, true, platform.defaultFeedUrl)

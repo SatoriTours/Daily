@@ -3,6 +3,7 @@ package com.dailysatori.ui.feature.settings.contentsources
 import com.dailysatori.core.worker.externalFavoriteSyncUniqueKey
 import com.dailysatori.data.repository.AsyncTaskRepository
 import com.dailysatori.service.externalfavorites.FavoriteSyncMode
+import com.dailysatori.service.externalfavorites.XFavoritesRssErrorCode
 import com.dailysatori.shared.db.Async_task
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -176,7 +177,11 @@ internal fun xFavoritesSyncPageText(snapshot: XFavoritesSyncSnapshot): String = 
 }
 
 /** Outcome of a finished run, built from trusted counts and codes only. */
-internal fun xFavoritesSyncResultText(snapshot: XFavoritesSyncSnapshot): String? = when (snapshot.status) {
+internal fun xFavoritesSyncResultText(
+    snapshot: XFavoritesSyncSnapshot,
+    state: XFavoritesRssSettingsState,
+    translate: ((String) -> String)?,
+): String? = when (snapshot.status) {
     XFavoritesSyncStatus.SUCCEEDED -> {
         val head = when {
             snapshot.latestComplete -> "最新收藏已检查"
@@ -189,22 +194,39 @@ internal fun xFavoritesSyncResultText(snapshot: XFavoritesSyncSnapshot): String?
             snapshot.existingItems?.let { "已存在 $it 条" },
         ).joinToString(" · ")
     }
-    XFavoritesSyncStatus.FAILED -> xFavoritesSyncFailureText(snapshot.failureCode)
+    XFavoritesSyncStatus.FAILED -> {
+        val code = if (snapshot.failureCode == "auth_failed" && state.rssEntryNeedsCredentials) {
+            "rss_auth_failed"
+        } else {
+            snapshot.failureCode
+        }
+        xFavoritesSyncFailureText(code, isRss = state.isAlreadyRss || !state.isSourceLoaded, translate = translate)
+    }
     XFavoritesSyncStatus.CANCELLED -> "已取消本次同步，已同步的内容已保留"
     else -> null
 }
 
-/** Fixed Chinese per trusted queue code; an unknown code still gets a usable sentence. */
-internal fun xFavoritesSyncFailureText(code: String): String = when (code) {
+/** Only app-owned copy is shown for the queue's failure code. */
+internal fun xFavoritesSyncFailureText(
+    code: String,
+    isRss: Boolean,
+    translate: ((String) -> String)? = null,
+): String = when (code) {
     "rss_required" -> "同步需要先配置 X 收藏订阅地址"
-    "auth_failed" -> "X 授权已失效，请重新授权后再同步"
+    "rss_auth_failed" -> if (isRss) translate?.invoke("content_sources.x_rss_entry_access_denied")
+        ?: actionableErrorMessage(XFavoritesRssErrorCode.auth_failed) else X_SYNC_FAILURE_TEXT
+    "rss_page_access_denied" -> if (isRss) translate?.invoke("content_sources.x_rss_page_access_denied")
+        ?: "RSS 后续页面拒绝访问，已同步的收藏和同步进度已保留" else X_SYNC_FAILURE_TEXT
+    "auth_failed" -> if (isRss) X_SYNC_FAILURE_TEXT else "X 授权已失效，请重新授权后再同步"
     "rate_limited" -> "X 请求达到限流，请稍后重试"
     "invalid_source",
     "invalid_payload",
     "invalid_mode",
     -> "同步任务参数无效，请重新添加该来源"
-    else -> "同步失败，请稍后重试"
+    else -> X_SYNC_FAILURE_TEXT
 }
+
+private const val X_SYNC_FAILURE_TEXT = "同步失败，请稍后重试"
 
 private val X_FAVORITES_SYNC_OBSERVED_MODES = listOf(
     FavoriteSyncMode.sync,

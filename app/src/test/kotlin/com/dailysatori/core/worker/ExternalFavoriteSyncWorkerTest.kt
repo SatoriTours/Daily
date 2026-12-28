@@ -48,6 +48,17 @@ class ExternalFavoriteSyncWorkerTest {
     }
 
     @Test
+    fun rssRecoveryRechecksLegacyFlagsButKeepsConfirmedAuthAndPauseBlocked() {
+        val now = 24 * 3_600_000L
+        val rss = xSource("""{"transport":"rss"}""").copy(auth_json = """{"rss_url":"https://private.example.test/feed"}""")
+        assertTrue(externalFavoriteLatestDue(rss.copy(status = "auth_check_required"), now))
+        assertTrue(externalFavoriteLatestDue(rss.copy(status = "auth_required", last_error_code = "auth_failed"), now))
+        assertFalse(externalFavoriteLatestDue(rss.copy(status = "auth_required", last_error_code = "rss_auth_failed"), now))
+        assertFalse(externalFavoriteLatestDue(rss.copy(status = "auth_required", auth_json = "{}"), now))
+        assertFalse(externalFavoriteLatestDue(rss.copy(status = "paused"), now))
+    }
+
+    @Test
     fun buildsUniqueWorkNamePerSourceAndMode() {
         assertEquals("external-favorite-sync-7-recent", externalFavoriteSyncWorkName(7, "recent"))
         assertEquals("external-favorite-sync-7-history", externalFavoriteSyncWorkName(7, "history"))

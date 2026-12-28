@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
@@ -22,18 +24,35 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
-import com.dailysatori.data.repository.SettingRepository
+import com.dailysatori.core.task.ArticlePostProcessingScheduler
+import com.dailysatori.core.worker.AsyncTaskScheduler
+import com.dailysatori.data.repository.*
+import com.dailysatori.service.contentsource.ContentSourceLinkService
+import com.dailysatori.service.contentsource.ContentSourceRemovalService
 import com.dailysatori.service.hotnews.*
 import com.dailysatori.service.i18n.I18nService
+import com.dailysatori.service.remotenews.RemoteArticleFavoriteService
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.ui.component.appbar.LocalAssistantLauncher
+import com.dailysatori.ui.feature.settings.contentsources.ContentSourcesSettingsScreen
+import com.dailysatori.ui.feature.settings.contentsources.ContentSourcesSettingsViewModel
 import com.dailysatori.ui.theme.AppTypography
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
+import org.koin.core.context.GlobalContext
 import org.koin.dsl.module
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -41,6 +60,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -51,6 +72,8 @@ import kotlin.test.assertTrue
 @Config(sdk = [28], application = Application::class, qualifiers = "zh-rCN")
 class HotNewsLayoutTest {
     private val driver = AndroidSqliteDriver(DailySatoriDatabase.Schema, org.robolectric.RuntimeEnvironment.getApplication(), null)
+    private val db = DailySatoriDatabase(driver)
+    private val models = mutableListOf<ViewModel>()
     private val controllers = mutableListOf<org.robolectric.android.controller.ActivityController<ComponentActivity>>()
 
     @Before
@@ -71,6 +94,7 @@ class HotNewsLayoutTest {
 
     @After
     fun close() {
+        models.forEach { it.viewModelScope.cancel() }
         controllers.forEach { it.pause().stop().destroy() }
         stopKoin()
         driver.close()
@@ -289,20 +313,19 @@ class HotNewsLayoutTest {
         // The cached stories stay readable; nothing on a story row offers configure or retry.
         assertFalse(layout.nodes.any { it.text() == "重试" || it.text() == "重试翻译" || it.text() == "配置" },
             "文章行不应再有配置或重试动作")
-        val notice = layout.text("2 个平台更新失败，已保留上次榜单")
+        val notice = layout.nodes.single { it.text().startsWith("Hacker News · ") }
         val firstStory = layout.text("Repo One")
         assertTrue(notice.boundsInRoot.bottom <= firstStory.boundsInRoot.top,
-            "多个失败只应在列表顶部出现一次简短提示")
-        assertTrue(layout.nodes.count { it.text().contains("更新失败") } == 1,
-            "失败平台不应逐条重复说明")
+            "榜单刷新失败提示应在列表顶部")
+        assertEquals(1, layout.nodes.count { it.text().contains("暂时无法刷新") })
 
-        val manage = layout.text("管理热榜")
+        val manage = layout.text("平台设置")
         val manageClickable = generateSequence(manage) { it.parent }
             .first { it.config.getOrNull(SemanticsActions.OnClick) != null }
         assertTrue(manageClickable.boundsInRoot.height >= 48f && manageClickable.boundsInRoot.width >= 48f,
             "管理入口必须保留至少 48dp 触控目标")
         manageClickable.config[SemanticsActions.OnClick].action!!.invoke()
-        assertEquals(listOf<HotNewsPlatform?>(null), managed, "多平台失败应打开热榜管理")
+        assertEquals(listOf<HotNewsPlatform?>(HotNewsPlatform.HACKER_NEWS), managed)
 
         // Opening a story still works and never triggers management.
         generateSequence(firstStory) { it.parent }
@@ -470,6 +493,161 @@ class HotNewsLayoutTest {
     }
 
     @Test
+    fun returningToTheSameRankingEntryKeepsTheChoiceButANewModelOpensTheRanking() = runBlocking {
+        withMockHotNews { service, _, _ ->
+            val key = HotNewsPlatform.HACKER_NEWS.key
+            val model = newsModel(service)
+            model.openInitialHotNewsRanking(key)
+            withTimeout(5_000) { model.state.first { it.selectedHotNewsPlatform == HotNewsPlatform.HACKER_NEWS } }
+
+            model.selectHotNewsPlatform(null)
+            model.search("保留搜索")
+            model.openInitialHotNewsRanking(key)
+            assertNull(model.state.value.selectedHotNewsPlatform)
+            assertNull(model.state.value.pendingHotNewsPlatform)
+            assertEquals("保留搜索", model.state.value.searchQuery)
+
+            val restored = newsModel(service)
+            assertEquals(UnifiedNewsSourceSelection.Summary, restored.state.value.sourceSelection)
+            restored.openInitialHotNewsRanking(key)
+            val selected = withTimeout(5_000) {
+                restored.state.first { it.selectedHotNewsPlatform == HotNewsPlatform.HACKER_NEWS }
+            }
+            assertEquals(UnifiedNewsSourceSelection.Hotlists, selected.sourceSelection)
+        }
+    }
+
+    @Test
+    fun allDisabledManagementEntryCanEnableTheSourceInPlace() = runBlocking {
+        withMockHotNews(enabled = false) { service, client, requests ->
+            val model = newsModel(service)
+            model.selectHotNewsSource()
+            var openManagement = 0
+            val disabled = render(height = 800) {
+                HotNewsContent(model.state.value, model, isActive = false, onOpenSourceSettings = {
+                    assertNull(it)
+                    openManagement++
+                })
+            }
+            disabled.text("所有热榜来源已关闭")
+            disabled.text("管理热榜").click()
+            assertEquals(1, openManagement)
+            assertEquals(0, requests.get())
+
+            GlobalContext.get().get<I18nService>().loadTranslationBundle("zh", File("src/main/assets/i18n/zh.txt").readText())
+            val settingsModel = contentSourcesModel(service, client)
+            val management = render(height = 800) {
+                ContentSourcesSettingsScreen(onBack = {}, hotlistsFirst = true, viewModel = settingsModel)
+            }
+            management.text("热榜")
+            management.nodes.single { it.contentDescription() == HotNewsPlatform.HACKER_NEWS.hotListTitle }.click()
+            withTimeout(5_000) {
+                model.state.first { it.hotNewsBoards.any { board -> board.platform == HotNewsPlatform.HACKER_NEWS } }
+            }
+            assertTrue(service.preferences.value.source(HotNewsPlatform.HACKER_NEWS).enabled)
+            model.refreshHotNews()
+            val reopened = withTimeout(5_000) {
+                model.state.first { it.hotNewsBoards.any { board -> board.items.isNotEmpty() } }
+            }
+            render(height = 800) { HotNewsContent(reopened, model, isActive = false) }.text("恢复后的榜单")
+        }
+    }
+
+    @Test
+    fun aNetworkFailureCanRetryInPlaceAndShowTheRecoveredRanking() = runBlocking {
+        withMockHotNews(failFirstFetch = true) { service, _, requests ->
+            val model = newsModel(service)
+            model.openInitialHotNewsRanking(HotNewsPlatform.HACKER_NEWS.key)
+            val failed = withTimeout(5_000) {
+                model.state.first { state ->
+                    state.selectedHotNewsPlatform == HotNewsPlatform.HACKER_NEWS &&
+                        state.hotNewsBoards.any { it.error == HotNewsError.FETCH_FAILED && !it.refreshing }
+                }
+            }
+            var managementOpened = false
+            val failurePage = render(height = 800) {
+                HotNewsContent(failed, model, isActive = false, onOpenSourceSettings = { managementOpened = true })
+            }
+            failurePage.text("Hacker News · 暂未获取榜单，请检查网络或来源")
+            failurePage.text("重试").click()
+            val recovered = withTimeout(5_000) {
+                model.state.first { state ->
+                    state.hotNewsBoards.any { it.items.isNotEmpty() && !it.refreshing }
+                }
+            }
+            assertFalse(managementOpened)
+            assertEquals(2, requests.get())
+            assertEquals(HotNewsPlatform.HACKER_NEWS, recovered.selectedHotNewsPlatform)
+            assertNull(recovered.hotNewsBoards.single().error)
+            val recoveredPage = render(height = 800) { HotNewsContent(recovered, model, isActive = false) }
+            recoveredPage.text("恢复后的榜单")
+            assertFalse(recoveredPage.nodes.any { it.text() == "重试" })
+        }
+    }
+
+    private suspend fun withMockHotNews(
+        enabled: Boolean = true,
+        failFirstFetch: Boolean = false,
+        block: suspend (HotNewsService, HotNewsClient, AtomicInteger) -> Unit,
+    ) {
+        val requests = AtomicInteger()
+        HttpClient(MockEngine {
+            val firstFetch = requests.incrementAndGet() == 1
+            if (firstFetch && failFirstFetch) respond("", HttpStatusCode.ServiceUnavailable)
+            else respond("""<rss version="2.0"><channel><item><title>恢复后的榜单</title>
+                <link>https://feed.example/story</link></item></channel></rss>""")
+        }).use { http ->
+            val client = HotNewsClient(http)
+            val settings = SettingRepository(db).apply { upsert("hot_news.sources.v1", "{}") }
+            val service = HotNewsService(client, HotNewsStore(settings), { error("Chinese RSS needs no AI") })
+            service.configure(HotNewsPlatform.HACKER_NEWS, enabled, "https://feed.example/hn.rss")
+            block(service, client, requests)
+        }
+    }
+
+    private fun newsModel(service: HotNewsService): UnifiedNewsViewModel {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val articles = ArticleRepository(db)
+        val tasks = AsyncTaskRepository(db)
+        return UnifiedNewsViewModel(
+            summaryRepo = UnifiedNewsSummaryRepository(db),
+            settingRepo = SettingRepository(db),
+            asyncTaskRepo = tasks,
+            asyncTaskScheduler = AsyncTaskScheduler(context),
+            remoteNewsService = lazy { error("No remote news in a hot-list test") },
+            remoteNewsSourceRepo = RemoteNewsSourceRepository(db),
+            externalFavoriteSourceRepo = ExternalFavoriteSourceRepository(db),
+            articleRepo = articles,
+            remoteArticleSyncRepo = RemoteArticleSyncRepository(db),
+            remoteArticleSyncService = lazy { error("No remote sync in a hot-list test") },
+            remoteArticleFavoriteService = RemoteArticleFavoriteService(articles),
+            postProcessingScheduler = ArticlePostProcessingScheduler(context, tasks),
+            hotNews = lazyOf(service),
+            webpageParser = lazy { error("No detail load in a hot-list test") },
+            newsArticleQueue = lazy { error("No article queue in a hot-list test") },
+        ).also { models += it }
+    }
+
+    private fun contentSourcesModel(service: HotNewsService, client: HotNewsClient): ContentSourcesSettingsViewModel {
+        val favorites = ExternalFavoriteSourceRepository(db)
+        val news = RemoteNewsSourceRepository(db)
+        val links = ContentSourceLinkRepository(db)
+        return ContentSourcesSettingsViewModel(
+            favoriteSourceRepo = favorites,
+            favoriteItemRepo = ExternalFavoriteItemRepository(db),
+            remoteNewsSourceRepo = news,
+            remoteArticleRepo = RemoteArticleSyncRepository(db),
+            linkRepo = links,
+            linkService = ContentSourceLinkService(links),
+            removalService = ContentSourceRemovalService(db, favorites, news, links),
+            historyRepo = RemoteFeedHistoryRepository(db),
+            hotNewsService = service,
+            hotNewsClient = client,
+            ioDispatcher = Dispatchers.Unconfined,
+        ).also { models += it }
+    }
+
+    @Test
     fun platformAndRankHaveARealGapInsteadOfAnEmbeddedSpace() {
         val layout = render {
             HotNewsDetailTopBar("Hacker News", 3, true, false, {}, {}, false, true, {})
@@ -574,3 +752,8 @@ private fun SemanticsNode.text(): String =
 
 private fun SemanticsNode.contentDescription(): String =
     config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString("").orEmpty()
+
+private fun SemanticsNode.click() {
+    val action = generateSequence(this) { it.parent }.firstNotNullOf { it.config.getOrNull(SemanticsActions.OnClick) }
+    assertTrue(action.action!!.invoke())
+}

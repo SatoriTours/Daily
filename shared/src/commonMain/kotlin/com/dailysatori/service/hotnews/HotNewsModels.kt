@@ -16,7 +16,7 @@ enum class HotNewsPlatform(
     val supportsOfficialRanking: Boolean = false,
 ) {
     GITHUB("github", "GitHub", "https://github.com/trending?since=daily", supportsOfficialRanking = true),
-    HACKER_NEWS("hackernews", "Hacker News", "https://news.ycombinator.com/", "https://rsshub.app/hackernews/index"),
+    HACKER_NEWS("hackernews", "Hacker News", "https://news.ycombinator.com/", "https://news.ycombinator.com/rss"),
     X("x", "X", "https://x.com/explore"),
     XIAOHONGSHU("xiaohongshu", "小红书", "https://www.xiaohongshu.com/explore"),
     TOUTIAO("toutiao", "今日头条", "https://www.toutiao.com/", "https://rsshub.app/toutiao/channel/news_hot"),
@@ -57,7 +57,12 @@ data class HotNewsItem(
 @Serializable
 enum class HotNewsError {
     FETCH_FAILED, FEED_NOT_CONFIGURED, AI_NOT_CONFIGURED, TRANSLATION_FAILED, TRANSLATION_NETWORK_FAILED,
-    X_AUTH_REQUIRED, X_ACCESS_DENIED, X_QUOTA_EXCEEDED, X_RATE_LIMITED,
+    X_AUTH_REQUIRED, X_ACCESS_DENIED, X_QUOTA_EXCEEDED, X_RATE_LIMITED;
+
+    val isSourceFailure: Boolean get() = when (this) {
+        FETCH_FAILED, FEED_NOT_CONFIGURED, X_AUTH_REQUIRED, X_ACCESS_DENIED, X_QUOTA_EXCEEDED, X_RATE_LIMITED -> true
+        AI_NOT_CONFIGURED, TRANSLATION_FAILED, TRANSLATION_NETWORK_FAILED -> false
+    }
 }
 
 @Serializable

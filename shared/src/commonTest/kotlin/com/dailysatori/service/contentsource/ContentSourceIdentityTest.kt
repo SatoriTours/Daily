@@ -196,6 +196,34 @@ class ContentSourceIdentityTest {
     }
 
     @Test
+    fun xRssListDistinguishesLegacyRestoreAndFailureFromTrueReconnectAndPause() = withEnvironment { env ->
+        val privateAddress = "https://feed.example.com/x?token=fixture"
+        val sourceId = env.sources.save(
+            provider = "x", displayName = "X 收藏", accountId = "x-test", accountName = "@tester",
+            authJson = """{"rss_url":"$privateAddress"}""", configJson = """{"transport":"rss"}""",
+            status = "auth_check_required",
+        )
+        env.addFavoriteItems(sourceId, listOf("https://x.com/tester/status/1"))
+        fun row() = env.registry.load().single()
+        assertEquals(ContentSourceRegistry.STATUS_NEVER_SYNCED, row().statusKey)
+        assertFalse(row().needsAttention)
+        assertEquals(1L, row().itemCount)
+        assertFalse(row().toString().contains(privateAddress))
+
+        env.sources.markSyncFailed(sourceId, "auth_failed", "旧的 RSS 访问错误", "auth_required")
+        assertEquals(ContentSourceRegistry.STATUS_FAILING, row().statusKey)
+        assertTrue(row().needsAttention)
+
+        env.sources.markSyncFailed(sourceId, "rss_auth_failed", "订阅入口拒绝访问", "auth_required")
+        assertEquals(ContentSourceRegistry.STATUS_NEEDS_AUTH, row().statusKey)
+        assertTrue(row().needsAttention)
+
+        env.sources.markPaused(sourceId)
+        assertEquals(ContentSourceRegistry.STATUS_PAUSED, row().statusKey)
+        assertFalse(row().needsAttention)
+    }
+
+    @Test
     fun linkedPullingSideIsTheOnlyOneThatSyncs() {
         withEnvironment { env ->
             val account = env.saveXAccount("x-@alice", "@alice")

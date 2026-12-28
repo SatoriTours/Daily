@@ -1376,6 +1376,63 @@ class XFavoritesRssTransportTest {
     }
 
     @Test
+    fun rssPageAccessFailureKeepsProgressAndDoesNotBlockTheSubscriptionAsUnconnected() = runBlocking {
+        val fixture = RssFixture { "" }
+        try {
+            val next = pageUrl(2)
+            fixture.pageBodies[FEED_URL] = pagedFeed(listOf("411"), next = next)
+            fixture.pageStatuses[next] = HttpStatusCode.Forbidden
+            val sourceId = rssSource(fixture)
+            fixture.sources.markSyncSucceeded(sourceId, itemsSeen = 4448, pagesSeen = 23)
+
+            val error = assertFailsWith<XFavoritesRssAccessException> { fixture.sync(sourceId) }
+            assertFalse(error.entryDocument)
+            val failed = fixture.sources.getById(sourceId)!!
+            assertEquals("failed", failed.status)
+            assertEquals("rss_page_access_denied", failed.last_error_code)
+            assertEquals(1L, fixture.items.countBySource(sourceId))
+            assertFalse(failed.last_error.contains(FEED_URL))
+            assertFalse(failed.last_error.contains(next))
+            assertFalse(failed.config_json.contains(next))
+
+            // A stored failure from before entry and page errors were distinguished is retryable.
+            fixture.sources.markSyncFailed(sourceId, "auth_failed", "旧的 RSS 访问错误", "auth_required")
+            assertEquals("failed", fixture.sources.getById(sourceId)!!.effectiveFavoriteSyncStatus())
+            fixture.pageStatuses.remove(next)
+            fixture.pageBodies[next] = pagedFeed(listOf("412"), next = null)
+            fixture.sync(sourceId)
+            assertEquals("idle", fixture.sources.getById(sourceId)!!.status)
+            assertEquals(2L, fixture.items.countBySource(sourceId))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun deniedRssEntryNeedsItsOwnCredentialsEvenAfterLocalWorkOrRestore() = runBlocking {
+        val fixture = RssFixture(status = HttpStatusCode.Unauthorized) { "" }
+        try {
+            val sourceId = rssSource(fixture)
+            val error = assertFailsWith<XFavoritesRssAccessException> { fixture.sync(sourceId) }
+            assertTrue(error.entryDocument)
+            val failed = fixture.sources.getById(sourceId)!!
+            assertEquals("auth_required", failed.status)
+            assertEquals("rss_auth_failed", failed.last_error_code)
+            assertFalse(failed.last_error.contains(FEED_URL))
+
+            fixture.syncService.syncSource(sourceId, FavoriteSyncMode.retry_failed)
+            fixture.sources.markAuthCheckRequiredAfterRestore()
+            assertEquals(failed, fixture.sources.getById(sourceId))
+            assertEquals(listOf(FEED_URL), fixture.requestUrls)
+
+            fixture.sources.markSyncFailed(sourceId, "auth_failed", "旧的 RSS 访问错误", "auth_required")
+            assertEquals("auth_required", fixture.sources.getById(sourceId)!!.effectiveFavoriteSyncStatus())
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun anAutomaticRunKeepsTheSmallBudgetInsteadOfWalkingTheWholeChain() = runBlocking {
         val fixture = RssFixture { "" }
         try {

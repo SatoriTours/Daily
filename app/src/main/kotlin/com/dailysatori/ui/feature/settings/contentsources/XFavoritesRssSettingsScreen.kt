@@ -68,10 +68,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dailysatori.core.diagnostics.performanceContent
 import com.dailysatori.service.contentsource.ContentTransportMode
+import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.datetime.Clock
 import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
 
 @Composable
@@ -84,6 +86,7 @@ fun XFavoritesRssSettingsScreen(
     ),
 ) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
+    val i18n: I18nService = koinInject()
 
     LaunchedEffect(state.previewSummary?.expiresAt) {
         val expiresAt = state.previewSummary?.expiresAt ?: return@LaunchedEffect
@@ -128,6 +131,7 @@ fun XFavoritesRssSettingsScreen(
         onClearDraft = viewModel::clearSession,
         onSync = viewModel::syncNow,
         onCancelSync = viewModel::cancelSync,
+        syncStatusText = xFavoritesSyncStatusText(state, i18n::t),
     )
 }
 
@@ -144,6 +148,7 @@ internal fun XFavoritesRssSettingsContent(
     onClearDraft: () -> Unit = {},
     onSync: () -> Unit = {},
     onCancelSync: () -> Unit = {},
+    syncStatusText: String = xFavoritesSyncStatusText(state),
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var confirmApiSwitch by remember { mutableStateOf(false) }
@@ -241,6 +246,7 @@ internal fun XFavoritesRssSettingsContent(
                 if (state.sourceId != null) {
                     XFavoritesSyncSection(
                         state = state,
+                        statusText = syncStatusText,
                         onSync = onSync,
                         onCancelSync = onCancelSync,
                     )
@@ -355,11 +361,7 @@ internal fun XFavoritesRssSettingsContent(
                     } else null,
                     placeholder = {
                         Text(
-                            text = if (state.isAlreadyRss) {
-                                "已配置私有 RSS，输入新地址可测试并替换"
-                            } else {
-                                "粘贴私有 X 收藏 RSS 的 HTTPS 地址"
-                            },
+                            text = "粘贴私有 X 收藏 RSS 的 HTTPS 地址",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -410,6 +412,7 @@ internal fun XFavoritesRssSettingsContent(
 @Composable
 private fun XFavoritesSyncSection(
     state: XFavoritesRssSettingsState,
+    statusText: String,
     onSync: () -> Unit,
     onCancelSync: () -> Unit,
 ) {
@@ -439,7 +442,7 @@ private fun XFavoritesSyncSection(
             }
         }
         Text(
-            text = xFavoritesSyncStatusText(state),
+            text = statusText,
             style = MaterialTheme.typography.bodySmall,
             color = if (state.syncErrorMessage != null || state.cancelError != null) {
                 MaterialTheme.colorScheme.error
@@ -448,7 +451,7 @@ private fun XFavoritesSyncSection(
             },
         )
         // The draft address is never synced, so say it plainly instead of letting the button imply it.
-        if (!active && state.urlInput.isNotBlank() && state.previewSummary == null) {
+        if (!active && state.isUrlDraft && state.previewSummary == null) {
             Text(
                 text = "未测试的新地址不会参与同步，同步仍使用已保存的订阅",
                 style = MaterialTheme.typography.bodySmall,

@@ -1921,7 +1921,7 @@ news_sources:
   invalid_url: "Enter a complete HTTP(S) URL without a username or password."
   defaults: "Restore default URL"
   feed_required: "Configure an RSS URL in platform settings first."
-  all_disabled: "No feeds are enabled. Enable them in Content sources."
+  all_disabled: "No hot lists are enabled. Manage them in Content management."
   subscription: "RSS feed · Feed order"
 article_ai:
   translate: "Translate article"
@@ -2019,6 +2019,7 @@ remote_news_settings:
 diary:
   media_import_failed: "Failed to import media. Please try again."
 content_sources:
+  hotlists: "Hot lists"
   title: "Content sources"
   add: "Add source"
   group_accounts: "Accounts"
@@ -2118,6 +2119,8 @@ content_sources:
   news_api_window_hint: "The API transport reads only the last %s pages of %s items; older history depends on what the subscription itself offers."
   gh_rss_url_label: "GitHub Stars subscription address"
   gh_rss_url_hint: "HTTPS address; put the token in the URL or in the field below"
+  x_rss_entry_access_denied: "Can’t access the RSS subscription. Check the saved address and access credentials."
+  x_rss_page_access_denied: "A later RSS page denied access. Your synced bookmarks and progress are saved."
   gh_rss_token_label: "Subscription token (optional)"
   gh_rss_preview: "Preview subscription"
   gh_rss_reading: "Reading…"

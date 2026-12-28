@@ -145,7 +145,7 @@ class XFavoritesRssCreateViewModelTest {
             // claims a sync already happened.
             val saved = withTimeout(5_000L) { vm.state.first { it.sourceId != null && it.isSourceLoaded } }
             assertNull(saved.pendingCompletion)
-            assertEquals("", saved.urlInput)
+            assertEquals(secretUrl, saved.urlInput)
             assertFalse(xFavoritesSyncStatusText(saved).contains("已同步"))
             assertFalse(xFavoritesSyncStatusText(saved).contains("new-secret-888"))
             assertFalse(xFavoritesSyncStatusText(saved).contains("rss.example.test"))

@@ -67,9 +67,10 @@ class HotNewsXNavigationChainTest {
                     composeRule.onNodeWithText("X 热点").assertIsDisplayed()
                     composeRule.onNodeWithText("RSS / Atom 完整地址").assertIsDisplayed()
                     composeRule.onNodeWithText("平台 RSS").assertDoesNotExist()
-                    composeRule.runOnIdle { model.closeEditor() }
+                    composeRule.runOnIdle { assertEquals(0, backCount) }
+                    composeRule.onNodeWithContentDescription("返回").performClick()
                     composeRule.waitForIdle()
-                    composeRule.runOnIdle { assertTrue(backCount >= 1) }
+                    composeRule.runOnIdle { assertEquals(1, backCount) }
                 } finally {
                     model.viewModelScope.cancel()
                 }
@@ -77,14 +78,14 @@ class HotNewsXNavigationChainTest {
         }
     }
 
-    @Test fun productionNewsShortcutsUseContentManagementRouteWithOrWithoutPlatformKey() {
+    @Test fun productionNewsShortcutsOpenTheHotListGroupInContentManagement() {
         val navHost = File("src/main/kotlin/com/dailysatori/core/navigation/NavHost.kt").readText()
         val hotNewsContent = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/HotNewsContent.kt").readText()
         val homeScreen = File("src/main/kotlin/com/dailysatori/ui/feature/home/HomeScreen.kt").readText()
 
         assertTrue(
             navHost.contains(
-                "onOpenHotNewsSettings = { platformKey -> navController.navigate(HotNewsSettingsRoute(platform = platformKey)) }",
+                "onOpenHotNewsSettings = { navController.navigate(HotNewsSettingsRoute(hotlistsFirst = true)) }",
             ),
             "the reading page opens the single content management route for any platform key",
         )
@@ -92,7 +93,7 @@ class HotNewsXNavigationChainTest {
             .substringBefore("measuredDestination<")
         assertTrue(route.contains("ContentSourcesSettingsScreen("))
         assertFalse(route.contains("HotNewsSettingsScreen("))
-        assertTrue(route.contains("initialPlatformKey = route.platform"))
+        assertTrue(route.contains("hotlistsFirst = route.hotlistsFirst"))
         assertFalse(hotNewsContent.contains("HotNewsSettingsScreen("))
         assertEquals(2, Regex("""onOpenHotNewsSettings\s*=""").findAll(homeScreen).count())
     }

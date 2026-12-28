@@ -180,6 +180,7 @@ class UnifiedNewsViewModel(
     private var detailRequestToken: Long = 0L
     private val hotNewsRetryJobs = mutableMapOf<HotNewsPlatform, Job>()
     private var hotNewsObservation: Job? = null
+    private var openedHotNewsRankingKey: String? = null
     private var startupContentReported = false
     private val startupArticlesReported = AtomicBoolean()
     private var observersStarted = false
@@ -268,14 +269,21 @@ class UnifiedNewsViewModel(
         }
     }
 
+    internal fun openInitialHotNewsRanking(platformKey: String) {
+        if (openedHotNewsRankingKey == platformKey) return
+        openedHotNewsRankingKey = platformKey
+        selectHotNewsSource(platformKey)
+    }
+
     fun selectHotNewsSource(platformKey: String? = null) {
-        observeHotNews()
         val requested = platformKey?.let { key -> HotNewsPlatform.entries.firstOrNull { it.key == key } }
-        _state.update {
-            it.withUnifiedNewsSourceArticleRequestInvalidated().copy(
+        _state.update { current ->
+            val available = requested?.takeIf { platform -> current.hotNewsBoards.any { it.platform == platform } }
+            current.withUnifiedNewsSourceArticleRequestInvalidated().copy(
                 sourceSelection = UnifiedNewsSourceSelection.Hotlists,
                 searchQuery = "",
-                pendingHotNewsPlatform = requested,
+                selectedHotNewsPlatform = available ?: current.selectedHotNewsPlatform,
+                pendingHotNewsPlatform = requested.takeIf { available == null },
             )
         }
         refreshHotNews()
@@ -284,7 +292,7 @@ class UnifiedNewsViewModel(
     fun selectHotNewsPlatform(platform: HotNewsPlatform?) {
         _state.update { current ->
             val resolved = platform?.takeIf { target -> current.hotNewsBoards.any { it.platform == target } }
-            current.copy(selectedHotNewsPlatform = resolved)
+            current.copy(selectedHotNewsPlatform = resolved, pendingHotNewsPlatform = null)
         }
     }
 

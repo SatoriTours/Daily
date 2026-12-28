@@ -129,9 +129,10 @@ class FavoriteSyncService(
         } else basePolicy
         var result = SyncRunResult(itemsSeen = 0, pagesSeen = 0, changedItems = 0, historyComplete = false)
 
-        sourceRepo.markSyncStarted(sourceId, mode.name)
+        val updatesSyncState = !xRss || policy.shouldFetch
+        if (updatesSyncState) sourceRepo.markSyncStarted(sourceId, mode.name)
         try {
-            if (policy.shouldFetch) {
+            if (policy.shouldFetch && !xRss) {
                 refreshSourceAuth(sourceId, connector)
             }
 
@@ -172,7 +173,7 @@ class FavoriteSyncService(
 
             if (!ownership.isCurrent(owner)) return
             runLocalWork(sourceId, policy, result, taskId, deferOrganization, onProgress, xRss)
-            ownership.write(owner, "favorites.finish") {
+            if (updatesSyncState) ownership.write(owner, "favorites.finish") {
                 persistLastResult(sourceId, result, mode)
                 sourceRepo.markSyncSucceeded(
                     id = sourceId,
@@ -187,12 +188,13 @@ class FavoriteSyncService(
             // Cancellation always propagates. Only the expected loss of ownership is swallowed; a real
             // storage failure is not hidden. A cancelled run never writes a status for a new source.
             try {
-                ownership.write(owner, "favorites.cancel") { sourceRepo.markSyncCancelled(sourceId) }
+                if (updatesSyncState) ownership.write(owner, "favorites.cancel") { sourceRepo.markSyncCancelled(sourceId) }
             } catch (_: SyncOwnership.Lost) {
                 // The source changed; the cancellation still belongs to the caller's coroutine.
             }
             throw error
         } catch (error: Exception) {
+            if (!updatesSyncState) throw error
             // A 401/429 of an old configuration neither writes the new source's health nor reaches the
             // task layer as this source's failure: the run ends with the ownership loss instead.
             try {
@@ -638,7 +640,7 @@ class FavoriteSyncService(
             ?.coerceIn(1, capabilities.maxItemsPerRun.coerceAtLeast(1))
             ?: capabilities.maxItemsPerRun.coerceAtLeast(1)
         val entryUrl = xFavoritesRssSubscription(sourceRepo.getById(sourceId)?.auth_json.orEmpty())?.url
-            ?: throw FavoriteAuthException(401, "X 收藏 RSS 订阅地址缺失，请重新配置")
+            ?: throw XFavoritesRssAccessException(entryDocument = true)
         val walk = PrivateRssWalk(
             reader = { document ->
                 // No document is requested once this run no longer owns the source.
@@ -785,6 +787,7 @@ class FavoriteSyncService(
 
     private fun Throwable.syncFailureStatus(): ExternalSourceStatus = when (this) {
         is FavoriteRssRequiredException -> ExternalSourceStatus.rss_required
+        is XFavoritesRssAccessException -> if (entryDocument) ExternalSourceStatus.auth_required else ExternalSourceStatus.failed
         is FavoriteAuthException -> ExternalSourceStatus.auth_required
         is FavoriteRateLimitException -> ExternalSourceStatus.rate_limited
         else -> ExternalSourceStatus.failed
@@ -792,6 +795,7 @@ class FavoriteSyncService(
 
     private fun Throwable.syncFailureCode(): String = when (this) {
         is FavoriteRssRequiredException -> "rss_required"
+        is XFavoritesRssAccessException -> code
         is FavoriteAuthException -> "auth_failed"
         is FavoriteRateLimitException -> "rate_limited"
         is FavoriteProviderException -> "provider_${statusCode}"

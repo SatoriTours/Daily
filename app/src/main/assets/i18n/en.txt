@@ -1738,7 +1738,7 @@ news_sources.save_failed	Could not save. Please retry.
 news_sources.invalid_url	Enter a complete HTTP(S) URL without a username or password.
 news_sources.defaults	Restore default URL
 news_sources.feed_required	Configure an RSS URL in platform settings first.
-news_sources.all_disabled	No feeds are enabled. Enable them in Content sources.
+news_sources.all_disabled	No hot lists are enabled. Manage them in Content management.
 news_sources.subscription	RSS feed · Feed order
 article_ai.processing	Processing
 article_ai.translate	Translate article
@@ -1831,6 +1831,7 @@ remote_news_settings.empty_title	No remote news sources
 remote_news_settings.empty_subtitle	Tap the top-right button to add a remote news source
 remote_news_settings.add_action	Add remote news
 diary.media_import_failed	Failed to import media. Please try again.
+content_sources.hotlists	Hot lists
 content_sources.title	Content management
 content_sources.add	Add source
 content_sources.group_hot	Hot lists
@@ -1929,6 +1930,8 @@ content_sources.news_transport_hint_api	Enter the remote news base URL and token
 content_sources.news_api_window_hint	The API transport reads only the last %s pages of %s items; older history depends on what the subscription itself offers.
 content_sources.gh_rss_url_label	GitHub Stars subscription address
 content_sources.gh_rss_url_hint	HTTPS address; put the token in the URL or in the field below
+content_sources.x_rss_entry_access_denied	Can’t access the RSS subscription. Check the saved address and access credentials.
+content_sources.x_rss_page_access_denied	A later RSS page denied access. Your synced bookmarks and progress are saved.
 content_sources.gh_rss_token_label	Subscription token (optional)
 content_sources.gh_rss_preview	Preview subscription
 content_sources.gh_rss_reading	Reading…

@@ -68,18 +68,46 @@ class HotNewsRssOnlyTest {
     }
 
     @Test
-    fun aFreshInstallHasNoAddedPlatformAndNothingIsFetched() = runBlocking {
+    fun firstUseEnablesPublicSourcesAndKeepsDisableAndRemovalAcrossRestarts() = runBlocking {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             DailySatoriDatabase.Schema.create(driver)
             val db = DailySatoriDatabase(driver)
-            val store = HotNewsStore(SettingRepository(db))
+            val settings = SettingRepository(db)
+            val store = HotNewsStore(settings)
+            val initial = store.preferences.value
+            assertEquals(setOf("github", "ithome", "chinanews", "hackernews"), initial.sources.keys)
+            assertTrue(initial.sources.values.all { it.enabled })
+            assertTrue(initial.source(HotNewsPlatform.GITHUB).usesOfficialRanking(HotNewsPlatform.GITHUB))
+            assertTrue(initial.sources.filterKeys { it != "github" }.values.all { it.feedUrl.startsWith("https://") })
+            assertFalse(initial.source(HotNewsPlatform.X).enabled)
 
-            assertTrue(store.preferences.value.sources.isEmpty(), "no platform is added by default")
-            assertTrue(store.preferences.value.addedPlatforms(HotNewsPlatform.entries).isEmpty())
-            HotNewsPlatform.entries.forEach { platform ->
-                assertFalse(store.preferences.value.source(platform).enabled, platform.key + " is never enabled by default")
-                assertTrue(store.preferences.value.source(platform).feedUrl.isBlank(), platform.key + " implies no address")
-            }
+            store.configure(HotNewsPlatform.GITHUB, false, "", mode = HOT_NEWS_MODE_OFFICIAL)
+            store.remove(HotNewsPlatform.IT_HOME)
+            val restarted = HotNewsStore(settings)
+            assertFalse(restarted.preferences.value.source(HotNewsPlatform.GITHUB).enabled)
+            assertFalse(restarted.preferences.value.isAdded(HotNewsPlatform.IT_HOME))
+            assertTrue("ithome" in restarted.preferences.value.retiredGenerations)
+            restarted.configure(HotNewsPlatform.GITHUB, true, "", mode = HOT_NEWS_MODE_OFFICIAL)
+            assertTrue(HotNewsStore(settings).preferences.value.source(HotNewsPlatform.GITHUB).enabled)
+        }
+    }
+
+    @Test
+    fun existingConfigIsNeverSeededOverEvenWhenEmpty() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val settings = SettingRepository(DailySatoriDatabase(driver))
+            val configured = """{"sources":{"github":{"enabled":false,"feedUrl":"https://feed.example/gh","name":"Mine"}},"retiredGenerations":{"ithome":7}}"""
+            settings.upsert(HotNewsStore.SOURCES_KEY, configured)
+            val restored = HotNewsStore(settings).preferences.value
+            assertEquals(setOf("github"), restored.sources.keys)
+            assertEquals(HotNewsSourceConfig(false, "https://feed.example/gh", name = "Mine"),
+                restored.source(HotNewsPlatform.GITHUB))
+            assertEquals(7L, restored.retiredGenerations["ithome"])
+            assertEquals(configured, settings.getLargeValue(HotNewsStore.SOURCES_KEY))
+
+            settings.upsert(HotNewsStore.SOURCES_KEY, """{"sources":{}}""")
+            assertTrue(HotNewsStore(settings).preferences.value.sources.isEmpty())
         }
     }
 

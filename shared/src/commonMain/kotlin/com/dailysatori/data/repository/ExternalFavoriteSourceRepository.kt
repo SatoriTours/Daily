@@ -341,6 +341,7 @@ class ExternalFavoriteSourceRepository(internal val db: DailySatoriDatabase) {
                 q.transaction {
                     val current = q.selectExternalFavoriteSourceById(sourceId).executeAsOneOrNull()
                         ?: return@transaction
+                    if (current.usesXRssTransport()) return@transaction
                     q.updateExternalFavoriteSource(
                         current.display_name,
                         current.account_name,

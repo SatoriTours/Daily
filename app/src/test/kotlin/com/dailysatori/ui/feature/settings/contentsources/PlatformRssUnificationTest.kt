@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 
 /**
  * The old full platform RSS list must not remain as a second management page. Every old entry,
- * including external routes with or without a platform key, lands on the single content management
+ * including the hot-list entry, lands on the single content management
  * page, and each added platform row exposes configure, enable/disable, test, rename and remove.
  */
 class PlatformRssUnificationTest {
@@ -32,11 +32,10 @@ class PlatformRssUnificationTest {
         val hotNewsRoute = navHost.substringAfter("measuredDestination<HotNewsSettingsRoute>")
             .substringBefore("measuredDestination<")
         assertTrue(hotNewsRoute.contains("ContentSourcesSettingsScreen("),
-            "HotNewsSettingsRoute, with or without a platform key, opens content management")
+            "The hot-list route opens content management")
         assertFalse(hotNewsRoute.contains("HotNewsSettingsScreen("),
             "the external route must not bypass content management through the old screen")
-        assertTrue(hotNewsRoute.contains("route.platform"),
-            "a platform key is forwarded to the shared content management page")
+        assertTrue(hotNewsRoute.contains("hotlistsFirst = route.hotlistsFirst"))
 
         val catalog = source("ui/feature/settings/SettingsCatalog.kt")
         listOf("SettingsPage.HOT_NEWS", "SettingsPage.REMOTE_NEWS", "SettingsPage.EXTERNAL_FAVORITES")
@@ -58,14 +57,12 @@ class PlatformRssUnificationTest {
     @Test
     fun platformRowMenuOffersConfigureToggleTestRenameAndRemove() {
         val screen = source("ui/feature/settings/contentsources/ContentSourcesSettingsScreen.kt")
-        listOf("content_sources.menu_configure", "content_sources.menu_enable",
-            "content_sources.menu_disable", "content_sources.menu_test", "content_sources.menu_testing",
+        listOf("content_sources.menu_configure", "content_sources.menu_test", "content_sources.menu_testing",
             "content_sources.menu_rename", "content_sources.menu_remove").forEach { key ->
             assertTrue(screen.contains(key), "platform row menu is missing $key")
         }
         assertTrue(screen.contains("content_sources.menu_updating"))
-        assertTrue(screen.contains("Icons.Default.Block"))
-        assertTrue(screen.contains("Icons.Default.Check"))
+        assertTrue(screen.contains("Switch("))
         assertTrue(screen.contains("ContentSourceBadge(ContentSourceKind.PLATFORM_FEED)"),
             "platform rows reuse the same badge as ordinary rows")
         val vm = source("ui/feature/settings/contentsources/ContentSourcesSettingsViewModel.kt")
@@ -84,8 +81,7 @@ class PlatformRssUnificationTest {
             "platform editing no longer detours through the old hot-news settings page")
         assertFalse(screen.contains("onAddPlatformSource ="),
             "adding a platform stays inside content management")
-        assertTrue(screen.contains("consumedInitialPlatformKey"),
-            "an external platform target is consumed once instead of reopening after returning")
-        assertFalse(screen.contains("LaunchedEffect(initialPlatformKey, initialPlatformAdding, initialPlatformOfficial)"))
+        assertTrue(screen.contains("onOpenPlatformSettings = { item -> openPlatformEditor("))
+        assertFalse(screen.contains("LaunchedEffect(initialPlatformKey"))
     }
 }

@@ -1,11 +1,12 @@
 package com.dailysatori.core.task
 
 import com.dailysatori.service.asynctask.AsyncTaskExecutionResult
-import com.dailysatori.service.externalfavorites.FavoriteAuthException
 import com.dailysatori.service.externalfavorites.FavoriteProviderException
 import com.dailysatori.service.externalfavorites.FavoriteRateLimitException
 import com.dailysatori.service.externalfavorites.XFavoriteAuthException
 import com.dailysatori.service.externalfavorites.XFavoriteRateLimitException
+import com.dailysatori.service.externalfavorites.XFavoritesRssAccessException
+import com.dailysatori.ui.feature.settings.contentsources.xFavoritesSyncFailureText
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -13,18 +14,26 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Behaviour of the handler's failure classification for content sources: the private RSS transport and
- * the native API share the provider-neutral base types, so both are classified the same way.
- */
 class ExternalFavoriteSyncFailureClassificationTest {
 
     @Test
     fun aValidPrivateRssAuthFailureIsPermanentAndNotRetried() {
-        val result = externalFavoriteSyncFailureResult(FavoriteAuthException(401, "RSS 授权失败"))
+        val result = externalFavoriteSyncFailureResult(XFavoritesRssAccessException(entryDocument = true))
 
         val permanent = assertNotNull(result as? AsyncTaskExecutionResult.PermanentFailure)
-        assertEquals("auth_failed", permanent.code)
+        assertEquals("rss_auth_failed", permanent.code)
+        assertTrue(xFavoritesSyncFailureText(permanent.code, isRss = true).contains("检查地址"))
+    }
+
+    @Test
+    fun deniedRssPageIsReportedAsAPageFailureAndLegacyRssDoesNotAskForOAuth() {
+        val result = externalFavoriteSyncFailureResult(XFavoritesRssAccessException(entryDocument = false))
+        val permanent = assertNotNull(result as? AsyncTaskExecutionResult.PermanentFailure)
+        assertEquals("rss_page_access_denied", permanent.code)
+        assertTrue(permanent.message.contains("后续页面"))
+        assertTrue(xFavoritesSyncFailureText(permanent.code, isRss = true).contains("后续页面拒绝访问"))
+        assertEquals("content_sources.x_rss_page_access_denied", xFavoritesSyncFailureText(permanent.code, isRss = true) { it })
+        assertEquals("同步失败，请稍后重试", xFavoritesSyncFailureText("auth_failed", isRss = true))
     }
 
     @Test

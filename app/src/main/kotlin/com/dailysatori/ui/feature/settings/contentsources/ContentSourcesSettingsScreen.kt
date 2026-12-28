@@ -13,14 +13,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,6 +52,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,7 +68,6 @@ import com.dailysatori.service.contentsource.ContentSourceKind
 import com.dailysatori.service.contentsource.ContentSourceRegistry
 import com.dailysatori.service.contentsource.ContentTransportMode
 import com.dailysatori.service.contentsource.LogicalContentSource
-import com.dailysatori.service.hotnews.HotNewsPlatform
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.ui.component.appbar.PageAction
 import com.dailysatori.ui.component.settings.SettingsActionRow
@@ -141,10 +143,8 @@ fun ContentSourcesSettingsScreen(
     onOpenNewsSource: ((Long?, String?) -> Unit)? = null,
     /** Opens the read-only ranking of one added platform, which is not the same page as its settings. */
     onOpenHotNewsRanking: ((String) -> Unit)? = null,
-    initialPlatformKey: String? = null,
+    hotlistsFirst: Boolean = false,
     startAdding: Boolean = false,
-    initialPlatformAdding: Boolean = false,
-    initialPlatformOfficial: Boolean = false,
     viewModel: ContentSourcesSettingsViewModel = koinViewModel(),
 ) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
@@ -152,7 +152,7 @@ fun ContentSourcesSettingsScreen(
     var destination by rememberSaveable {
         mutableStateOf(if (startAdding) ContentSourceDestination.ADD_SOURCE else ContentSourceDestination.LIST)
     }
-    var consumedInitialPlatformKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val listScroll = rememberScrollState()
     var platformEditorKey by rememberSaveable { mutableStateOf<String?>(null) }
     var platformEditorAdding by rememberSaveable { mutableStateOf(false) }
     var platformEditorOfficial by rememberSaveable { mutableStateOf(false) }
@@ -168,14 +168,6 @@ fun ContentSourcesSettingsScreen(
         platformEditorAdding = adding
         platformEditorOfficial = official
         destination = ContentSourceDestination.PLATFORM_EDITOR
-    }
-
-    LaunchedEffect(initialPlatformKey) {
-        val key = initialPlatformKey ?: return@LaunchedEffect
-        if (consumedInitialPlatformKey == key) return@LaunchedEffect
-        consumedInitialPlatformKey = key
-        if (HotNewsPlatform.entries.none { it.key == key }) return@LaunchedEffect
-        openPlatformEditor(key, initialPlatformAdding, initialPlatformOfficial)
     }
 
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -200,6 +192,8 @@ fun ContentSourcesSettingsScreen(
     when (destination) {
         ContentSourceDestination.LIST -> ContentSourcesListPage(
             state = state,
+            hotlistsFirst = hotlistsFirst,
+            listScroll = listScroll,
             onBack = onBack,
             onConsumeNotice = viewModel::consumeNotice,
             onAddSource = { destination = ContentSourceDestination.ADD_SOURCE },
@@ -212,8 +206,7 @@ fun ContentSourcesSettingsScreen(
             onUnlink = viewModel::unlink,
             onOpenArticleAiTasks = onOpenArticleAiTasks,
             onOpenPlatform = { item ->
-                if (item.hasFeed) onOpenHotNewsRanking?.invoke(item.platformKey)
-                else openPlatformEditor(item.platformKey, false, false)
+                onOpenHotNewsRanking?.invoke(item.platformKey)
             },
             onOpenPlatformSettings = { item -> openPlatformEditor(item.platformKey, false, false) },
             testingPlatformKey = state.testingPlatformKey,
@@ -261,6 +254,8 @@ fun ContentSourcesSettingsScreen(
 @Composable
 private fun ContentSourcesListPage(
     state: ContentSourcesSettingsState,
+    hotlistsFirst: Boolean,
+    listScroll: ScrollState,
     onBack: () -> Unit,
     onConsumeNotice: () -> Unit,
     onAddSource: () -> Unit,
@@ -314,45 +309,67 @@ private fun ContentSourcesListPage(
             modifier = modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(listScroll)
                 .padding(horizontal = Spacing.m, vertical = Spacing.m)
                 .performanceContent(),
             verticalArrangement = Arrangement.spacedBy(Spacing.l),
         ) {
-            // One flat list of the sources the user added, in reading order. Nothing appears here that
-            // the user did not add, and the page action is the only way to add one.
-            if (state.sources.isEmpty() && state.platforms.isEmpty()) {
-                ContentSourcesEmptyCard(onAddSource = onAddSource)
-            } else {
-                SettingsCard {
-                    state.sources.forEachIndexed { index, row ->
-                        ContentSourceRow(
-                            row = row,
-                            showDivider = index < state.sources.lastIndex || state.platforms.isNotEmpty(),
-                            onOpen = { openTarget(onOpen(row)) },
-                            canLink = if (row.externalSourceId != null) state.canLinkAccountRow else state.canLinkNewsRow,
-                            onStartLink = { linkingRow = row },
-                            onSetActiveSide = { side -> onSetActiveSide(row, side) },
-                            onStartUnlink = { unlinkRow = row },
-                            onRename = { renamingRow = row },
-                            onRemove = { removingRow = row },
-                        )
-                    }
-                    state.platforms.forEachIndexed { index, item ->
-                        PlatformSourceRow(
-                            item = item,
-                            showDivider = index < state.platforms.lastIndex,
-                            onOpen = { onOpenPlatform(item) },
-                            onOpenSettings = { onOpenPlatformSettings(item) },
-                            testing = testingPlatformKey == item.platformKey,
-                            toggling = togglingPlatformKey == item.platformKey,
-                            onToggleEnabled = { onTogglePlatformEnabled(item.platformKey, !item.enabled) },
-                            onTest = { onTestPlatform(item.platformKey) },
-                            onRename = { renamingPlatform = item },
-                            onRemove = { removingPlatform = item },
-                        )
+            val subscriptions: @Composable () -> Unit = {
+                if (state.sources.isNotEmpty()) {
+                    SettingsCard {
+                        state.sources.forEachIndexed { index, row ->
+                            ContentSourceRow(
+                                row = row,
+                                showDivider = index < state.sources.lastIndex,
+                                onOpen = { openTarget(onOpen(row)) },
+                                canLink = if (row.externalSourceId != null) state.canLinkAccountRow else state.canLinkNewsRow,
+                                onStartLink = { linkingRow = row },
+                                onSetActiveSide = { side -> onSetActiveSide(row, side) },
+                                onStartUnlink = { unlinkRow = row },
+                                onRename = { renamingRow = row },
+                                onRemove = { removingRow = row },
+                            )
+                        }
                     }
                 }
+            }
+            val hotlists: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    Text(
+                        i18n.t("content_sources.hotlists"),
+                        modifier = Modifier.padding(horizontal = Spacing.xs),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.platforms.isEmpty()) {
+                        ContentSourcesEmptyCard(onAddSource = onAddSource)
+                    } else {
+                        SettingsCard {
+                            state.platforms.forEachIndexed { index, item ->
+                                PlatformSourceRow(
+                                    item = item,
+                                    showDivider = index < state.platforms.lastIndex,
+                                    onOpen = { onOpenPlatform(item) },
+                                    onOpenSettings = { onOpenPlatformSettings(item) },
+                                    testing = testingPlatformKey == item.platformKey,
+                                    toggling = togglingPlatformKey == item.platformKey,
+                                    busy = testingPlatformKey != null || togglingPlatformKey != null,
+                                    onToggleEnabled = { onTogglePlatformEnabled(item.platformKey, !item.enabled) },
+                                    onTest = { onTestPlatform(item.platformKey) },
+                                    onRename = { renamingPlatform = item },
+                                    onRemove = { removingPlatform = item },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (hotlistsFirst) {
+                hotlists()
+                subscriptions()
+            } else {
+                subscriptions()
+                hotlists()
             }
 
             ContentSourceManageSection(onOpenArticleAiTasks = onOpenArticleAiTasks)
@@ -557,6 +574,7 @@ private fun PlatformSourceRow(
     onOpenSettings: () -> Unit,
     testing: Boolean,
     toggling: Boolean,
+    busy: Boolean,
     onToggleEnabled: () -> Unit,
     onTest: () -> Unit,
     onRename: () -> Unit,
@@ -572,7 +590,10 @@ private fun PlatformSourceRow(
         if (toggling) add(i18n.t("content_sources.menu_updating"))
         if (testing) add(i18n.t("content_sources.menu_testing"))
     }.joinToString(" · ")
-    Surface(onClick = onOpen, color = MaterialTheme.colorScheme.surface) {
+    Surface(
+        modifier = if (item.enabled && item.hasFeed) Modifier.clickable(onClick = onOpen) else Modifier,
+        color = MaterialTheme.colorScheme.surface,
+    ) {
         Column {
             Row(
                 modifier = Modifier
@@ -600,6 +621,12 @@ private fun PlatformSourceRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Switch(
+                    checked = item.enabled,
+                    onCheckedChange = { onToggleEnabled() },
+                    enabled = !busy && (item.hasFeed || item.enabled),
+                    modifier = Modifier.semantics { contentDescription = item.title },
+                )
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(
@@ -613,10 +640,8 @@ private fun PlatformSourceRow(
                         onDismiss = { menuExpanded = false },
                         onOpen = onOpenSettings,
                         openLabelKey = "content_sources.menu_configure",
-                        enabled = item.enabled,
                         testing = testing,
-                        toggling = toggling,
-                        onToggleEnabled = onToggleEnabled,
+                        busy = busy,
                         onTest = onTest,
                         onRename = onRename,
                         onRemove = onRemove,
@@ -850,17 +875,15 @@ private fun ContentSourceManageSection(onOpenArticleAiTasks: (() -> Unit)?) {
 }
 
 
-/** The platform overflow menu: configure, enable/disable, test, rename and removal last. */
+/** The platform overflow menu keeps configuration and source actions beside the inline switch. */
 @Composable
 private fun SourceRowMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
     openLabelKey: String = "content_sources.menu_open",
-    enabled: Boolean,
     testing: Boolean,
-    toggling: Boolean,
-    onToggleEnabled: () -> Unit,
+    busy: Boolean,
     onTest: () -> Unit,
     onRename: () -> Unit,
     onRemove: () -> Unit,
@@ -873,30 +896,9 @@ private fun SourceRowMenu(
             onClick = { onDismiss(); onOpen() },
         )
         DropdownMenuItem(
-            text = {
-                Text(
-                    i18n.t(
-                        when {
-                            toggling -> "content_sources.menu_updating"
-                            enabled -> "content_sources.menu_disable"
-                            else -> "content_sources.menu_enable"
-                        },
-                    ),
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    if (enabled) Icons.Default.Block else Icons.Default.Check,
-                    contentDescription = null,
-                )
-            },
-            enabled = !toggling && !testing,
-            onClick = { onDismiss(); onToggleEnabled() },
-        )
-        DropdownMenuItem(
             text = { Text(i18n.t(if (testing) "content_sources.menu_testing" else "content_sources.menu_test")) },
             leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null) },
-            enabled = !testing && !toggling,
+            enabled = !busy,
             onClick = { onDismiss(); onTest() },
         )
         DropdownMenuItem(

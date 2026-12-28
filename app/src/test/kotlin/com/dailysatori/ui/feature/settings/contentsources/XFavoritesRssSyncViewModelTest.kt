@@ -25,6 +25,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import java.security.MessageDigest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -271,7 +272,7 @@ class XFavoritesRssSyncViewModelTest {
                 nowMs = { 2_000_000L },
             )
             vm.awaitLoaded(sourceId)
-            assertEquals("", vm.state.value.urlInput, "The saved address must not have to be typed again")
+            assertEquals(secretUrl, vm.state.value.urlInput)
 
             vm.syncNow()
             val submitting = vm.awaitState { it.isSubmittingSync }
@@ -393,6 +394,7 @@ class XFavoritesRssSyncViewModelTest {
             val service = newService(sources, items)
             val sourceId = seedRssSource(service)
             val tasks = AsyncTaskRepository(db)
+            setLegacyRssAuthFailure(sources, sourceId, pendingUrl = "https://rss.example.test/private/page")
 
             val taskId = enqueueSyncTask(tasks, sourceId, automatic = false)
             assertTrue(tasks.claimForRun(taskId, "test-owner", 9_000_000_000_000L))
@@ -406,12 +408,46 @@ class XFavoritesRssSyncViewModelTest {
             val state = vm.awaitState { it.isSourceLoaded && it.syncWork != null }
 
             val text = xFavoritesSyncStatusText(state)
-            assertEquals("X 授权已失效，请重新授权后再同步", text)
+            assertEquals("同步失败，请稍后重试", text)
             assertFalse(text.contains(secretUrl))
             assertFalse(text.contains("secret-token-abc"))
             assertFalse(text.contains("bearer"))
             assertFalse(state.toString().contains(secretUrl))
         }
+    }
+
+    @Test
+    fun legacyEntryDenialUsesTheStoredSourceDiagnosisInTheDetail() = runVmTest {
+        val (driver, db) = newDb()
+        driver.use {
+            val sources = ExternalFavoriteSourceRepository(db)
+            val service = newService(sources, ExternalFavoriteItemRepository(db))
+            val sourceId = seedRssSource(service)
+            val tasks = AsyncTaskRepository(db)
+            setLegacyRssAuthFailure(sources, sourceId, pendingUrl = secretUrl)
+            val taskId = enqueueSyncTask(tasks, sourceId, automatic = false)
+            assertTrue(tasks.claimForRun(taskId, "test-owner", 9_000_000_000_000L))
+            tasks.finishFailure(taskId, "auth_failed", "private response for $secretUrl")
+
+            val vm = newQueueVm(sources, service, sourceId, tasks)
+            val state = vm.awaitState { it.isSourceLoaded && it.syncWork?.taskId == taskId }
+
+            assertTrue(state.rssEntryNeedsCredentials)
+            assertTrue(xFavoritesSyncStatusText(state).contains("检查地址"))
+            assertFalse(xFavoritesSyncStatusText(state).contains(secretUrl))
+            assertEquals("content_sources.x_rss_entry_access_denied", xFavoritesSyncStatusText(state) { it })
+            assertEquals("content_sources.x_rss_entry_access_denied", xFavoritesSyncStatusText(state.copy(syncWork = null)) { it })
+        }
+    }
+
+    private fun setLegacyRssAuthFailure(sources: ExternalFavoriteSourceRepository, sourceId: Long, pendingUrl: String) {
+        fun fingerprint(url: String): String = MessageDigest.getInstance("SHA-256").digest(url.encodeToByteArray())
+            .joinToString("") { "%02x".format(it) }
+        sources.updateConfigJson(
+            sourceId,
+            """{"rss_walk":{"entry":"${fingerprint(secretUrl)}","document":"${fingerprint(pendingUrl)}"}}""",
+        )
+        sources.markSyncFailed(sourceId, "auth_failed", "legacy RSS access denied", "auth_required")
     }
 
     @Test
@@ -505,7 +541,7 @@ class XFavoritesRssSyncViewModelTest {
             val vm = newQueueVm(sources, service, sourceId, tasks, sync)
             val state = vm.awaitState { it.isSourceLoaded && it.syncWork?.taskId == historyId }
 
-            assertEquals("", state.urlInput)
+            assertEquals(secretUrl, state.urlInput)
             assertTrue(state.isSyncActive)
             assertFalse(state.canSync)
             val text = xFavoritesSyncStatusText(state)
@@ -548,7 +584,7 @@ class XFavoritesRssSyncViewModelTest {
             assertNull(replaced.pendingCompletion, "Replacing the address must not navigate away")
             assertEquals(sourceId, replaced.sourceId)
             assertTrue(replaced.isAlreadyRss)
-            assertEquals("", replaced.urlInput)
+            assertEquals(replacementUrl, replaced.urlInput)
             assertNull(replaced.errorMessage)
             assertEquals("已更新 X 收藏私有 RSS，可直接同步收藏", replaced.statusMessage)
             assertEquals(replacementUrl, xFavoritesRssSubscription(sources.getById(sourceId)!!.auth_json)?.url)

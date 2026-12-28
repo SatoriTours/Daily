@@ -31,7 +31,10 @@ class HotNewsServiceTest {
                 release.await()
                 respond("""<rss version="2.0"><channel><title>榜单</title></channel></rss>""")
             }).use { http ->
-                val store = HotNewsStore(SettingRepository(DailySatoriDatabase(driver)))
+                val settings = SettingRepository(DailySatoriDatabase(driver)).apply {
+                    addHotNewsSourcesForTesting(HotNewsPlatform.V2EX)
+                }
+                val store = HotNewsStore(settings)
                 store.configure(HotNewsPlatform.V2EX, true, HotNewsPlatform.V2EX.defaultFeedUrl)
                 val service = HotNewsService(HotNewsClient(http), store, { it })
                 val owner = async { service.refreshStale(30 * 60_000L) }

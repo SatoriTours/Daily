@@ -9,10 +9,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import io.ktor.http.Url
 
-/**
- * One hot-list platform the user added. Nothing is added by default: without an entry here a platform
- * is neither listed nor fetched, and [name] is only the row label the user chose.
- */
 /** How a hot-list platform is read: a feed the user brings, or the platform's own public ranking. */
 const val HOT_NEWS_MODE_RSS = "rss"
 const val HOT_NEWS_MODE_OFFICIAL = "official"
@@ -62,10 +58,26 @@ class HotNewsStore(private val settings: SettingRepository) {
     // older file without "enabled" is read by the released rule (enabled) rather than guessed.
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val settingsMutex = Mutex()
-    private val mutablePreferences = MutableStateFlow(settings.getLargeValue(SOURCES_KEY)?.let {
-        runCatching { json.decodeFromString<HotNewsSourcePreferences>(it) }.getOrNull()
-    } ?: HotNewsSourcePreferences())
+    private val mutablePreferences = MutableStateFlow(loadPreferences())
     val preferences = mutablePreferences.asStateFlow()
+
+    private fun loadPreferences(): HotNewsSourcePreferences = settings.transaction {
+        val stored = settings.getLargeValue(SOURCES_KEY)
+        if (stored != null) {
+            return@transaction runCatching { json.decodeFromString<HotNewsSourcePreferences>(stored) }
+                .getOrElse { HotNewsSourcePreferences() }
+        }
+        val defaults = HotNewsSourcePreferences(
+            sources = mapOf(
+                HotNewsPlatform.GITHUB.key to HotNewsSourceConfig(mode = HOT_NEWS_MODE_OFFICIAL, version = 1),
+                HotNewsPlatform.IT_HOME.key to HotNewsSourceConfig(feedUrl = HotNewsPlatform.IT_HOME.defaultFeedUrl, version = 1),
+                HotNewsPlatform.CHINA_NEWS.key to HotNewsSourceConfig(feedUrl = HotNewsPlatform.CHINA_NEWS.defaultFeedUrl, version = 1),
+                HotNewsPlatform.HACKER_NEWS.key to HotNewsSourceConfig(feedUrl = HotNewsPlatform.HACKER_NEWS.defaultFeedUrl, version = 1),
+            ),
+        )
+        settings.upsert(SOURCES_KEY, json.encodeToString(defaults))
+        defaults
+    }
 
     suspend fun configure(
         platform: HotNewsPlatform,

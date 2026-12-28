@@ -2,6 +2,7 @@ package com.dailysatori.ui.feature.settings.contentsources
 
 import com.dailysatori.service.contentsource.ContentSourceRegistry
 import com.dailysatori.service.hotnews.HotNewsBoard
+import com.dailysatori.service.hotnews.HotNewsError
 import com.dailysatori.service.hotnews.HotNewsItem
 import com.dailysatori.service.hotnews.HotNewsPlatform
 import com.dailysatori.service.hotnews.HotNewsSourceConfig
@@ -116,5 +117,25 @@ class PlatformSourceRowsTest {
             boards = listOf(board),
         )
         assertEquals(1L, rows.single().itemCount)
+    }
+
+    @Test
+    fun onlySourceErrorsMarkAConfiguredPlatformAsFailing() {
+        val platform = HotNewsPlatform.HACKER_NEWS
+        val preferences = HotNewsSourcePreferences(
+            sources = mapOf(platform.key to HotNewsSourceConfig(feedUrl = platform.defaultFeedUrl)),
+        )
+        val items = List(30) { index ->
+            HotNewsItem("hn-$index", platform, index + 1, "Hacker News", platform.boardUrl)
+        }
+        val translationErrors = setOf(
+            HotNewsError.AI_NOT_CONFIGURED, HotNewsError.TRANSLATION_FAILED, HotNewsError.TRANSLATION_NETWORK_FAILED,
+        )
+        for (error in HotNewsError.entries) {
+            val row = platformSourceRows(listOf(platform), preferences, listOf(HotNewsBoard(platform, items, error = error))).single()
+            assertEquals(30L, row.itemCount)
+            assertEquals(ContentSourceRegistry.STATUS_ENABLED, row.statusKey)
+            assertEquals(error !in translationErrors, row.needsAttention, error.name)
+        }
     }
 }

@@ -22,6 +22,7 @@ import com.dailysatori.service.externalfavorites.GitHubStarsRssSwitchService
 import com.dailysatori.service.externalfavorites.githubAuthJson
 import com.dailysatori.service.externalfavorites.XOAuthCoordinator
 import com.dailysatori.service.externalfavorites.sourceHealth
+import com.dailysatori.service.externalfavorites.effectiveFavoriteSyncStatus
 import com.dailysatori.service.externalfavorites.usesXRssTransport
 import com.dailysatori.shared.db.Async_task
 import com.dailysatori.shared.db.External_favorite_source
@@ -743,7 +744,7 @@ class ExternalFavoritesSettingsViewModel(
             ExternalFavoriteSourceUi(
                 source = source,
                 health = sourceHealth(
-                    status = source.status,
+                    status = source.effectiveFavoriteSyncStatus(),
                     lastSuccessAt = source.last_success_at,
                     lastErrorCode = source.last_error_code,
                 ),
@@ -866,7 +867,7 @@ fun externalFavoriteManagementSummarySubtitle(): String =
     "同步会先检查最新收藏，并逐步补全较早收藏。"
 
 fun externalFavoriteShouldShowAuthCheckNotice(sources: List<ExternalFavoriteSourceUi>): Boolean =
-    sources.any { it.source.status == ExternalSourceStatus.auth_check_required.name }
+    sources.any { it.source.effectiveFavoriteSyncStatus() == ExternalSourceStatus.auth_check_required.name }
 
 fun externalFavoriteAuthCheckNoticeText(): String = "已恢复的授权需要重新连接后才能继续同步。"
 

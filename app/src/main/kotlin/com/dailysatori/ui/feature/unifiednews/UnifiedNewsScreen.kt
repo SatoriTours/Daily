@@ -90,8 +90,8 @@ private fun HotNewsScreenEntryEffects(
     isDetailOpen: Boolean,
     onDetailVisibleChange: (Boolean) -> Unit,
 ) {
-    LaunchedEffect(platformKey) {
-        if (platformKey != null) viewModel.selectHotNewsSource(platformKey)
+    LaunchedEffect(viewModel, platformKey) {
+        platformKey?.let(viewModel::openInitialHotNewsRanking)
     }
     DisposableEffect(isDetailOpen) {
         onDetailVisibleChange(isDetailOpen)
@@ -339,6 +339,7 @@ private fun UnifiedNewsSummaryPage(
                 tabs = headerTabs,
                 selectedTabIndex = displayedIndex,
                 onOpportunities = onOpportunities,
+                onManageHotNews = { onOpenHotNewsSettings(null) },
             )
         },
     ) { innerPadding ->
@@ -430,6 +431,7 @@ private fun UnifiedNewsTopBar(
     tabs: List<HomeCompactTab>,
     selectedTabIndex: Int,
     onOpportunities: () -> Unit,
+    onManageHotNews: () -> Unit,
 ) {
     if (state.isSearchVisible) {
         UnifiedNewsSearchTopBar(
@@ -443,6 +445,7 @@ private fun UnifiedNewsTopBar(
             state = state,
             onOpportunities = onOpportunities,
             onSelectHotNewsPlatform = viewModel::selectHotNewsPlatform,
+            onManageHotNews = onManageHotNews,
         )
         // The embedded article list has no top bar of its own.
         val articleActions = if (activeSelection == UnifiedNewsSourceSelection.LocalArticles) {
@@ -472,6 +475,7 @@ internal fun unifiedNewsTabMenuActions(
     state: UnifiedNewsState,
     onOpportunities: () -> Unit,
     onSelectHotNewsPlatform: (com.dailysatori.service.hotnews.HotNewsPlatform?) -> Unit,
+    onManageHotNews: (() -> Unit)? = null,
 ): List<PageAction> = when (activeSelection) {
     UnifiedNewsSourceSelection.Opportunities -> listOf(
         PageAction(
@@ -480,7 +484,11 @@ internal fun unifiedNewsTabMenuActions(
             onClick = onOpportunities,
         ),
     )
-    UnifiedNewsSourceSelection.Hotlists -> if (state.hotNewsBoards.isEmpty()) emptyList() else buildList {
+    UnifiedNewsSourceSelection.Hotlists -> buildList {
+        if (onManageHotNews != null) {
+            add(PageAction(label = stringResource(R.string.news_hotnews_manage), onClick = onManageHotNews))
+        }
+        if (state.hotNewsBoards.isEmpty()) return@buildList
         add(
             PageAction(
                 label = stringResource(R.string.news_hotnews_all_platforms),
