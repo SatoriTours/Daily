@@ -240,7 +240,7 @@ class XFavoritesRssSyncViewModelTest {
             assertFalse(vm.state.value.canSync, "Nothing is saved yet, so there is nothing to sync")
 
             vm.runPrimaryAction()
-            val saved = vm.awaitState { it.sourceId != null && it.isSourceLoaded }
+            val saved = vm.awaitState { it.sourceId != null && it.isSourceLoaded && !it.isSwitching }
 
             assertNull(saved.pendingCompletion, "Saving must not bounce the user off the saved account")
             assertNull(saved.errorMessage)
