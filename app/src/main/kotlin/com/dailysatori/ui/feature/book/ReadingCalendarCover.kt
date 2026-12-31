@@ -43,12 +43,11 @@ internal fun ReadingCalendarCover(
 ) {
     val point = (reading as? LibraryReading)?.viewpoint
     val ready = point?.status != "failed" && point?.status != "generating"
-    val coverText = if (reading is LibraryReading && point?.status == "ready") {
+    val coverQuote = if (reading is LibraryReading && point?.status == "ready") {
         remember(reading.book, reading.quote, reading.content, sourceIndex) {
-            viewpointCoverText(reading.book, reading.quote, reading.content, sourceIndex)
+            calendarCoverQuote(reading, sourceIndex)
         }
-    } else null
-    val coverQuote = coverText?.quote ?: reading.quote
+    } else reading.quote
     val open by rememberUpdatedState(onOpen)
     Box(Modifier.fillMaxSize().clickable(enabled = ready && !expanded, onClickLabel = "展开阅读", onClick = onOpen)
         .pointerInput(reading.key, ready, expanded) {
@@ -146,7 +145,27 @@ private fun CalendarDate(date: LocalDate, compact: Boolean) {
     }
 }
 
-private fun brokenQuote(original: String): String {
+internal fun calendarCoverQuote(reading: CalendarReading, sourceIndex: DailyWisdomQuoteIndex): String =
+    if (reading is LibraryReading && reading.viewpoint.status == "ready") {
+        viewpointCoverText(reading.book, reading.quote, reading.content, sourceIndex).quote
+    } else reading.quote
+
+/** Final cover quote with its source replacement and semantic line breaks, shared by the cover and 3:4 card. */
+internal fun readingShareQuote(reading: CalendarReading, sourceIndex: DailyWisdomQuoteIndex): String =
+    (reading as? WisdomEntry)?.composedQuote ?: brokenQuote(calendarCoverQuote(reading, sourceIndex))
+
+internal fun CalendarReading.canShareAsImage(): Boolean = when (this) {
+    is LibraryReading -> viewpoint.status == "ready" && quote.isNotBlank() && artwork != 0
+    is WisdomEntry -> quote.isNotBlank() && artwork != 0
+}
+
+private const val QUOTE_UNDERLINE_TRAILING = "。，、；：！？.,;:!?…—–·\"'“”‘’「」『』（）()《》〈〉【】[]{}〕〗〙\n \t"
+
+/** Last visible keyword glyph, skipping punctuation and both Chinese and ASCII quotes. */
+internal fun quoteUnderlineEnd(text: String): Int =
+    text.indexOfLast { it !in QUOTE_UNDERLINE_TRAILING }
+
+internal fun brokenQuote(original: String): String {
     if (original.length !in 9..28 || original.none { it in '一'..'龥' }) return original
     val words = BreakIterator.getWordInstance(Locale.CHINESE).apply { setText(original) }
     return quoteLines(original, buildList {
@@ -180,7 +199,7 @@ private fun HandwrittenQuote(original: String, composed: String?, modifier: Modi
         Text(text, style = style, onTextLayout = { layout = it },
             modifier = Modifier.verticalScroll(rememberScrollState(), enabled = overflows).drawBehind {
                 val result = layout ?: return@drawBehind
-                val end = text.indexOfLast { it !in "。，；：！？.,!?、”》 " }
+                val end = quoteUnderlineEnd(text)
                 if (end < 0) return@drawBehind
                 val line = result.getLineForOffset(end)
                 val left = result.getBoundingBox(maxOf(result.getLineStart(line), end - 1)).left

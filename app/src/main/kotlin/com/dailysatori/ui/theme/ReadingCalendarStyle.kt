@@ -14,9 +14,11 @@ import kotlin.random.Random
 /** A light painted page in both themes. The reading sheet uses the active paper palette. */
 object ReadingCalendarStyle {
     val ink = Color(0xFF263C44)
-    private val quoteInk = Color(0xFF193D46)
+    val quoteInk = Color(0xFF193D46)
     val dateInk = Color(0xFF365760)
     val highlight = Color(0xFFD9B96F)
+    val sharePaper = Color(0xFFF2E7D5)
+    val sharePaperFiber = Color(0xFF7A5E3A)
     val ivory = Color(0xFFFFFCF2)
     val gold = Color(0xFFFFDF97)
     private val pine = Color(0xFF102F25)

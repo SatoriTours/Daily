@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -110,6 +111,7 @@ fun BooksScreen(
     var reflectionInput by remember { mutableStateOf("") }
     var inlineMode by remember { mutableStateOf(BooksInlineMode.Reading) }
     var inlineBookAnalysisMessage by remember { mutableStateOf<String?>(null) }
+    var shareTarget by remember { mutableStateOf<ReadingShareTarget?>(null) }
     var searchReturnLocation by rememberSaveable { mutableStateOf<BookReadingLocation?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -189,7 +191,8 @@ fun BooksScreen(
 
     val assistant = LocalAssistantLauncher.current
     val assistantLabel = stringResource(R.string.assistant_open)
-    fun pageActions(book: Book?) = buildList {
+    fun pageActions(book: Book?, reading: CalendarReading? = null) = buildList {
+        booksShareImageAction(reading) { shareable -> shareTarget = ReadingShareTarget(shareable, state.readingDate) }?.let(::add)
         add(PageAction(booksAddActionContentDescription(), Icons.Default.Add) { inlineMode = BooksInlineMode.AddBook })
         add(PageAction(booksContentSearchActionContentDescription(), Icons.Default.Search) { inlineMode = BooksInlineMode.ContentSearch })
         add(PageAction(booksFilterMenuText(), Icons.Default.FilterList) { showBookSheet = true })
@@ -264,7 +267,7 @@ fun BooksScreen(
             Box(pageModifier) {
                 ReadingCalendarCover(
                     reading = reading, progress = booksReadingProgressText(page, pages.size),
-                    date = state.readingDate, expanded = expandedId == reading.key, actions = pageActions(book),
+                    date = state.readingDate, expanded = expandedId == reading.key, actions = pageActions(book, reading),
                     onPick = { showBookSheet = true },
                     onOpen = { viewModel.selectPage(reading.key); expandedId = reading.key },
                     onRetry = viewModel::regenerateViewpoint,
@@ -378,6 +381,15 @@ fun BooksScreen(
                 onRetryLatest = reflectionViewModel::retryLatest,
             )
         }
+    }
+
+    shareTarget?.let { target ->
+        ReadingSharePreviewDialog(
+            reading = target.reading,
+            date = target.date,
+            sourceIndex = wisdomQuoteIndex,
+            onClose = { shareTarget = null },
+        )
     }
 
     if (showBookSheet) {
@@ -529,6 +541,12 @@ fun booksContentSearchActionContentDescription(): String = "搜索读书内容"
 fun booksMoreActionsContentDescription(): String = "更多读书操作"
 fun booksFilterMenuText(): String = "筛选书籍"
 fun booksRefreshCurrentBookMenuText(): String = "刷新此书"
+fun booksShareImageActionText(): String = "分享为图片"
+
+internal fun booksShareImageAction(reading: CalendarReading?, onClick: (CalendarReading) -> Unit): PageAction? =
+    reading?.takeIf { it.canShareAsImage() }?.let { shareable ->
+        PageAction(booksShareImageActionText(), Icons.Default.Share) { onClick(shareable) }
+    }
 fun booksTopLevelActionCount(): Int = 1
 fun booksReaderTitle(title: String?, author: String?): String = title?.takeIf { it.isNotBlank() } ?: "读书"
 
