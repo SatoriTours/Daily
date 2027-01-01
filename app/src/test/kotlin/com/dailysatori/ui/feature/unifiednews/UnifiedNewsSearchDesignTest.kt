@@ -2,6 +2,7 @@ package com.dailysatori.ui.feature.unifiednews
 
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -37,11 +38,29 @@ class UnifiedNewsSearchDesignTest {
         val screen = File("src/main/kotlin/com/dailysatori/ui/feature/unifiednews/UnifiedNewsScreen.kt").readText()
         val articleList = File("src/main/kotlin/com/dailysatori/ui/feature/article/ArticleListScreen.kt").readText()
 
-        assertTrue(screen.contains("embeddedSearchQuery = pageState.searchQuery"))
-        assertTrue(screen.contains("viewModelKey = pageKey"))
+        for (page in listOf("LocalArticles", "Favorites", "ExternalFavoriteSource")) {
+            val args = screen.substringAfter("UnifiedNewsSourceSelection.$page -> ArticleListScreen(", "")
+                .substringBefore(')')
+            assertTrue(args.contains("isActive = pageKey == selectedKey"), page)
+            assertTrue(args.contains("embeddedSearchQuery = pageState.searchQuery"), page)
+            assertTrue(args.contains("viewModelKey = pageKey"), page)
+            assertEquals(page == "Favorites", args.contains("showFavoritesOnly = true"), page)
+            assertEquals(page == "ExternalFavoriteSource", args.contains("externalFavoriteSourceId = selection.id"), page)
+        }
         assertTrue(articleList.contains("koinViewModel(key = viewModelKey)"))
         assertTrue(articleList.contains("embeddedSearchQuery: String? = null"))
-        assertTrue(articleList.contains("LaunchedEffect(externalFavoriteSourceId, embeddedSearchQuery)"))
+        val active = articleList.substringAfter("if (isActive) ArticleListEffects(", "").substringBefore(')')
+        for (arg in listOf("effectiveShowFavoritesOnly", "externalFavoriteSourceId", "embeddedSearchQuery")) {
+            assertTrue(active.contains("$arg = $arg"), arg)
+        }
+        val effects = articleList.substringAfter("private fun ArticleListEffects(", "")
+            .substringBefore("private fun ArticleListContent(")
+        val keys = "viewModel, effectiveShowFavoritesOnly, externalFavoriteSourceId, embeddedSearchQuery"
+        val update = effects.substringAfter("LaunchedEffect($keys) {", "").substringBefore('}').trim()
+        assertEquals("viewModel.setScope(embeddedSearchQuery.orEmpty(), effectiveShowFavoritesOnly, externalFavoriteSourceId)", update)
+        assertEquals(1, Regex("""viewModel\.setScope\(""").findAll(effects).count())
+        assertFalse(Regex("""viewModel\.(search|setFavoritesOnly|setExternalFavoriteSource)\(""").containsMatchIn(effects))
+        assertTrue(effects.contains("onDispose { viewModel.stopObserving() }"))
     }
 
     @Test
@@ -65,6 +84,15 @@ class UnifiedNewsSearchDesignTest {
         assertTrue(screen.contains("scrollToTopRequestKey = pageState.scrollToTopRequestKey"))
         assertTrue(articleList.contains("scrollToTopRequestKey: Int = 0"))
         assertTrue(articleList.contains("LaunchedEffect(scrollToTopRequestKey, state.articles.isNotEmpty())"))
-        assertTrue(articleList.contains("viewModel.search(embeddedSearchQuery.orEmpty())"))
+        val close = viewModel.substringAfter("fun closeSearch()", "").substringBefore('}')
+        assertTrue(close.contains("isSearchVisible = false, searchQuery = \"\""))
+        assertTrue(articleList.contains("viewModel.setScope(embeddedSearchQuery.orEmpty(),"))
+        val source = UnifiedNewsSourceSelection.ExternalFavoriteSource(7, "来源")
+        val searching = UnifiedNewsState(sourceSelection = source, searchQuery = "读书", isSearchVisible = true)
+        assertEquals("读书", unifiedNewsSourcePageState(searching, source, 0, 0).searchQuery)
+        val cleared = unifiedNewsSourcePageState(searching.copy(isSearchVisible = false, searchQuery = ""), source, 1, 0)
+        assertEquals("", cleared.searchQuery)
+        assertEquals(source, cleared.sourceSelection)
+        assertEquals(1, cleared.scrollToTopRequestKey)
     }
 }
