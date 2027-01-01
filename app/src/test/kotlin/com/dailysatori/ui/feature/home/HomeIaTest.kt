@@ -29,7 +29,11 @@ class HomeIaTest {
     @Test
     fun myTabDisplaysTodaysReminderBadge() {
         val source = File("src/main/kotlin/com/dailysatori/ui/feature/home/HomeScreen.kt").readText()
-        assertTrue(source.contains("ReminderSummary.todayPendingCount(reminders, today)"))
+        assertTrue(source.contains("reminderViewModel.todayPendingCount.collectAsStateWithLifecycle()"))
+        assertFalse(source.contains("reminderViewModel.reminders.collect"))
+        val model = File("src/main/kotlin/com/dailysatori/ui/feature/reminder/ReminderViewModel.kt").readText()
+        assertTrue(model.contains("combine(repository.observeBadgeCandidates(), localDayTicker())"))
+        assertTrue(model.contains("ReminderSummary.todayPendingCount(reminders, today)"))
         assertTrue(source.contains("BadgedBox("))
         assertTrue(source.contains("homeReminderBadgeCount(index, todayReminderCount)"))
     }

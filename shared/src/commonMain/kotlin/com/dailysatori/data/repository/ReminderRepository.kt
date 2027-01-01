@@ -18,6 +18,7 @@ import com.dailysatori.service.reminder.LeapDayPolicy
 import com.dailysatori.service.reminder.ReminderStatus
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.Reminder_event
+import com.dailysatori.shared.db.Reminder_record
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.Flow
@@ -41,6 +42,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 data class ReminderState(val dismissalCount: Int, val stateDate: LocalDate?, val lastNotifiedAt: Instant? = null)
+
+data class ReminderScheduleSnapshot(val reminder: Reminder, val state: ReminderState)
 
 data class ReminderCompletionSnapshot(
     val reminder: Reminder,
@@ -121,6 +124,16 @@ class ReminderRepository(
 
     fun observeAll(): Flow<List<Reminder>> = q.selectAllReminders().asFlow().mapToList(Dispatchers.IO).map { rows -> rows.map { it.toReminder() } }
 
+    fun observeBadgeCandidates(): Flow<List<Reminder>> = q.selectReminderBadgeCandidates().asFlow()
+        .mapToList(Dispatchers.IO).map { rows -> rows.map { it.toReminder() } }
+
+    fun schedulableIds(): List<String> = q.selectSchedulableReminderIds().executeAsList()
+
+    fun scheduleSnapshot(id: String): ReminderScheduleSnapshot? = q.selectReminderById(id).executeAsOneOrNull()?.let { row ->
+        val reminder = row.toReminder()
+        ReminderScheduleSnapshot(reminder, row.toState(reminder.stateDate))
+    }
+
     fun upsertProfile(profile: ReminderProfile) {
         require(profile.id.isNotBlank() && profile.id.length <= 128)
         require(profile.name.isNotBlank() && profile.name.length <= 80)
@@ -164,8 +177,11 @@ class ReminderRepository(
         }
 
     fun state(id: String): ReminderState? = q.selectReminderById(id).executeAsOneOrNull()?.let {
-        ReminderState(it.dismissal_count.toInt(), it.state_date?.let(LocalDate::parse), it.last_notified_at?.let(Instant::fromEpochMilliseconds))
+        it.toState(it.state_date?.let(LocalDate::parse))
     }
+
+    private fun Reminder_record.toState(date: LocalDate?) =
+        ReminderState(dismissal_count.toInt(), date, last_notified_at?.let(Instant::fromEpochMilliseconds))
 
     fun markDelivered(id: String, expectedVersion: Long, at: Instant, timeZone: TimeZone? = null): Boolean = transition(id, expectedVersion, at) { row ->
         if (row.status !in deliverableStatuses || !row.hasValidProfile()) null else Lifecycle(
@@ -198,9 +214,8 @@ class ReminderRepository(
 
     /** Older completion entry points ended the whole series instead of just its current cycle. */
     fun recoverCompletedRecurringReminders(at: Instant) = q.transaction {
-        q.selectAllReminders().executeAsList().forEach { row ->
-            if (row.status != ReminderStatus.COMPLETED.name || row.completed_at == null) return@forEach
-            val state = recurringCompletion(row, Instant.fromEpochMilliseconds(row.completed_at)) ?: return@forEach
+        q.selectCompletedRecurringReminders(::Reminder_record).executeAsList().forEach { row ->
+            val state = recurringCompletion(row, Instant.fromEpochMilliseconds(requireNotNull(row.completed_at))) ?: return@forEach
             saveLifecycle(row, state.copy(eventType = "recurring_completion_recovered"), at)
         }
     }

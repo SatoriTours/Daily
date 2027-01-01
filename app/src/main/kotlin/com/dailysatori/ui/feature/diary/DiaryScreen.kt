@@ -106,6 +106,9 @@ fun DiaryScreen(onMyClick: () -> Unit = {}, onTopic: (String) -> Unit = {}) {
     var capturingInput by remember { mutableStateOf<IdeaCaptureInput?>(null) }
     val viewModel: DiaryViewModel = koinViewModel()
     val state by viewModel.state.collectAsState()
+    LaunchedEffect(viewModel, tagState.counts, tagState.vocabulary.aliases) {
+        viewModel.updateTagCatalog(tagState.counts, tagState.vocabulary.aliases)
+    }
     val today by remember { localDayTicker() }.collectAsState(initial = Clock.System.todayIn(kotlinx.datetime.TimeZone.currentSystemDefault()))
     val nowMillis = remember(today, TimeZone.getDefault().id) { System.currentTimeMillis() }
     val requestedDiaryId by DiaryRecordingOpenRequest.diaryId.collectAsState()

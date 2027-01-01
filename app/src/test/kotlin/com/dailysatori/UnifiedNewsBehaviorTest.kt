@@ -1802,7 +1802,8 @@ class UnifiedNewsBehaviorTest {
 
         assertFalse(refreshBody.contains("loadJob?.cancel()"))
         assertFalse(refreshBody.contains("flow.collect"))
-        assertTrue(refreshBody.contains("articlesSnapshotFor(_state.value)"))
+        assertTrue(refreshBody.contains("val request = _state.value"))
+        assertTrue(refreshBody.contains("articlesSnapshotFor(request)"))
         assertTrue(refreshBody.contains("isRefreshing = false"))
     }
 

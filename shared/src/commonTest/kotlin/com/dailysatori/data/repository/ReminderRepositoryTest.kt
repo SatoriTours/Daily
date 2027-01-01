@@ -10,6 +10,7 @@ import com.dailysatori.service.reminder.ReminderImportance
 import com.dailysatori.service.reminder.ReminderLockScreenVisibility
 import com.dailysatori.service.reminder.ReminderRecurrence
 import com.dailysatori.service.reminder.ReminderStatus
+import com.dailysatori.service.reminder.ReminderSummary
 import com.dailysatori.service.reminder.LeapDayPolicy
 import com.dailysatori.shared.db.DailySatoriDatabase
 import kotlinx.datetime.Instant
@@ -282,6 +283,42 @@ class ReminderRepositoryTest {
         assertTrue(repo.profiles().isEmpty())
     }
 
+    @Test fun badgeSubsetMatchesAllAcrossDaysAndRecoveryIncludesFutureCycles() = withDriverDatabase { db, driver ->
+        val repo = ReminderRepository(db, TimeZone.UTC)
+        val states = mapOf("sms:one" to "PAUSED", "assistant:todo:one" to "PAUSED", "other" to "PAUSED",
+            "sms:dated" to "PAUSED", "past" to "EXPIRED", "once" to "COMPLETED", "series" to "COMPLETED",
+            "newer" to "COMPLETED", "no-time" to "COMPLETED", "dismissed" to "DISMISSED",
+            "future" to "ACTIVE", "sent" to "NOTIFIED")
+        for ((id, status) in states) {
+            val base = draft(id)
+            val input = when (id) {
+                "series", "newer", "no-time" -> base.copy(recurrence = ReminderRecurrence.Monthly(30), timeZone = TimeZone.UTC)
+                "future" -> base.copy(startDate = LocalDate(2026, 9, 1))
+                else -> base
+            }
+            repo.createConfirmed(input, strongProfile())
+            driver.execute(null, "UPDATE reminder SET status=? WHERE id=?", 2) { bindString(0,status); bindString(1,id) }
+        }
+        driver.execute(null, "UPDATE reminder SET deadline_at=1 WHERE id='sms:dated'", 0)
+        driver.execute(null, "UPDATE reminder SET created_at=1 WHERE id='series'", 0)
+        driver.execute(null, "UPDATE reminder SET completed_at=? WHERE id IN ('once','series','newer')", 1) {
+            bindLong(0,now.toEpochMilliseconds())
+        }
+        val all = runBlocking { repo.observeAll().first() }
+        val candidates = runBlocking { repo.observeBadgeCandidates().first() }
+        assertEquals(states.keys - setOf("other","sms:dated","once","series","newer","no-time"), candidates.map { it.id }.toSet())
+        for (day in listOf(LocalDate(2026,8,30), LocalDate(2026,9,1), LocalDate(2026,9,30))) {
+            assertEquals(ReminderSummary.todayPendingCount(all, day), ReminderSummary.todayPendingCount(candidates, day))
+        }
+        assertEquals(listOf("newer","series"), db.dailySatoriQueries.selectCompletedRecurringReminders().executeAsList().map { it.id })
+        repo.recoverCompletedRecurringReminders(now)
+        assertEquals(setOf("future","sent","dismissed","series","newer"), repo.schedulableIds().toSet())
+        val snapshot = requireNotNull(repo.scheduleSnapshot("series"))
+        assertEquals(1L, snapshot.reminder.version)
+        assertEquals(LocalDate(2026,9,30), snapshot.state.stateDate)
+        assertEquals(snapshot.reminder.stateDate, snapshot.state.stateDate)
+    }
+
     @Test
     fun corruptReminderProfileIsQuarantinedWithoutBlockingOtherReminders() =
         withDriverDatabase { db, driver ->
@@ -293,6 +330,9 @@ class ReminderRepositoryTest {
 
             val reminders = runBlocking { repo.observeAll().first() }
             val corrupt = reminders.first { it.id == "corrupt" }
+            assertEquals(corrupt, repo.scheduleSnapshot("corrupt")?.reminder)
+            val candidates = runBlocking { repo.observeBadgeCandidates().first() }
+            assertEquals(1, ReminderSummary.todayPendingCount(candidates, healthy.startDate))
             assertEquals(ReminderStatus.PAUSED, corrupt.status)
             assertEquals(ReminderDataIssue.CORRUPT_PROFILE, corrupt.dataIssue)
             assertFalse(corrupt.profile.soundEnabled)

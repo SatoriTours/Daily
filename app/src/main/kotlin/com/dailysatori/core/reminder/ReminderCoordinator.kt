@@ -7,6 +7,7 @@ import co.touchlab.kermit.Logger
 import com.dailysatori.MainActivity
 import com.dailysatori.data.repository.ReminderRepository
 import com.dailysatori.data.repository.ReminderState
+import com.dailysatori.data.repository.ReminderScheduleSnapshot
 import com.dailysatori.data.repository.ReminderCompletionSnapshot
 import com.dailysatori.service.reminder.Reminder
 import com.dailysatori.service.reminder.ReminderActiveDayRule
@@ -25,15 +26,14 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 interface ReminderDeliveryStore {
     fun get(id: String): Reminder?
-    fun active(now: Instant): List<Reminder>
+    fun recoverAndListIds(now: Instant): List<String>
+    fun scheduleSnapshot(id: String): ReminderScheduleSnapshot?
     fun state(id: String): ReminderState?
     fun markDelivered(id: String, expectedVersion: Long, at: Instant, timeZone: TimeZone): Long?
     fun markDismissed(id: String, expectedVersion: Long, at: Instant, timeZone: TimeZone): Boolean
@@ -52,10 +52,11 @@ class RepositoryReminderDeliveryStore(
     private val repository: ReminderRepository,
 ) : ReminderDeliveryStore {
     override fun get(id: String) = repository.get(id)
-    override fun active(now: Instant): List<Reminder> = runBlocking {
+    override fun recoverAndListIds(now: Instant): List<String> {
         repository.recoverCompletedRecurringReminders(now)
-        repository.observeAll().first().filter { it.status in activeStatuses }
+        return repository.schedulableIds()
     }
+    override fun scheduleSnapshot(id: String) = repository.scheduleSnapshot(id)
     override fun state(id: String) = repository.state(id)
     override fun markDelivered(id: String, expectedVersion: Long, at: Instant, timeZone: TimeZone): Long? {
         if (!repository.markDelivered(id, expectedVersion, at, timeZone)) return null
@@ -73,10 +74,6 @@ class RepositoryReminderDeliveryStore(
         repository.advanceCutoff(id, expectedVersion, at, cycleDate, nextStatus)
     override fun completeCycle(id: String, expectedVersion: Long, at: Instant, cycleDate: kotlinx.datetime.LocalDate, nextStatus: ReminderStatus) =
         repository.advanceCutoff(id, expectedVersion, at, cycleDate, nextStatus, completed = true)
-
-    private companion object {
-        val activeStatuses = setOf(ReminderStatus.ACTIVE, ReminderStatus.NOTIFIED, ReminderStatus.DISMISSED)
-    }
 }
 
 class ReminderCoordinator(
@@ -101,19 +98,22 @@ class ReminderCoordinator(
 
     private fun recomputeSchedule(id: String) {
         scheduler.cancel(id)
-        val reminder = store.get(id)?.inCurrentTimeZone() ?: return
+        val snapshot = store.scheduleSnapshot(id) ?: return
+        val reminder = snapshot.reminder.inCurrentTimeZone()
         if (reminder.dataIssue != null) return
-        val decision = engine.next(reminder.toScheduleInput(clock.now(), store.state(id)))
+        val decision = engine.next(reminder.toScheduleInput(clock.now(), snapshot.state))
         when (decision) {
             is ReminderScheduleDecision.Schedule -> scheduler.schedule(id, decision.expectedVersion, decision.at)
             is ReminderScheduleDecision.Cutoff -> scheduler.scheduleCutoff(id, decision.expectedVersion, decision.at)
-            is ReminderScheduleDecision.None -> if (decision.status == ReminderStatus.EXPIRED) store.expire(id, clock.now())
+            is ReminderScheduleDecision.None -> if (decision.status == ReminderStatus.EXPIRED) {
+                store.expire(id, reminder.version, clock.now())
+            }
         }
     }
 
     @Synchronized
     fun recomputeAll() {
-        store.active(clock.now()).forEach { recompute(it.id) }
+        store.recoverAndListIds(clock.now()).forEach(::recomputeSchedule)
     }
 
     @Synchronized
@@ -258,9 +258,9 @@ class ReminderCoordinator(
             .putExtra(EXTRA_REMINDER_ID, id)
     }
 
-    private fun Reminder.toScheduleInput(now: Instant, state: ReminderState?): ReminderScheduleInput {
+    private fun Reminder.toScheduleInput(now: Instant, state: ReminderState): ReminderScheduleInput {
         val localDate = now.toLocalDateTime(timeZone).date
-        val cycleDate = state?.stateDate ?: nextActiveCycleDateOnOrAfter(this, localDate) ?: startDate
+        val cycleDate = state.stateDate ?: nextActiveCycleDateOnOrAfter(this, localDate) ?: startDate
         return ReminderScheduleInput(
             now = now,
             timeZone = timeZone,
@@ -270,12 +270,12 @@ class ReminderCoordinator(
             activeDayRule = activeDayRule,
             profile = profile,
             status = status,
-            dismissalCount = state?.dismissalCount ?: 0,
-            stateDate = state?.stateDate,
+            dismissalCount = state.dismissalCount,
+            stateDate = state.stateDate,
             expectedVersion = version,
             recurring = recurrence != ReminderRecurrence.Once,
             deadlineAt = deadlineAt,
-            lastNotifiedAt = state?.lastNotifiedAt,
+            lastNotifiedAt = state.lastNotifiedAt,
         )
     }
 

@@ -241,6 +241,10 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                 else -> all
             }
             check(found.containsAll(expected)) { "数据库结构不完整: $table" }
+            if (version >= 70 && table == "diary_record") {
+                // The generated SELECT * mapper reads this view by column position.
+                check(found.toList() == columnsForVersion.toList()) { "日记投影列顺序或数量不符" }
+            }
             check(version<45 || table!="diary" || found.intersect(setOf("tags","images")).isEmpty()) { "日记退役字段仍存在" }
         }
     }

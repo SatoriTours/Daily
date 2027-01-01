@@ -107,8 +107,11 @@ class RepositoryQuerySimplificationSourceTest {
         assertTrue(query.contains("article_fts MATCH :ftsQuery"))
         assertTrue(query.contains("GROUP BY article_id"))
         assertTrue(repository.contains("q.selectArticleCards("))
-        assertTrue(viewModel.contains("articleRepo.getCards(current.searchQuery"))
-        assertTrue(viewModel.contains("articleRepo.getCardsSync(current.searchQuery"))
-        assertTrue(viewModel.contains("private fun ArticlesState.cardSourceFilter(): Long? = externalFavoriteSourceId"))
+        for (method in listOf("getCards", "getCardsSync")) {
+            val call = viewModel.substringAfter("articleRepo.$method(current.searchQuery", "")
+                .substringBefore("current.visibleLimit + 1L)")
+            assertTrue(call.contains("current.externalFavoriteSourceId"), method)
+        }
+        assertTrue(viewModel.contains("sourceId = request.externalFavoriteSourceId"))
     }
 }

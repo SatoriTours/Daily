@@ -262,12 +262,19 @@ CREATE VIRTUAL TABLE diary_fts USING fts4(
 );
 
 CREATE VIEW diary_record AS
-SELECT d.id,d.content,p.tags,d.mood,CAST(NULL AS TEXT) AS images,d.created_at,d.updated_at,d.parent_diary_id
-FROM diary d LEFT JOIN diary_active_tags p ON p.diary_id=d.id;
+SELECT d.id,d.content,
+    (SELECT CASE WHEN count(*)=0 THEN CAST(NULL AS TEXT) ELSE group_concat(name,',') END FROM (
+        SELECT t.name FROM diary_tag_assignment a
+        JOIN diary_tag_definition t ON t.id=a.tag_id
+        WHERE a.diary_id=d.id AND a.state='active'
+        ORDER BY a.position,a.tag_id
+    )) AS tags,
+    d.mood,CAST(NULL AS TEXT) AS images,d.created_at,d.updated_at,d.parent_diary_id
+FROM diary d;
 
 CREATE TRIGGER diary_fts_insert AFTER INSERT ON diary BEGIN
     INSERT INTO diary_fts(rowid, content, tags)
-    VALUES (new.id, new.content, (SELECT tags FROM diary_active_tags WHERE diary_id=new.id));
+    SELECT id,content,tags FROM diary_record WHERE id=new.id;
 END;
 
 CREATE TRIGGER diary_fts_delete AFTER DELETE ON diary BEGIN
@@ -277,7 +284,7 @@ END;
 CREATE TRIGGER diary_fts_update AFTER UPDATE OF content ON diary BEGIN
     DELETE FROM diary_fts WHERE rowid = old.id;
     INSERT INTO diary_fts(rowid, content, tags)
-    VALUES (new.id, new.content, (SELECT tags FROM diary_active_tags WHERE diary_id=new.id));
+    SELECT id,content,tags FROM diary_record WHERE id=new.id;
 END;
 
 -- 日记串原文版本：一次原文变化递增一次，纯时间戳或汇总写入不递增。
@@ -288,33 +295,31 @@ CREATE TABLE diary_thread_revision (
 );
 
 CREATE TRIGGER diary_tag_fts_insert AFTER INSERT ON diary_tag_assignment BEGIN
-DELETE FROM diary_fts WHERE rowid IN (SELECT id FROM diary WHERE id=new.diary_id);
+DELETE FROM diary_fts WHERE rowid=new.diary_id;
 INSERT INTO diary_fts(rowid,content,tags)
-SELECT d.id,d.content,p.tags FROM diary d LEFT JOIN diary_active_tags p ON p.diary_id=d.id WHERE d.id=new.diary_id;
-
+SELECT id,content,tags FROM diary_record WHERE id=new.diary_id;
 END;
 
 CREATE TRIGGER diary_tag_fts_update AFTER UPDATE ON diary_tag_assignment BEGIN
-DELETE FROM diary_fts WHERE rowid IN (SELECT id FROM diary WHERE id=new.diary_id);
+DELETE FROM diary_fts WHERE rowid=new.diary_id;
 INSERT INTO diary_fts(rowid,content,tags)
-SELECT d.id,d.content,p.tags FROM diary d LEFT JOIN diary_active_tags p ON p.diary_id=d.id WHERE d.id=new.diary_id;
-DELETE FROM diary_fts WHERE rowid IN (SELECT id FROM diary WHERE id=old.diary_id);
+SELECT id,content,tags FROM diary_record WHERE id=new.diary_id;
+DELETE FROM diary_fts WHERE rowid=old.diary_id AND old.diary_id<>new.diary_id;
 INSERT INTO diary_fts(rowid,content,tags)
-SELECT d.id,d.content,p.tags FROM diary d LEFT JOIN diary_active_tags p ON p.diary_id=d.id WHERE d.id=old.diary_id;
+SELECT id,content,tags FROM diary_record WHERE id=old.diary_id AND old.diary_id<>new.diary_id;
 END;
 
 CREATE TRIGGER diary_tag_fts_delete AFTER DELETE ON diary_tag_assignment BEGIN
-DELETE FROM diary_fts WHERE rowid IN (SELECT id FROM diary WHERE id=old.diary_id);
+DELETE FROM diary_fts WHERE rowid=old.diary_id;
 INSERT INTO diary_fts(rowid,content,tags)
-SELECT d.id,d.content,p.tags FROM diary d LEFT JOIN diary_active_tags p ON p.diary_id=d.id WHERE d.id=old.diary_id;
-
+SELECT id,content,tags FROM diary_record WHERE id=old.diary_id;
 END;
 
 CREATE TRIGGER diary_tag_fts_definition AFTER UPDATE OF name ON diary_tag_definition BEGIN
 DELETE FROM diary_fts WHERE rowid IN (SELECT diary_id FROM diary_tag_assignment WHERE tag_id=new.id);
 INSERT INTO diary_fts(rowid,content,tags)
-SELECT d.id,d.content,p.tags FROM diary d LEFT JOIN diary_active_tags p ON p.diary_id=d.id
-WHERE d.id IN (SELECT diary_id FROM diary_tag_assignment WHERE tag_id=new.id);
+SELECT id,content,tags FROM diary_record
+WHERE id IN (SELECT diary_id FROM diary_tag_assignment WHERE tag_id=new.id);
 END;
 
 CREATE TRIGGER diary_tag_expire_after_revision AFTER UPDATE OF revision ON diary_thread_revision
@@ -1297,13 +1302,6 @@ WHERE (
 ORDER BY
     CASE WHEN article.id IN (SELECT rowid FROM article_fts WHERE article_fts MATCH :ftsQuery) THEN 0 ELSE 1 END,
     favorite_order.sort_time DESC;
-
-selectArticleDailyCounts:
-SELECT (created_at / 86400000) AS article_day, COUNT(*) AS article_count
-FROM article
-WHERE source_type != 'remote_news'
-GROUP BY article_day
-ORDER BY article_day;
 
 insertArticle:
 INSERT INTO article (title, ai_title, ai_content, ai_markdown_content, url, is_favorite, comment, status, cover_image, cover_image_url, pub_date, created_at, updated_at)
@@ -3927,6 +3925,20 @@ DELETE FROM reminder_event WHERE reminder_id = ?;
 
 selectAllReminders:
 SELECT * FROM reminder_record ORDER BY created_at DESC;
+
+selectCompletedRecurringReminders:
+SELECT * FROM reminder_record
+WHERE status='COMPLETED' AND completed_at IS NOT NULL AND recurrence_rule<>'once'
+ORDER BY created_at DESC;
+
+selectSchedulableReminderIds:
+SELECT id FROM reminder WHERE status IN ('ACTIVE', 'NOTIFIED', 'DISMISSED')
+ORDER BY created_at DESC;
+
+selectReminderBadgeCandidates:
+SELECT * FROM reminder_record
+WHERE status IN ('ACTIVE', 'NOTIFIED', 'DISMISSED', 'EXPIRED')
+   OR (status='PAUSED' AND deadline_at IS NULL AND (id GLOB 'sms:*' OR id GLOB 'assistant:todo:*'));
 
 selectActiveReminders:
 SELECT * FROM reminder_record

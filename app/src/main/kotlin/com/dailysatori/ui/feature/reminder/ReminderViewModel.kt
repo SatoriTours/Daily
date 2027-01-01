@@ -45,6 +45,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.flowOn
+import com.dailysatori.service.reminder.ReminderSummary
+import com.dailysatori.ui.feature.profile.localDayTicker
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collect
@@ -432,6 +435,12 @@ class ReminderViewModel(
     val state: StateFlow<ReminderUiState> = _state
     private val mutableRemindersLoaded = MutableStateFlow(false)
     val remindersLoaded: StateFlow<Boolean> = mutableRemindersLoaded
+    val todayPendingCount = combine(repository.observeBadgeCandidates(), localDayTicker()) { reminders, today ->
+        ReminderSummary.todayPendingCount(reminders, today)
+    }.flowOn(Dispatchers.IO)
+        .withUiObservationError { _state.update { it.copy(error = context.getString(R.string.reminder_load_failed)) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     val reminders: StateFlow<List<Reminder>> = repository.observeAll()
         .map { items -> mutableRemindersLoaded.value = true; items }
         .withUiObservationError { _state.update { it.copy(error = context.getString(R.string.reminder_load_failed)) } }
@@ -447,7 +456,7 @@ class ReminderViewModel(
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val listState: StateFlow<ReminderListState> by lazy {
-        combine(reminders, state, com.dailysatori.ui.feature.profile.localDayTicker()) { items, ui, today ->
+        combine(reminders, state, localDayTicker()) { items, ui, today ->
             buildReminderListState(displayReminders(items, ui), today, ui.listMode, ui.listFilter)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), buildReminderListState(emptyList(), Clock.System.todayIn(TimeZone.currentSystemDefault()), ReminderListMode.RECENT, ReminderListFilter()))
     }

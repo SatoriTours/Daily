@@ -10,6 +10,7 @@ import com.dailysatori.data.repository.DiaryAttachmentKind
 import com.dailysatori.data.repository.DiaryAttachmentRepository
 import com.dailysatori.data.repository.DiaryRepository
 import com.dailysatori.data.repository.DiaryThreadRepository
+import com.dailysatori.data.repository.DiaryTagRepository
 import com.dailysatori.data.ObservationTrackingDriver
 import com.dailysatori.service.ai.AiConfigService
 import com.dailysatori.service.ai.AiService
@@ -92,6 +93,36 @@ class DiaryViewModelSourceIdTest {
             fixture.viewModel.saveDiary(content = "cannot persist", onSaved = { callbackCount++ })
             fixture.viewModel.state.first { it.error != null && !it.isSaving }
             assertEquals(0, callbackCount)
+        } finally { fixture.close() }
+    }
+
+    @Test
+    fun sharedCatalogCanonicalizesSelectionAndTracksUndoAndDeletion() = runBlocking {
+        val fixture = diaryFixture(useTags = true)
+        try {
+            val model = fixture.viewModel
+            val first = fixture.diaryRepository.create("work diary", tags = "work")
+            val second = fixture.diaryRepository.create("other diary", tags = "hobby")
+            val tags = requireNotNull(fixture.tags)
+            suspend fun applyCatalog() {
+                val catalog = withTimeout(5_000) { tags.observeCatalog().first() }
+                model.updateTagCatalog(catalog.counts, catalog.vocabulary.aliases)
+            }
+            applyCatalog()
+            assertEquals(listOf("hobby","work"), model.state.value.availableTags)
+            model.filterByTag("work")
+            tags.merge("work", "office")
+            applyCatalog()
+            assertEquals("office", model.state.value.selectedTag)
+            withTimeout(5_000) { model.state.first { it.diaries.singleOrNull()?.id == first } }
+            assertTrue(tags.undoMerge())
+            applyCatalog()
+            assertEquals(listOf("hobby","work"), model.state.value.availableTags)
+            model.filterByTag("work")
+            withTimeout(5_000) { model.state.first { it.diaries.singleOrNull()?.id == first } }
+            fixture.diaryRepository.delete(second)
+            applyCatalog()
+            assertEquals(listOf("work"), model.state.value.availableTags)
         } finally { fixture.close() }
     }
 
@@ -252,7 +283,7 @@ class DiaryViewModelSourceIdTest {
         }
     }
 
-    private fun diaryFixture(extractorFailure: Throwable? = null): DiaryFixture {
+    private fun diaryFixture(extractorFailure: Throwable? = null, useTags: Boolean = false): DiaryFixture {
         // A file-backed driver isolates connections by thread; IN_MEMORY shares one connection.
         val directory = Files.createTempDirectory("diary-source-id").toFile()
         val driver = ObservationTrackingDriver(JdbcSqliteDriver("jdbc:sqlite:${File(directory, "diary.db").absolutePath}"))
@@ -263,8 +294,11 @@ class DiaryViewModelSourceIdTest {
         val monthSummaryRepository = DiaryMonthSummaryRepository(database)
         val httpClient = HttpClient()
         val extractor = RecordingMemoryExtractor(extractorFailure)
+        val threads = DiaryThreadRepository(database, driver)
+        val tags = if (useTags) DiaryTagRepository(database, threads) else null
         val viewModel = DiaryViewModel(
             diaryRepo = diaryRepository,
+            tagRepo = tags,
             memoryExtractor = extractor,
             monthSummaryRepo = monthSummaryRepository,
             monthSummaryService = DiaryMonthSummaryService(
@@ -274,11 +308,11 @@ class DiaryViewModelSourceIdTest {
                     AIConfigRepository(database),
                 ),
                 aiService = AiService(httpClient),
-                threads = DiaryThreadRepository(database, driver),
+                threads = threads,
             ),
             attachmentRepo = attachmentRepository,
         )
-        return DiaryFixture(driver, diaryRepository, attachmentRepository, viewModel, extractor, httpClient, directory)
+        return DiaryFixture(driver, diaryRepository, attachmentRepository, viewModel, extractor, httpClient, directory, tags)
     }
 
     private data class DiaryFixture(
@@ -289,6 +323,7 @@ class DiaryViewModelSourceIdTest {
         val extractor: RecordingMemoryExtractor,
         val httpClient: HttpClient,
         val directory: File,
+        val tags: DiaryTagRepository?,
     ) {
         fun close() {
             val scopeJob = viewModel.viewModelScope.coroutineContext[Job]

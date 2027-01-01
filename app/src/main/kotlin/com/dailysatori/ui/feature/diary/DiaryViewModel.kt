@@ -56,6 +56,7 @@ data class DiaryState(
     val selectedTag: String? = null,
     val isSearchVisible: Boolean = false,
     val availableTags: List<String> = emptyList(),
+    val tagVocabulary: DiaryTagVocabulary = DiaryTagVocabulary(),
     val monthSummaries: Map<String, String> = emptyMap(),
     val attachmentsByDiary: Map<Long, List<Diary_attachment>> = emptyMap(),
     val recordingState: DiaryRecordingState = DiaryRecordingState.Idle,
@@ -98,7 +99,6 @@ class DiaryViewModel(
             }
         }
         observeRecording()
-        observeTags()
         observeThreadOverviews()
         viewModelScope.launch(Dispatchers.IO) {
             if (recordingStore?.state?.value is DiaryRecordingState.Idle || recordingStore == null) {
@@ -109,13 +109,13 @@ class DiaryViewModel(
         }
     }
 
-    private fun observeTags() {
-        val repository = tagRepo ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.observeCatalog().collect { catalog ->
-                _state.update { it.copy(availableTags = catalog.counts.keys.sorted(),
-                    selectedTag = it.selectedTag?.let(catalog.vocabulary::canonical)) }
-            }
+    fun updateTagCatalog(counts: Map<String, Int>, aliases: Map<String, String>) {
+        if (tagRepo == null) return
+        val vocabulary = DiaryTagVocabulary(aliases = aliases)
+        val available = counts.keys.sorted()
+        _state.update {
+            it.copy(availableTags = available, tagVocabulary = vocabulary,
+                selectedTag = it.selectedTag?.let(vocabulary::canonical))
         }
     }
 
@@ -195,10 +195,7 @@ class DiaryViewModel(
     }
 
     private fun refreshAvailableTags() {
-        if (tagRepo != null) {
-            _state.update { it.copy(availableTags = tagRepo.currentCatalog().counts.keys.sorted()) }
-            return
-        }
+        if (tagRepo != null) return
         val tags = diaryRepo.tagNames().distinct().sorted()
         _state.update { it.copy(availableTags = tags) }
     }
@@ -207,11 +204,12 @@ class DiaryViewModel(
         if (loadJob?.isActive == true) return
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(isLoading = true) }
-            _state.map { it.searchQuery to it.selectedTag }.distinctUntilChanged().flatMapLatest { (query, tag) ->
+            _state.map { state ->
+                Triple(state.searchQuery, state.selectedTag, state.tagVocabulary.takeIf { state.selectedTag != null })
+            }.distinctUntilChanged().flatMapLatest { (query, tag, vocabulary) ->
                 if (query.isBlank() && tag == null) diaryRepo.timeline(window)
                 else diaryRepo.search(query.ifBlank { tag.orEmpty() }).map { entries ->
-                    val filtered = if (tag == null) entries else {
-                        val vocabulary = tagRepo?.vocabulary() ?: DiaryTagVocabulary()
+                    val filtered = if (tag == null || vocabulary == null) entries else {
                         entries.filter { matchesDiaryTag(it.tags, tag, vocabulary) }
                     }
                     filtered to false
@@ -259,7 +257,10 @@ class DiaryViewModel(
     }
 
     fun filterByTag(tag: String?) {
-        _state.update { it.copy(selectedTag = if (_state.value.selectedTag == tag) null else tag) }
+        _state.update {
+            val selected = tag?.let(it.tagVocabulary::canonical)
+            it.copy(selectedTag = selected.takeUnless { name -> it.selectedTag == name })
+        }
         loadDiaries()
     }
 

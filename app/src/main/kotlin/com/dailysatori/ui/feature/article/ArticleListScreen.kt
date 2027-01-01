@@ -82,6 +82,7 @@ fun ArticleListScreen(
     scrollToTopRequestKey: Int = 0,
     viewModelKey: String? = null,
     reserveHomeBottomBar: Boolean = false,
+    isActive: Boolean = true,
 ) {
     val viewModel: ArticlesViewModel = koinViewModel(key = viewModelKey)
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -91,7 +92,7 @@ fun ArticleListScreen(
     val coroutineScope = rememberCoroutineScope()
     val effectiveShowFavoritesOnly = if (lockFavoritesFilter) true else showFavoritesOnly
 
-    ArticleListEffects(
+    if (isActive) ArticleListEffects(
         state = state,
         listState = listState,
         lifecycleOwner = lifecycleOwner,
@@ -152,13 +153,12 @@ private fun ArticleListEffects(
     fun isAtTop(): Boolean = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
     val articleIds = remember(state.articles) { state.articles.map { it.id } }
     val lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+    DisposableEffect(viewModel) { onDispose { viewModel.stopObserving() } }
+    LaunchedEffect(viewModel, effectiveShowFavoritesOnly, externalFavoriteSourceId, embeddedSearchQuery) {
+        viewModel.setScope(embeddedSearchQuery.orEmpty(), effectiveShowFavoritesOnly, externalFavoriteSourceId)
+    }
     LaunchedEffect(lastVisibleIndex, state.hasMore) {
         if (state.hasMore && lastVisibleIndex >= state.articles.size - 5) viewModel.loadMoreArticles()
-    }
-    LaunchedEffect(effectiveShowFavoritesOnly) { viewModel.setFavoritesOnly(effectiveShowFavoritesOnly) }
-    LaunchedEffect(externalFavoriteSourceId, embeddedSearchQuery) {
-        viewModel.setExternalFavoriteSource(externalFavoriteSourceId)
-        viewModel.search(embeddedSearchQuery.orEmpty())
     }
     LaunchedEffect(refreshRequestKey) { if (refreshRequestKey > 0) viewModel.refreshArticles() }
     LaunchedEffect(scrollToTopRequestKey, state.articles.isNotEmpty()) {

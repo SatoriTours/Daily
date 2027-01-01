@@ -377,6 +377,7 @@ private fun UnifiedNewsSummaryPage(
                         )
                         is UnifiedNewsSourceSelection.RemoteSource -> UnifiedNewsSourceArticleContent(pageState, selection, viewModel, isActive = pageKey == selectedKey)
                         is UnifiedNewsSourceSelection.ExternalFavoriteSource -> ArticleListScreen(
+                            isActive = pageKey == selectedKey,
                             onArticleClick = onArticleClick,
                             showTopBar = false,
                             viewModelKey = pageKey,
@@ -387,6 +388,7 @@ private fun UnifiedNewsSummaryPage(
                             reserveHomeBottomBar = true,
                         )
                         UnifiedNewsSourceSelection.Favorites -> ArticleListScreen(
+                            isActive = pageKey == selectedKey,
                             onArticleClick = onArticleClick,
                             showTopBar = false,
                             showFavoritesOnly = true,
@@ -398,6 +400,7 @@ private fun UnifiedNewsSummaryPage(
                             reserveHomeBottomBar = true,
                         )
                         UnifiedNewsSourceSelection.LocalArticles -> ArticleListScreen(
+                            isActive = pageKey == selectedKey,
                             onArticleClick = onArticleClick,
                             showTopBar = false,
                             viewModelKey = pageKey,

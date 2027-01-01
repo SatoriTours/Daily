@@ -9,13 +9,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dailysatori.core.task.ArticlePostProcessingScheduler
 import com.dailysatori.countNewLeadingArticles
-import com.dailysatori.core.worker.ArticleProcessingScheduler
+import com.dailysatori.core.diagnostics.SafeAndroidLog
 import com.dailysatori.data.repository.ArticleRepository
 import com.dailysatori.data.repository.ArticleScopeHit
-import com.dailysatori.data.repository.TagRepository
 import com.dailysatori.shouldShowNewArticlesIndicator
 import com.dailysatori.shared.db.Article
-import com.dailysatori.shared.db.Tag
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +38,6 @@ data class ArticlesState(
     val showFavoritesOnly: Boolean = false,
     val externalFavoriteSourceId: Long? = null,
     val isSearchVisible: Boolean = false,
-    val tags: List<Tag> = emptyList(),
-    val dailyCounts: Map<Long, Long> = emptyMap(),
     val addUrl: String? = null,
     val addError: String? = null,
     val isAddingArticle: Boolean = false,
@@ -54,7 +55,6 @@ data class ArticlesState(
 
 class ArticlesViewModel(
     private val articleRepo: ArticleRepository,
-    private val tagRepo: TagRepository,
     private val enqueueArticle: (String) -> Unit,
     private val postProcessingScheduler: ArticlePostProcessingScheduler,
 ) : ViewModel() {
@@ -62,29 +62,24 @@ class ArticlesViewModel(
     val state: StateFlow<ArticlesState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
-    private var otherHitsJob: Job? = null
-    @Volatile private var searchMatches: List<ArticleScopeHit> = emptyList()
+    private var refreshJob: Job? = null
     private var rememberedTopArticleId: Long? = null
     private var rememberedWasAtTop = true
 
-    init {
-        com.dailysatori.core.diagnostics.SafeAndroidLog.d("ArticlesVM", "ViewModel initializing, loading articles...")
-        loadArticles()
-        viewModelScope.launch(Dispatchers.IO) {
-            tagRepo.getAll().collect { tags ->
-                _state.update { it.copy(tags = tags) }
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            articleRepo.getDailyCounts().collect { counts ->
-                _state.update { it.copy(dailyCounts = counts) }
-            }
-        }
+    // Start only when the list is on screen. The header can resolve this VM just to add an article.
+    @Synchronized
+    fun stopObserving() {
+        loadJob?.cancel()
+        refreshJob?.cancel()
     }
 
-    fun loadArticles() {
-        loadJob?.cancel()
+    @Synchronized
+    fun loadArticles() = observe(_state.value, debounce = false)
+
+    private fun observe(request: ArticlesState, debounce: Boolean) {
+        stopObserving()
         val timing = PerformanceSpan(PerformancePoint.ARTICLE_LIST_LOAD)
+        _state.update { it.copy(isLoading = debounce || it.articles.isEmpty(), isRefreshing = false, loadError = null) }
         loadJob = viewModelScope.launch(Dispatchers.IO + DiagnosticLog.traceContext(timing.trace)) {
             var firstPending = true
             fun first(result: PerformanceResult) {
@@ -92,21 +87,18 @@ class ArticlesViewModel(
                 firstPending = false
                 timing.finish(result)
             }
-            val current = _state.value
-            _state.update { it.copy(isLoading = it.articles.isEmpty(), loadError = null) }
-            com.dailysatori.core.diagnostics.SafeAndroidLog.d("ArticlesVM", "Loading articles with flow")
+            val owner = coroutineContext.job
             try {
-                articlesFlowFor(current).catch { error ->
+                if (debounce) delay(220)
+                articlesFlowFor(request).catch { error ->
                     first(PerformanceResult.FAILED)
-                    com.dailysatori.core.diagnostics.SafeAndroidLog.w("ArticlesVM", "Article observation failed", error)
-                    _state.update { it.copy(isLoading = false, isRefreshing = false, loadError = "文章列表读取失败，点击重试") }
+                    SafeAndroidLog.w("ArticlesVM", "Article observation failed", error)
+                    publish(owner) { it.copy(isLoading = false, isRefreshing = false, loadError = "文章列表读取失败，点击重试") }
                 }.collect { articles ->
                     first(if (articles.isEmpty()) PerformanceResult.EMPTY else PerformanceResult.OK)
-                    com.dailysatori.core.diagnostics.SafeAndroidLog.d("ArticlesVM", "Got ${articles.size} articles")
-                    _state.update { latest ->
-                        withOtherHits(latest.copy(articles = articles.take(latest.visibleLimit),
-                            hasMore = articles.size > latest.visibleLimit,
-                            isLoading = false, dataTrace = timing.trace, loadError = null))
+                    val hits = otherHits(request)
+                    publish(owner) { latest ->
+                        latest.withResults(articles, hits).copy(dataTrace = timing.trace, loadError = null)
                     }
                 }
             } finally {
@@ -115,101 +107,100 @@ class ArticlesViewModel(
         }
     }
 
+    // A synchronous SQLite read may finish after cancellation, even after A → B → A.
+    @Synchronized
+    private fun publish(owner: Job, transform: (ArticlesState) -> ArticlesState) {
+        if (owner.isActive) _state.update(transform)
+    }
+
+    private fun ArticlesState.withResults(articles: List<Article>, hits: List<ArticleScopeHit>): ArticlesState =
+        otherSourceHitsFor(copy(articles = articles.take(visibleLimit), hasMore = articles.size > visibleLimit,
+            isLoading = false, isRefreshing = false), hits)
+
+    private suspend fun otherHits(request: ArticlesState): List<ArticleScopeHit> {
+        currentCoroutineContext().ensureActive()
+        if (request.searchQuery.isBlank()) return emptyList()
+        return try {
+            articleRepo.searchArticleMatches(request.searchQuery, OTHER_SOURCE_HITS_FETCH_LIMIT,
+                favoritesOnly = request.showFavoritesOnly, tagId = request.cardTagFilter(),
+                sourceId = request.externalFavoriteSourceId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeAndroidLog.w("ArticlesVM", "Other article sources unavailable", e)
+            emptyList()
+        }
+    }
+
+    @Synchronized
     fun refreshArticles() {
         if (_state.value.loadError != null || loadJob?.isActive != true) {
             loadArticles()
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isRefreshing = true) }
+        if (refreshJob?.isActive == true || _state.value.isLoading) return
+        _state.update { it.copy(isRefreshing = true) }
+        val request = _state.value
+        refreshJob = viewModelScope.launch(Dispatchers.IO) {
+            val owner = coroutineContext.job
             try {
-                val articles = articlesSnapshotFor(_state.value)
-                _state.update { latest ->
-                    withOtherHits(latest.copy(articles = articles.take(latest.visibleLimit),
-                        hasMore = articles.size > latest.visibleLimit, isRefreshing = false, isLoading = false))
-                }
+                val articles = articlesSnapshotFor(request)
+                val hits = otherHits(request)
+                publish(owner) { if (it.isRefreshing) it.withResults(articles, hits) else it }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                com.dailysatori.core.diagnostics.SafeAndroidLog.w("ArticlesVM", "Failed to refresh articles", e)
-                _state.update { it.copy(isRefreshing = false, isLoading = false) }
+                SafeAndroidLog.w("ArticlesVM", "Failed to refresh articles", e)
+                publish(owner) { it.copy(isRefreshing = false, isLoading = false) }
             }
         }
     }
 
     private fun articlesFlowFor(current: ArticlesState): Flow<List<Article>> =
-        articleRepo.getCards(current.searchQuery, current.cardTagFilter(), current.cardFavoriteFilter(), current.cardSourceFilter(), current.visibleLimit + 1L)
+        articleRepo.getCards(current.searchQuery, current.cardTagFilter(), current.showFavoritesOnly,
+            current.externalFavoriteSourceId, current.visibleLimit + 1L)
 
     private fun articlesSnapshotFor(current: ArticlesState): List<Article> =
-        articleRepo.getCardsSync(current.searchQuery, current.cardTagFilter(), current.cardFavoriteFilter(), current.cardSourceFilter(), current.visibleLimit + 1L)
+        articleRepo.getCardsSync(current.searchQuery, current.cardTagFilter(), current.showFavoritesOnly,
+            current.externalFavoriteSourceId, current.visibleLimit + 1L)
 
     private fun ArticlesState.cardTagFilter(): Long? = selectedTagId.takeIf { searchQuery.isBlank() }
 
-    private fun ArticlesState.cardSourceFilter(): Long? = externalFavoriteSourceId
-
-    private fun ArticlesState.cardFavoriteFilter(): Boolean = showFavoritesOnly
-
+    @Synchronized
     fun loadMoreArticles() {
         if (!_state.value.hasMore) return
         _state.update { it.copy(visibleLimit = it.visibleLimit + 50, hasMore = false) }
         loadArticles()
     }
 
-    fun search(query: String) {
-        if (_state.value.searchQuery == query) return
-        _state.update { it.copy(searchQuery = query, visibleLimit = 50) }
-        loadOtherSourceHits(query)
-        loadArticles()
-    }
+    fun search(query: String) = setScope(query = query)
 
-    private fun loadOtherSourceHits(query: String) {
-        otherHitsJob?.cancel()
-        if (query.isBlank()) {
-            searchMatches = emptyList()
-            _state.update { it.copy(otherSourceHits = emptyList(), otherSourceHitsMore = false) }
+    fun filterByTag(tagId: Long?) = setScope(tagId = tagId)
+
+    fun toggleFavoritesOnly() = setFavoritesOnly(!_state.value.showFavoritesOnly)
+
+    fun setFavoritesOnly(enabled: Boolean) = setScope(favoritesOnly = enabled, sourceId = null)
+
+    @Synchronized
+    fun setScope(
+        query: String = _state.value.searchQuery,
+        favoritesOnly: Boolean = _state.value.showFavoritesOnly,
+        sourceId: Long? = _state.value.externalFavoriteSourceId,
+        tagId: Long? = _state.value.selectedTagId,
+    ) {
+        val current = _state.value
+        val favorites = favoritesOnly && sourceId == null
+        val tag = tagId.takeIf { sourceId == null }
+        val changed = current.searchQuery != query || current.showFavoritesOnly != favorites ||
+            current.externalFavoriteSourceId != sourceId || current.selectedTagId != tag
+        if (!changed) {
+            if (loadJob?.isActive != true) loadArticles()
             return
         }
-        otherHitsJob = viewModelScope.launch(Dispatchers.IO) {
-            val scope = _state.value
-            val matches = runCatching {
-                articleRepo.searchArticleMatches(query, OTHER_SOURCE_HITS_FETCH_LIMIT,
-                    favoritesOnly = scope.cardFavoriteFilter(), tagId = scope.cardTagFilter(),
-                    sourceId = scope.cardSourceFilter())
-            }.getOrDefault(emptyList())
-            searchMatches = matches
-            _state.update { withOtherHits(it) }
-        }
-    }
-
-    private fun withOtherHits(state: ArticlesState): ArticlesState =
-        otherSourceHitsFor(state, searchMatches)
-
-    fun filterByTag(tagId: Long?) {
-        _state.update { it.copy(selectedTagId = tagId, visibleLimit = 50) }
-        loadArticles()
-    }
-
-    fun toggleFavoritesOnly() {
-        _state.update { it.copy(showFavoritesOnly = !it.showFavoritesOnly, visibleLimit = 50) }
-        loadArticles()
-    }
-
-    fun setFavoritesOnly(enabled: Boolean) {
-        if (_state.value.showFavoritesOnly == enabled) return
-        _state.update { it.copy(showFavoritesOnly = enabled, externalFavoriteSourceId = null, visibleLimit = 50) }
-        loadArticles()
-    }
-
-    fun setExternalFavoriteSource(sourceId: Long?) {
-        if (_state.value.externalFavoriteSourceId == sourceId) return
-        _state.update {
-            it.copy(
-                externalFavoriteSourceId = sourceId,
-                visibleLimit = 50,
-                showFavoritesOnly = if (sourceId != null) false else it.showFavoritesOnly,
-                searchQuery = if (sourceId != null) "" else it.searchQuery,
-                selectedTagId = if (sourceId != null) null else it.selectedTagId,
-            )
-        }
-        loadArticles()
+        _state.update { it.copy(searchQuery = query, showFavoritesOnly = favorites, selectedTagId = tag,
+            externalFavoriteSourceId = sourceId, visibleLimit = 50, hasMore = false,
+            otherSourceHits = emptyList(), otherSourceHitsMore = false) }
+        observe(_state.value, debounce = query.isNotBlank() && current.searchQuery != query)
     }
 
     fun toggleSearch() {

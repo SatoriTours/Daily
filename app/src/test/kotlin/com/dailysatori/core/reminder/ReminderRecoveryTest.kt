@@ -94,6 +94,26 @@ class ReminderRecoveryTest {
     }
 
     @Test
+    fun recoveryReadsEachLatestVersionOnlyOnceWhenItIsScheduled() {
+        val initial = FakeStore(listOf(reminder("first"), reminder("second")), false)
+        val updated = FakeStore(listOf(reminder("second", version = 8)), false)
+        val reads = mutableListOf<String>()
+        val scheduler = FakeScheduler()
+        val store = object : ReminderDeliveryStore by initial {
+            override fun get(id: String): Reminder = error("Separate reminder read")
+            override fun state(id: String): ReminderState = error("Separate state read")
+            override fun scheduleSnapshot(id: String): com.dailysatori.data.repository.ReminderScheduleSnapshot? {
+                reads += id
+                return if ("first" in scheduler.pending) updated.scheduleSnapshot(id) else initial.scheduleSnapshot(id)
+            }
+        }
+        ReminderCoordinator(store, ReminderScheduleEngine(), scheduler, FakeNotifier(),
+            FixedClock(instant("2026-09-02T08:00:00Z")), currentTimeZone = { TimeZone.UTC }).recomputeAll()
+        assertEquals(listOf("first", "second"), reads)
+        assertEquals(8, scheduler.pending.getValue("second").expectedVersion)
+    }
+
+    @Test
     fun timezoneRecoveryPreservesTenOClockLocalWallClockIntent() {
         val tokyo = TimeZone.of("Asia/Tokyo")
         val fixture = fixture(
@@ -308,8 +328,11 @@ class ReminderRecoveryTest {
         private val reminders = initial.associateBy { it.id }.toMutableMap()
         private val states = initial.associate { it.id to ReminderState(0, null) }.toMutableMap()
         override fun get(id: String): Reminder? = reminders[id]
-        override fun active(now: Instant): List<Reminder> = reminders.values.filter {
+        override fun recoverAndListIds(now: Instant): List<String> = reminders.values.filter {
             exposeTerminalAsActive || it.status in deliverable
+        }.map { it.id }
+        override fun scheduleSnapshot(id: String) = get(id)?.let {
+            com.dailysatori.data.repository.ReminderScheduleSnapshot(it, states.getValue(id))
         }
         override fun state(id: String): ReminderState? = states[id]
         override fun markDelivered(id: String, expectedVersion: Long, at: Instant, timeZone: TimeZone): Long? {
@@ -330,6 +353,8 @@ class ReminderRecoveryTest {
         }
         override fun complete(id: String, at: Instant) = false
         override fun complete(id: String, expectedVersion: Long, at: Instant) = false
+        override fun expire(id: String, expectedVersion: Long, at: Instant) =
+            get(id)?.version == expectedVersion && expire(id, at)
         override fun expire(id: String, at: Instant): Boolean {
             val current = reminders[id] ?: return false
             if (current.status in terminal) return false

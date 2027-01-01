@@ -45,7 +45,7 @@ class DatabaseMigration(
             ::migrateV56ToV57, ::migrateV57ToV58, ::migrateV58ToV59, ::migrateV59ToV60,
             ::migrateV60ToV61, ::migrateV61ToV62, ::migrateV62ToV63, ::migrateV63ToV64,
             ::migrateV64ToV65, ::migrateV65ToV66, ::migrateV66ToV67, ::migrateV67ToV68,
-            ::migrateV68ToV69,
+            ::migrateV68ToV69, ::migrateV69ToV70,
         )
     }
 
@@ -1310,6 +1310,19 @@ class DatabaseMigration(
         } catch (error: Exception) {
             log.e(error) { "V68 -> V69: remote feed source description" }
         }
+    }
+
+    // Same projection and FTS contents. Replace only the query definitions, in this transaction.
+    internal fun migrateV69ToV70() {
+        val definitions = DatabaseSchemaInventory.objectStatements(driver)
+        val names = listOf("view:diary_record", "trigger:diary_fts_insert", "trigger:diary_fts_update",
+            "trigger:diary_tag_fts_insert", "trigger:diary_tag_fts_update", "trigger:diary_tag_fts_delete",
+            "trigger:diary_tag_fts_definition")
+        check(!DatabaseSchemaInventory.hasTriggersOn(driver, setOf("diary_record"))) { "日记视图有未知触发器" }
+        for (key in names.asReversed()) {
+            driver.execute(null, "DROP ${key.substringBefore(':')} ${key.substringAfter(':')}", 0)
+        }
+        for (key in names) driver.execute(null, definitions.getValue(key), 0)
     }
 
     private fun installDerivedStructures(prefix: String, migration: String) {

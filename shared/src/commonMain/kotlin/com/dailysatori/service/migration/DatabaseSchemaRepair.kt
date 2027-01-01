@@ -27,6 +27,9 @@ internal object DatabaseSchemaRepair {
             }
         }
         if (version < 41) DatabaseMigration.migrateFts4Schema(::record)
+        // These triggers predate diary_record and must also work on 41–44 without the view.
+        if (version in 41L..69L) DiaryTagMigration.runtimeSchema.forEach(::record)
+        if (version in 45L..69L) statements["view:diary_record"] = SchemaRetirementMigration.recordView
         if (version < 45) DatabaseMigration.migrateDiaryThreadSchema(::record)
         return statements
     }

@@ -8,6 +8,12 @@ internal object DiaryLegacyFieldsFixture {
         val fields=DatabaseSchemaInventory.strings(d,"SELECT name FROM pragma_table_info('diary')")
         if("tags" in fields && "images" in fields) return
         d.execute(null,"DROP VIEW IF EXISTS diary_record",0)
+        // Schema 44 has no diary_record. Restore its original tag and content triggers too.
+        DiaryTagMigration.runtimeSchema.filter { it.startsWith("CREATE TRIGGER") }.forEach { sql ->
+            val name = sql.removePrefix("CREATE TRIGGER ").substringBefore(' ')
+            d.execute(null,"DROP TRIGGER IF EXISTS $name",0)
+            d.execute(null,sql,0)
+        }
         for(name in listOf("tags","images")) if(name !in fields)
             d.execute(null,"ALTER TABLE diary ADD COLUMN $name TEXT",0)
         triggers.forEach { (name,sql) ->

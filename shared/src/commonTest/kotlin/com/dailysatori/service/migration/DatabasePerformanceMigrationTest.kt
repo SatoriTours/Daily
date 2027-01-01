@@ -17,6 +17,16 @@ import kotlin.test.assertTrue
 
 class DatabasePerformanceMigrationTest {
     @Test
+    fun diaryByIdRestrictsAssignmentsBeforeSorting() {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            DailySatoriDatabase.Schema.create(driver)
+            val plan = queryPlan(driver, "selectDiaryById")
+            assertTrue(plan.any { "SEARCH a " in it && "diary_id=?" in it }, plan.toString())
+            assertFalse(plan.any { "SCAN a " in it || "MATERIALIZE diary_active_tags" in it }, plan.toString())
+        }
+    }
+
+    @Test
     fun localArticleListsUseAnOrderedIndexInsteadOfSortingFullRows() = withDatabase { driver, db ->
         seedArticles(driver)
         assertEquals(listOf(2L, 1L), ArticleRepository(db).getLocalSync().map { it.id })
@@ -69,6 +79,7 @@ class DatabasePerformanceMigrationTest {
         val schema = File("src/commonMain/sqldelight/com/dailysatori/shared/db/DailySatori.sq").readText()
         val sql = Regex("(?m)^$name:\\n([\\s\\S]*?);").find(schema)!!.groupValues[1]
             .replace("LIMIT ? OFFSET ?", "LIMIT 5 OFFSET 0")
+            .replace("WHERE id = ?", "WHERE id = 7")
             .replace("created_at >= ? AND created_at <= ?", "created_at >= 0 AND created_at <= 100")
             .replace(":task_type", "'external_favorite_sync'")
             .replace(":runnable_at", "10000").replace(":task_limit", "1").replace(":after_ms", "10000")

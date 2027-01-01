@@ -179,8 +179,9 @@ internal class DatabaseSchemaUpgrade(
         // V67 adds only empty derived structures and mutation triggers, after all earlier writes.
         // V68 only installs empty, explicitly populated vector tables and delete triggers.
         // V69 adds a nullable RSS staging column; it does not rewrite rows or fire triggers.
-        private const val NEWS_ONLY_TARGET = 69L
-        private val NEWS_ONLY_SOURCES = 56L..68L
+        // V70 replaces a view and its FTS triggers. It writes no diary or search rows.
+        private const val NEWS_ONLY_TARGET = 70L
+        private val NEWS_ONLY_SOURCES = 56L..69L
         /**
          * The only tables V56-V62 touch; their constraints, references and rows are still verified.
          * V61 and V62 add one column each without rewriting any row.

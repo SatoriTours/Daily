@@ -18,6 +18,45 @@ import org.junit.Assume.assumeTrue
 
 /** Uses the actual pre-refactor DDL, not current generated tables relabelled as version 38. */
 class HistoricalSchemaUpgradeTest {
+    @Test fun v69ChangesOnlyDiaryDefinitionsAndKeepsFtsInSync() = fixture { root, db, key ->
+        val before = jdbc(db).use { driver ->
+            advanceHistoricalTo(driver, 69)
+            MigrationContentSnapshot.capture(driver)
+        }
+        val upgrade = upgrade(root, db, key, export = { _, _ -> error("Unexpected database copy") })
+        repeat(2) { upgrade.upgrade() }
+        jdbc(db).use { driver ->
+            before.requirePreserved(driver)
+            assertEquals("70", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals(listOf("1"), sqlStrings(driver, "SELECT rowid FROM diary_fts WHERE diary_fts MATCH '旧标签'"))
+            fun write(sql: String) = driver.execute(null, sql, 0)
+            fun tags(id: Int, expected: String?) {
+                val row = DailySatoriDatabase(driver).dailySatoriQueries.selectDiaryById(id.toLong()).executeAsOne()
+                assertEquals(expected, row.tags)
+                assertNull(row.images)
+                assertEquals(listOf(row.content + "|" + expected.orEmpty()), sqlStrings(driver,
+                    "SELECT content||'|'||coalesce(tags,'') FROM diary_fts WHERE rowid=$id"))
+            }
+            write("INSERT INTO diary(id,content,created_at,updated_at) VALUES (81,'body',1,1),(82,'other',1,1)")
+            tags(81, null)
+            write("INSERT INTO diary_tag_definition(id,name) VALUES (81,'a'),(82,'b'),(83,'c')")
+            write("""INSERT INTO diary_tag_assignment(diary_id,tag_id,origin,state,position) VALUES
+                (81,81,'manual','active',1),(81,82,'manual','active',0),(81,83,'automatic','suppressed',0)""")
+            tags(81, "b,a")
+            write("UPDATE diary_tag_assignment SET state='active' WHERE tag_id=83")
+            tags(81, "b,c,a")
+            write("UPDATE diary_tag_assignment SET diary_id=82 WHERE tag_id=82")
+            tags(81, "c,a")
+            tags(82, "b")
+            write("UPDATE diary_tag_definition SET name='renamed' WHERE id=83")
+            write("UPDATE diary SET content='edited' WHERE id=81")
+            tags(81, "renamed,a")
+            assertEquals(listOf("81"), sqlStrings(driver, "SELECT rowid FROM diary_fts WHERE diary_fts MATCH 'renamed edited'"))
+            write("DELETE FROM diary_tag_assignment WHERE diary_id=82")
+            tags(82, null)
+        }
+    }
+
     @Test fun v65BackfillLooksUpOnlyProvenArticlesWithoutScanningBodies() = fixture(false) { _, db, _ ->
         jdbc(db).use { driver ->
             advanceHistoricalTo(driver, 65)
@@ -670,6 +709,7 @@ class HistoricalSchemaUpgradeTest {
                 .values.forEach { driver.execute(null, it, 0) }
         }
         if (version >= 69) driver.execute(null, "ALTER TABLE remote_feed_staged_article ADD COLUMN source_description TEXT", 0)
+        if (version >= 70) DatabaseMigration(driver, settings(driver)).migrateV69ToV70()
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }

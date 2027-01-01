@@ -212,10 +212,6 @@ class ArticleRepository(private val db: DailySatoriDatabase) {
             q.searchExternalFavoriteArticlesBySourceFts(sourceId, query.toFtsPhraseQuery(), query).asFlow().mapToList(Dispatchers.IO)
         }
 
-    fun getDailyCounts(): Flow<Map<Long, Long>> =
-        q.selectArticleDailyCounts().asFlow().mapToList(Dispatchers.IO)
-            .map { list -> list.associate { it.article_day to it.article_count } }
-
     fun getById(id: Long) = q.selectArticleById(id).executeAsOneOrNull()
 
     fun observeById(id: Long): Flow<Article?> =

@@ -476,7 +476,10 @@ class ReminderCoordinatorTest {
         private var state = ReminderState(0, null)
         var afterDelivered: (() -> Unit)? = null
         override fun get(id: String): Reminder? = reminder?.takeIf { it.id == id }
-        override fun active(now: Instant): List<Reminder> = listOfNotNull(reminder).filter { it.status in deliverable }
+        override fun recoverAndListIds(now: Instant) = listOfNotNull(reminder?.takeIf { it.status in deliverable }?.id)
+        override fun scheduleSnapshot(id: String) = get(id)?.let {
+            com.dailysatori.data.repository.ReminderScheduleSnapshot(it, state)
+        }
         override fun state(id: String): ReminderState? = state.takeIf { reminder?.id == id }
         override fun markDelivered(id: String, expectedVersion: Long, at: Instant, timeZone: TimeZone): Long? {
             var delivered: Reminder? = null

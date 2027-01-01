@@ -70,7 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import com.dailysatori.R
-import com.dailysatori.service.reminder.ReminderSummary
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dailysatori.ui.feature.myspace.MySpaceScreen
 import com.dailysatori.ui.feature.book.BooksScreen
 import com.dailysatori.ui.feature.diary.DiaryScreen
@@ -90,8 +90,6 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.koin.androidx.compose.koinViewModel
-import kotlinx.datetime.todayIn
-import com.dailysatori.ui.feature.profile.localDayTicker
 
 data class TabItem(
     val label: String,
@@ -180,9 +178,7 @@ fun HomeScreen(
     var myPreviewSeed by rememberSaveable { mutableIntStateOf(Random.nextInt()) }
     val myListState = rememberLazyListState()
     val reminderViewModel: ReminderViewModel = koinViewModel()
-    val reminders by reminderViewModel.reminders.collectAsState()
-    val today by remember { localDayTicker() }.collectAsState(initial = kotlinx.datetime.Clock.System.todayIn(kotlinx.datetime.TimeZone.currentSystemDefault()))
-    val todayReminderCount = ReminderSummary.todayPendingCount(reminders, today)
+    val todayReminderCount by reminderViewModel.todayPendingCount.collectAsStateWithLifecycle()
     val hazeState = rememberHazeState()
     val requestedDiaryId by DiaryRecordingOpenRequest.diaryId.collectAsState()
     val redirect = ReminderOpenRequest.state.pending.value != null ||

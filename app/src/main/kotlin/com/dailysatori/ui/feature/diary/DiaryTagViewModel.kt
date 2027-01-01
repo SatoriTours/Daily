@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,7 +51,9 @@ class DiaryTagViewModel(
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            tags.observeCatalog().collect { catalog ->
+            _state.subscriptionCount.map { it > 0 }.distinctUntilChanged().flatMapLatest { visible ->
+                if (visible) tags.observeCatalog() else emptyFlow()
+            }.collect { catalog ->
                 _state.update { it.copy(vocabulary = catalog.vocabulary, counts = catalog.counts,
                     enabled = catalog.enabled, canUndo = catalog.canUndo, missingCount = catalog.missingIds.size) }
             }

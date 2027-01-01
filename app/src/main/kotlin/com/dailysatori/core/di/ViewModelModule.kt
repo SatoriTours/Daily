@@ -134,7 +134,6 @@ val viewModelModule: Module = module {
     viewModel {
         ArticlesViewModel(
             articleRepo = get<ArticleRepository>(),
-            tagRepo = get<TagRepository>(),
             enqueueArticle = get<com.dailysatori.core.worker.ArticleProcessingScheduler>()::enqueueConfirmed,
             postProcessingScheduler = get(),
         )
