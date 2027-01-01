@@ -8,9 +8,11 @@ import com.dailysatori.service.diary.SpeechTranscriptionApi
 import com.dailysatori.service.diary.SpeechTranscriptionException
 import com.dailysatori.service.diary.TranscriptionErrorCode
 import com.dailysatori.service.i18n.I18nService
+import com.dailysatori.service.diary.speechModelOptions
 import com.dailysatori.service.diary.speechSettingsProviders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -29,11 +31,19 @@ data class SpeechSettingsState(
     val message: String? = null,
     val isError: Boolean = false,
     val savedConfig: SpeechConfig? = null,
+    val refreshedModels: List<String> = emptyList(),
+    val refreshingModels: Boolean = false,
+    val refreshMessage: String? = null,
+    val refreshError: Boolean = false,
 ) {
     val editable: Boolean get() = loaded && !saving && !testing
     val hasChanges: Boolean get() = loaded && config != (savedConfig ?: speechSettingsProviders.first().newConfig())
     val canSave: Boolean get() = editable && hasChanges && config.validationError() == null
     val canTest: Boolean get() = editable && config.validationError() == null
+    val modelOptions: List<String>
+        get() = speechSettingsProviders.firstOrNull { it.id == config.provider }
+            ?.let { provider -> speechModelOptions(provider, refreshedModels, listOfNotNull(config.model, savedConfig?.model)) }
+            ?: emptyList()
 }
 
 class SpeechSettingsViewModel(
@@ -45,6 +55,8 @@ class SpeechSettingsViewModel(
     val state = _state.asStateFlow()
     private val drafts = mutableMapOf<String, SpeechConfig>()
     private val presets = mutableMapOf<String, String>()
+    private var refreshJob: Job? = null
+    private var refreshGeneration = 0L
 
     init {
         viewModelScope.launch {
@@ -71,20 +83,24 @@ class SpeechSettingsViewModel(
         val provider = speechSettingsProviders.firstOrNull { it.id == id } ?: return
         val current = _state.value.config
         if (current.provider == id) return
+        cancelModelRefresh(clearModels = true)
         drafts[current.provider] = current.copy(apiKey = "")
         updateConfig(drafts[id] ?: provider.newConfig())
     }
 
     fun setModel(value: String) {
         val provider = speechSettingsProviders.firstOrNull { it.id == _state.value.config.provider } ?: return
-        if (_state.value.editable && value in provider.models) {
+        if (_state.value.editable && value in _state.value.modelOptions) {
             presets[provider.id] = value
             updateConfig(_state.value.config.copy(model = value))
         }
     }
     fun setAddress(value: String) {
         val current = _state.value.config
-        if (value != current.apiAddress) updateConfig(current.copy(apiAddress = value, apiKey = ""))
+        if (value != current.apiAddress) {
+            cancelModelRefresh(clearModels = true)
+            updateConfig(current.copy(apiAddress = value, apiKey = ""))
+        }
     }
 
     fun setCustomModel(value: String) {
@@ -94,7 +110,12 @@ class SpeechSettingsViewModel(
         updateConfig(current.copy(model = value.ifBlank { presets[provider.id] ?: provider.models.first() }))
     }
 
-    fun setApiKey(value: String) = updateConfig(_state.value.config.copy(apiKey = value))
+    fun setApiKey(value: String) {
+        val current = _state.value.config
+        if (!_state.value.editable || value == current.apiKey) return
+        cancelModelRefresh(clearModels = true)
+        updateConfig(current.copy(apiKey = value))
+    }
 
     private fun updateConfig(config: SpeechConfig) {
         if (_state.value.editable) _state.update { it.copy(config = config, message = null, isError = false) }
@@ -102,9 +123,82 @@ class SpeechSettingsViewModel(
 
     fun discardChanges() {
         if (!_state.value.editable) return
+        cancelModelRefresh(clearModels = true)
         drafts.clear()
         presets.clear()
         _state.update { it.copy(config = it.savedConfig ?: speechSettingsProviders.first().newConfig(), message = null, isError = false) }
+    }
+
+    private fun cancelModelRefresh(clearModels: Boolean) {
+        refreshGeneration++
+        refreshJob?.cancel()
+        refreshJob = null
+        _state.update {
+            it.copy(
+                refreshingModels = false,
+                refreshMessage = null,
+                refreshError = false,
+                refreshedModels = if (clearModels) emptyList() else it.refreshedModels,
+            )
+        }
+    }
+
+    fun refreshModels() {
+        val snapshot = _state.value
+        if (!snapshot.editable || snapshot.refreshingModels) return
+        if (snapshot.config.provider != "dashscope") return
+        val provider = speechSettingsProviders.firstOrNull { it.id == "dashscope" } ?: return
+        val validation = snapshot.config.copy(model = provider.models.first()).validationError()
+        if (validation != null) {
+            _state.update { it.copy(refreshMessage = validation, refreshError = true) }
+            return
+        }
+        val generation = ++refreshGeneration
+        val address = snapshot.config.apiAddress
+        val key = snapshot.config.apiKey
+        _state.update { it.copy(refreshingModels = true, refreshMessage = null, refreshError = false) }
+        refreshJob = viewModelScope.launch {
+            try {
+                val models = withTimeout(30_000) {
+                    withContext(Dispatchers.IO) { api.fetchBailianModels(address, key) }
+                }
+                if (generation != refreshGeneration) return@launch
+                if (models.isEmpty()) {
+                    refreshFailed(generation, "speech_refresh.empty")
+                } else {
+                    _state.update {
+                        it.copy(refreshedModels = models, refreshMessage = i18n.t("speech_refresh.success"), refreshError = false)
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                refreshFailed(generation, "speech_refresh.failed")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: SpeechTranscriptionException) {
+                val messageKey = when (error.code) {
+                    TranscriptionErrorCode.AUTH_FAILED -> "speech_refresh.auth"
+                    TranscriptionErrorCode.SERVICE_UNAVAILABLE -> "speech_refresh.unavailable"
+                    else -> "speech_refresh.failed"
+                }
+                refreshFailed(generation, messageKey)
+            } catch (_: HttpRequestTimeoutException) {
+                refreshFailed(generation, "speech_refresh.failed")
+            } catch (_: IOException) {
+                refreshFailed(generation, "speech_refresh.failed")
+            } catch (_: Exception) {
+                refreshFailed(generation, "speech_refresh.failed")
+            } finally {
+                if (generation == refreshGeneration) {
+                    refreshJob = null
+                    _state.update { it.copy(refreshingModels = false) }
+                }
+            }
+        }
+    }
+
+    private fun refreshFailed(generation: Long, messageKey: String) {
+        if (generation != refreshGeneration) return
+        _state.update { it.copy(refreshMessage = i18n.t(messageKey), refreshError = true) }
     }
 
     fun testConfiguration(loadAudio: () -> Pair<ByteArray, String>) {

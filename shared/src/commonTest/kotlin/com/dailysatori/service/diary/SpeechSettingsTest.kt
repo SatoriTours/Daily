@@ -139,6 +139,33 @@ class SpeechSettingsTest {
         assertFailsWith<IllegalArgumentException> { service.save(valid.copy(apiKey = "")) }
     }
 
+    @Test fun dashscopeDefaultsToQwenAudio4AndPreservesSavedFutureModels() {
+        val default = speechProviders.single { it.id == "dashscope" }.newConfig()
+        assertEquals("qwen-audio-4-asr", default.model)
+        assertNull(default.copy(apiKey = "key").validationError())
+        val future = SpeechConfig("dashscope", "qwen-audio-5.2-asr-flash",
+            "https://ws123.cn-beijing.maas.aliyuncs.com/api/v1", "key")
+        assertNull(future.validationError())
+        service.save(future)
+        assertEquals(future, SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db))).load())
+        for (bad in listOf("qwen-audio-4-asr-realtime", "qwen-audio-4-asr-async", "qwen-audio-asr-flash",
+            "qwen-audio-4.0-asr-realtime", "qwen-audio-4-asr-filetrans")) {
+            assertNotNull(future.copy(model = bad).validationError(), bad)
+        }
+    }
+
+    @Test fun refreshedBailianModelsPreserveBuiltinsAndSelectedInVersionOrder() {
+        val provider = speechProviders.single { it.id == "dashscope" }
+        val filtered = filterBailianAsrModels(listOf(
+            "qwen-audio-3.1-asr-flash", "qwen-audio-4-asr", "other", "qwen-audio-4-asr-realtime",
+            "qwen-audio-4-asr", "qwen-audio-3.2-asr",
+        ))
+        assertEquals(listOf("qwen-audio-4-asr", "qwen-audio-3.2-asr", "qwen-audio-3.1-asr-flash"), filtered)
+        val options = speechModelOptions(provider, filtered, listOf("qwen-audio-5.0-asr", "qwen-audio-3.0-asr-flash"))
+        assertEquals(listOf("qwen-audio-5.0-asr", "qwen-audio-4-asr", "qwen-audio-3.2-asr",
+            "qwen-audio-3.1-asr-flash", "qwen-audio-3.0-asr-flash", "qwen3-asr-flash"), options)
+    }
+
     private object TestCipher : SecretValueCipher {
         override fun encrypt(value: String) = "encrypted:$value"
         override fun decrypt(value: String) = value.removePrefix("encrypted:")

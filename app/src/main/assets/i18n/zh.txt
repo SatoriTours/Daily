@@ -1234,6 +1234,8 @@ models.failed	连接失败，请检查地址、模型、密钥和网络。
 models.confirm_speech	旧语音设置无法确认，请手动配置。
 models.speech_saved	语音模型已保存
 models.speech_custom	自定义（OpenAI 兼容）
+models.refresh_models	刷新模型
+models.refreshing_models	刷新中…
 models.text_custom	OpenAI 兼容服务
 speech_test.button	选择音频并测试
 speech_test.testing	正在测试转写…
@@ -1246,6 +1248,11 @@ speech_test.audio	测试失败：请选择不超过 1 MB、包含清晰人声的
 speech_test.timeout	测试失败：30 秒内未完成转写。请检查网络和服务商状态后重试。
 speech_test.network	测试失败：无法读取音频或连接服务。请检查文件访问权限、网络和代理设置后重试。
 speech_test.rejected	测试失败：服务拒绝请求或未返回有效转写文字。请检查音频格式、模型权限及服务商配置后重试。
+speech_refresh.success	模型列表已更新。
+speech_refresh.empty	未返回可用的转写模型，已保留当前列表。
+speech_refresh.failed	刷新失败：请检查 API 密钥、服务地址和网络后重试。
+speech_refresh.auth	刷新失败：鉴权或权限校验未通过，请检查 API 密钥和模型权限。
+speech_refresh.unavailable	刷新失败：服务暂不可用或请求受限，请稍后重试。
 settings_home.capabilities	AI 与工具
 settings_home.data	数据与隐私
 settings_home.application	应用与支持

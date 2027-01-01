@@ -149,6 +149,7 @@ private fun SpeechFields(vm: SpeechSettingsViewModel, t: (String) -> String, i18
     val config = state.config
     val provider = speechProviders.first { it.id == config.provider }
     val custom = provider.id == "compatible"
+    val models = state.modelOptions
     FormCard {
         Selector(t("provider"), if (provider.id == "compatible") t("speech_custom") else provider.name,
             speechProviders.map { if (it.id == "compatible") t("speech_custom") else it.name }, state.editable,
@@ -157,13 +158,28 @@ private fun SpeechFields(vm: SpeechSettingsViewModel, t: (String) -> String, i18
         }
         if (custom) AddressField(config.apiAddress, state.editable, t, vm::setAddress, required = true)
         Rule()
-        Selector(t("asr"), speechModelDisplayName(config.model), provider.models.map(::speechModelDisplayName),
-            state.editable, config.model, provider.modelHint(config.model)) { vm.setModel(provider.models[it]) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                Selector(t("asr"), speechModelDisplayName(config.model), models.map(::speechModelDisplayName),
+                    state.editable, config.model, provider.modelHint(config.model)) { vm.setModel(models[it]) }
+            }
+            if (provider.id == "dashscope") {
+                TextButton(
+                    onClick = vm::refreshModels,
+                    enabled = state.editable && !state.refreshingModels,
+                ) {
+                    Text(t(if (state.refreshingModels) "refreshing_models" else "refresh_models"))
+                }
+            }
+        }
+        if (provider.id == "dashscope") {
+            state.refreshMessage?.let { Hint(it, active = !state.refreshError, error = state.refreshError) }
+        }
         Rule()
         KeyField(config.apiKey, state.savedConfig?.apiKey, state.editable, t, vm::setApiKey)
     }
-    Advanced(config.apiAddress, config.model.takeIf { it !in provider.models }.orEmpty(),
-        config.model.takeIf { it in provider.models } ?: provider.models.first(),
+    Advanced(config.apiAddress, config.model.takeIf { it !in models }.orEmpty(),
+        config.model.takeIf { it in models } ?: models.firstOrNull().orEmpty(),
         state.editable, t, vm::setAddress, vm::setCustomModel, restricted = !provider.customModels, inlineAddress = custom)
     val warning = if (state.hasChanges) config.validationError() else null
     TestAction(i18n.t(if (state.testing) "speech_test.testing" else "speech_test.button"),
@@ -182,9 +198,13 @@ private fun FormCard(content: @Composable ColumnScope.() -> Unit) {
 private fun Rule() = HorizontalDivider(thickness = BorderWidth.xs, color = MaterialTheme.colorScheme.outlineVariant)
 
 @Composable
-private fun Hint(value: String, active: Boolean = false) {
+private fun Hint(value: String, active: Boolean = false, error: Boolean = false) {
     Text(value, style = MaterialTheme.typography.bodySmall,
-        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        color = when {
+            error -> MaterialTheme.colorScheme.error
+            active -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        })
 }
 
 @Composable

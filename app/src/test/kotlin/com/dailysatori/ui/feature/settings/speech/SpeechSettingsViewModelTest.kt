@@ -272,6 +272,144 @@ class SpeechSettingsViewModelTest {
         assertEquals("saved-key", model.state.value.config.apiKey)
     }
 
+    @Test fun bailianRefreshMergesModelsAndPreservesBuiltinsSelectedAndSavedConfig() = withModel(
+        initial = SpeechConfig("dashscope", "qwen-audio-5.0-asr",
+            "https://ws123.cn-beijing.maas.aliyuncs.com/api/v1", "saved-key"),
+        engine = MockEngine { request ->
+            assertEquals("https://ws123.cn-beijing.maas.aliyuncs.com/api/v1/models",
+                request.url.toString().substringBefore('?'))
+            assertEquals("ASR", request.url.parameters["capabilities"])
+            assertEquals("1", request.url.parameters["page_no"])
+            assertEquals("20", request.url.parameters["page_size"])
+            assertEquals("Bearer saved-key", request.headers[HttpHeaders.Authorization])
+            respond("{\"output\":{\"total\":4,\"models\":[{\"model\":\"qwen-audio-4-asr\"}," +
+                "{\"model\":\"qwen-audio-3.2-asr\"},{\"model\":\"qwen-audio-3.2-asr\"}," +
+                "{\"model\":\"qwen-audio-4-asr-realtime\"}]}}", HttpStatusCode.OK)
+        },
+    ) { model, service ->
+        assertEquals("qwen-audio-5.0-asr", model.state.value.config.model)
+        val saved = service.load()
+        model.refreshModels()
+        val result = withTimeout(5_000) {
+            model.state.first { !it.refreshingModels && it.refreshMessage != null }
+        }
+        assertFalse(result.refreshError)
+        assertTrue(result.refreshMessage.orEmpty().contains("已更新"))
+        assertEquals(listOf("qwen-audio-5.0-asr", "qwen-audio-4-asr", "qwen-audio-3.2-asr",
+            "qwen-audio-3.1-asr-flash", "qwen-audio-3.0-asr-flash", "qwen3-asr-flash"), result.modelOptions)
+        assertEquals(saved, service.load())
+        assertFalse(result.hasChanges)
+        assertFalse(result.refreshMessage.orEmpty().contains("saved-key"))
+    }
+
+    @Test fun bailianRefreshEmptyAndFailureKeepExistingModels() {
+        var calls = 0
+        withModel(
+            initial = SpeechConfig("dashscope", "qwen-audio-4-asr", "https://dashscope.aliyuncs.com", "saved-key"),
+            engine = MockEngine {
+                calls++
+                when (calls) {
+                    1 -> respond("{\"output\":{\"total\":1,\"models\":[{\"model\":\"qwen-audio-4.2-asr\"}]}}",
+                        HttpStatusCode.OK)
+                    2 -> respond("{\"output\":{\"total\":0,\"models\":[]}}", HttpStatusCode.OK)
+                    else -> respond("echo saved-key", HttpStatusCode.Unauthorized)
+                }
+            },
+        ) { model, _ ->
+            model.refreshModels()
+            var result = withTimeout(5_000) {
+                model.state.first { !it.refreshingModels && it.refreshMessage != null }
+            }
+            assertFalse(result.refreshError)
+            assertTrue("qwen-audio-4.2-asr" in result.modelOptions)
+            model.refreshModels()
+            result = withTimeout(5_000) {
+                model.state.first { !it.refreshingModels && it.refreshError && it.refreshMessage?.contains("未返回") == true }
+            }
+            assertTrue("qwen-audio-4.2-asr" in result.modelOptions)
+            assertTrue("qwen-audio-4-asr" in result.modelOptions)
+            model.refreshModels()
+            result = withTimeout(5_000) {
+                model.state.first { !it.refreshingModels && it.refreshError && it.refreshMessage?.contains("鉴权") == true }
+            }
+            assertTrue("qwen-audio-4.2-asr" in result.modelOptions)
+            assertFalse(result.refreshMessage.orEmpty().contains("saved-key"))
+        }
+    }
+
+    @Test fun bailianRefreshIncompletePaginationPreservesExistingModels() {
+        var calls = 0
+        withModel(
+            initial = SpeechConfig("dashscope", "qwen-audio-4-asr", "https://dashscope.aliyuncs.com", "saved-key"),
+            engine = MockEngine {
+                calls++
+                when (calls) {
+                    1 -> respond("{\"output\":{\"total\":1,\"models\":[{\"model\":\"qwen-audio-4.2-asr\"}]}}",
+                        HttpStatusCode.OK)
+                    2 -> respond("{\"output\":{\"total\":21,\"models\":[" +
+                        (0 until 19).joinToString(",") { "{\"model\":\"other-$it\"}" } +
+                        ",{\"model\":\"qwen-audio-9.9-asr\"}]}}", HttpStatusCode.OK)
+                    else -> respond("{\"output\":{\"total\":21,\"models\":[]}}", HttpStatusCode.OK)
+                }
+            },
+        ) { model, _ ->
+            model.refreshModels()
+            var result = withTimeout(5_000) {
+                model.state.first { !it.refreshingModels && it.refreshMessage != null }
+            }
+            assertFalse(result.refreshError)
+            assertTrue("qwen-audio-4.2-asr" in result.modelOptions)
+            model.refreshModels()
+            result = withTimeout(5_000) {
+                model.state.first { !it.refreshingModels && it.refreshError && it.refreshMessage?.contains("刷新失败") == true }
+            }
+            assertFalse(result.refreshMessage.orEmpty().contains("已更新"))
+            assertTrue("qwen-audio-4.2-asr" in result.modelOptions)
+            assertFalse("qwen-audio-9.9-asr" in result.modelOptions)
+        }
+    }
+
+    @Test fun switchingProviderCancelsInFlightRefreshWithoutLeakingModels() {
+        val started = CompletableDeferred<Unit>()
+        var requests = 0
+        withModel(
+            initial = SpeechConfig("dashscope", "qwen-audio-4-asr", "https://dashscope.aliyuncs.com", "key"),
+            engine = MockEngine {
+                requests++
+                started.complete(Unit)
+                awaitCancellation()
+            },
+        ) { model, _ ->
+            model.refreshModels()
+            withTimeout(5_000) { started.await() }
+            assertTrue(model.state.value.refreshingModels)
+            model.refreshModels()
+            model.selectProvider("minimax")
+            val result = model.state.value
+            assertEquals(1, requests)
+            assertFalse(result.refreshingModels)
+            assertEquals("minimax", result.config.provider)
+            assertTrue(result.modelOptions.none { it.contains("qwen-audio") })
+            assertNull(result.refreshMessage)
+            assertFalse(result.refreshError)
+        }
+    }
+
+    @Test fun refreshIsOnlyAvailableForBailianWithValidAddressAndKey() = withModel(
+        engine = MockEngine { error("No model refresh request expected") },
+    ) { model, _ ->
+        model.refreshModels()
+        assertTrue(model.state.value.refreshError)
+        assertTrue(model.state.value.refreshMessage.orEmpty().contains("API Key"))
+        assertFalse(model.state.value.refreshingModels)
+        model.selectProvider("minimax")
+        model.setApiKey("key")
+        model.refreshModels()
+        assertNull(model.state.value.refreshMessage)
+        assertFalse(model.state.value.refreshError)
+        assertFalse(model.state.value.refreshingModels)
+    }
+
     private fun withModel(
         initial: SpeechConfig? = null,
         engine: MockEngine = MockEngine { error("Unexpected speech request") },

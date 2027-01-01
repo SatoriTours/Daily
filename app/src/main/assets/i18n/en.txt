@@ -1234,6 +1234,8 @@ models.failed	Connection failed. Check the address, model, key and network.
 models.confirm_speech	Previous speech settings could not be verified. Configure speech manually.
 models.speech_saved	Speech model saved
 models.speech_custom	Custom (OpenAI compatible)
+models.refresh_models	Refresh models
+models.refreshing_models	Refreshing…
 models.text_custom	OpenAI compatible
 speech_test.button	Choose audio and test
 speech_test.testing	Testing transcription…
@@ -1246,6 +1248,11 @@ speech_test.audio	Test failed: Choose clear speech audio up to 1 MB in WAV, MP3,
 speech_test.timeout	Test failed: Transcription did not complete within 30 seconds. Check the network and provider status before retrying.
 speech_test.network	Test failed: Unable to read the audio or connect to the service. Check file access, network and proxy settings.
 speech_test.rejected	Test failed: The service rejected the request or returned no valid transcript. Check the audio format, model permissions and provider settings.
+speech_refresh.success	Model list updated.
+speech_refresh.empty	No available transcription models were returned; the current list was kept.
+speech_refresh.failed	Refresh failed: check the API key, service address and network, then try again.
+speech_refresh.auth	Refresh failed: authentication or permission was denied. Check the API key and model access.
+speech_refresh.unavailable	Refresh failed: the service is unavailable or requests are limited. Try again later.
 settings_home.capabilities	AI and tools
 settings_home.data	Data and privacy
 settings_home.application	App and support

@@ -1388,6 +1388,8 @@ models:
   confirm_speech: "Previous speech settings could not be verified. Configure speech manually."
   speech_saved: "Speech model saved"
   speech_custom: "Custom (OpenAI compatible)"
+  refresh_models: "Refresh models"
+  refreshing_models: "Refreshing…"
   text_custom: "OpenAI compatible"
 
 speech_test:
@@ -1402,6 +1404,13 @@ speech_test:
   timeout: "Test failed: Transcription did not complete within 30 seconds. Check the network and provider status before retrying."
   network: "Test failed: Unable to read the audio or connect to the service. Check file access, network and proxy settings."
   rejected: "Test failed: The service rejected the request or returned no valid transcript. Check the audio format, model permissions and provider settings."
+
+speech_refresh:
+  success: "Model list updated."
+  empty: "No available transcription models were returned; the current list was kept."
+  failed: "Refresh failed: check the API key, service address and network, then try again."
+  auth: "Refresh failed: authentication or permission was denied. Check the API key and model access."
+  unavailable: "Refresh failed: the service is unavailable or requests are limited. Try again later."
 
 
 settings_home:

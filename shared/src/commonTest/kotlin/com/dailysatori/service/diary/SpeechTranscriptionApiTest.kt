@@ -184,4 +184,221 @@ class SpeechTranscriptionApiTest {
             assertFalse(error.message.orEmpty().contains("secret-key"))
         }
     }
+
+    @Test fun qwenAudio4UsesNativeWorkspaceEndpointAndTopLevelText() = runBlocking {
+        var sent: JsonObject? = null
+        val address = "https://ws123.cn-beijing.maas.aliyuncs.com/api/v1"
+        HttpClient(MockEngine { request ->
+            assertEquals("/api/v1/services/aigc/multimodal-generation/generation", request.url.encodedPath)
+            assertEquals("ws123.cn-beijing.maas.aliyuncs.com", request.url.host)
+            sent = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            respond("{\"text\":\"新版转写\"}", HttpStatusCode.OK)
+        }).use { client ->
+            val config = SpeechConfig("dashscope", "qwen-audio-4-asr", address, "key")
+            assertEquals("新版转写", SpeechTranscriptionApi(client).transcribe(config, byteArrayOf(1, 2), "diary.m4a"))
+        }
+        assertEquals("qwen-audio-4-asr", sent!!["model"]!!.jsonPrimitive.content)
+        assertTrue(sent!!.containsKey("input"))
+    }
+
+    @Test fun qwenAudio31KeepsOutputTextOnWorkspaceBaseWithoutDuplicatingApiV1() = runBlocking {
+        HttpClient(MockEngine { request ->
+            assertEquals("/api/v1/services/aigc/multimodal-generation/generation", request.url.encodedPath)
+            respond("{\"output\":{\"text\":\"旧协议转写\"}}", HttpStatusCode.OK)
+        }).use { client ->
+            val config = SpeechConfig("dashscope", "qwen-audio-3.1-asr-flash",
+                "https://ws123.cn-beijing.maas.aliyuncs.com/api/v1/", "key")
+            assertEquals("旧协议转写", SpeechTranscriptionApi(client).transcribe(config, byteArrayOf(1), "diary.m4a"))
+        }
+    }
+
+    @Test fun qwenAudio4EnforcesBase64RequestBodyLimitBoundary() = runBlocking {
+        val config = SpeechConfig("dashscope", "qwen-audio-4-asr", "https://dashscope.aliyuncs.com", "key")
+        val limit = speechAudioLimit(config)
+        assertTrue(limit in 1 until BAILIAN_BASE64_REQUEST_LIMIT_BYTES)
+        HttpClient(MockEngine { error("Oversized audio must not be uploaded") }).use { client ->
+            val error = assertFailsWith<SpeechTranscriptionException> {
+                SpeechTranscriptionApi(client).transcribe(config, ByteArray(limit + 1), "diary.m4a")
+            }
+            assertEquals(TranscriptionErrorCode.AUDIO_TOO_LARGE, error.code)
+        }
+        var requestBytes = -1
+        HttpClient(MockEngine { request ->
+            requestBytes = request.body.toByteArray().size
+            respond("{\"text\":\"ok\"}", HttpStatusCode.OK)
+        }).use { client ->
+            assertEquals("ok", SpeechTranscriptionApi(client).transcribe(config, ByteArray(limit), "diary.m4a"))
+        }
+        assertTrue(requestBytes in 1..BAILIAN_BASE64_REQUEST_LIMIT_BYTES, "requestBytes=$requestBytes")
+    }
+
+    @Test fun bailianModelsRefreshUsesSameOriginPagingAndFiltersCompatibleModels() = runBlocking {
+        val firstPage = buildJsonObject {
+            put("output", buildJsonObject {
+                put("total", 25)
+                putJsonArray("models") {
+                    for (model in listOf(
+                        "qwen-audio-3.1-asr-flash", "qwen-audio-3.1-asr-flash",
+                        "qwen-audio-3.1-asr-flash-message", "qwen-audio-4-asr-realtime", "qwen-audio-4-asr-async",
+                    ) + (0 until 15).map { "other-model-$it" }) add(buildJsonObject { put("model", model) })
+                }
+            })
+        }.toString()
+        val secondPage = buildJsonObject {
+            put("output", buildJsonObject {
+                put("total", 25)
+                putJsonArray("models") {
+                    for (model in listOf("qwen-audio-4-asr", "qwen-audio-3.0-asr-flash", "qwen-audio-3.2-asr",
+                        "qwen-audio-2.10-asr-flash", "qwen3-asr-flash")) add(buildJsonObject { put("model", model) })
+                }
+            })
+        }.toString()
+        val pages = mutableListOf<Int>()
+        HttpClient(MockEngine { request ->
+            assertEquals("https://ws.cn-beijing.maas.aliyuncs.com/api/v1/models", request.url.toString().substringBefore('?'))
+            assertEquals("ASR", request.url.parameters["capabilities"])
+            assertEquals("20", request.url.parameters["page_size"])
+            assertEquals("Bearer list-key", request.headers[HttpHeaders.Authorization])
+            val page = request.url.parameters["page_no"]!!.toInt().also { pages += it }
+            respond(if (page == 1) firstPage else secondPage, HttpStatusCode.OK)
+        }).use { client ->
+            val models = SpeechTranscriptionApi(client).fetchBailianModels(
+                "https://ws.cn-beijing.maas.aliyuncs.com/api/v1/", " list-key ",
+            )
+            assertEquals(listOf("qwen-audio-4-asr", "qwen-audio-3.2-asr", "qwen-audio-3.1-asr-flash",
+                "qwen-audio-3.0-asr-flash", "qwen-audio-2.10-asr-flash"), models)
+        }
+        assertEquals(listOf(1, 2), pages)
+    }
+
+    @Test fun bailianModelsRefreshReadsTotal201WithNewestModelOnPageEleven() = runBlocking {
+        val pages = mutableListOf<Int>()
+        HttpClient(MockEngine { request ->
+            val page = request.url.parameters["page_no"]!!.toInt().also { pages += it }
+            val models = if (page == 11) listOf("qwen-audio-4.10-asr")
+            else (0 until 20).map { "other-model-$page-$it" }
+            respond(modelsPageJson(201, models, pageNo = page), HttpStatusCode.OK)
+        }).use { client ->
+            val result = SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "key")
+            assertEquals(listOf("qwen-audio-4.10-asr"), result)
+        }
+        assertEquals((1..11).toList(), pages)
+    }
+
+    @Test fun bailianModelsRefreshStopsAtBoundedPagesAndRejectsBadResponses() = runBlocking {
+        var requests = 0
+        HttpClient(MockEngine { request ->
+            requests++
+            val page = request.url.parameters["page_no"]!!.toInt()
+            respond(modelsPageJson(1000, (0 until 20).map { "other-$page-$it" }), HttpStatusCode.OK)
+        }).use { client ->
+            val error = assertFailsWith<SpeechTranscriptionException> {
+                SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "key")
+            }
+            assertEquals(TranscriptionErrorCode.REQUEST_REJECTED, error.code)
+        }
+        assertEquals(BAILIAN_MODELS_MAX_PAGES, requests)
+        for (body in listOf("not-json", "{}", "{\"output\":{\"models\":\"bad\",\"total\":1}}",
+            "{\"output\":{\"models\":[],\"total\":-1}}")) {
+            HttpClient(MockEngine { respond(body, HttpStatusCode.OK) }).use { client ->
+                val error = assertFailsWith<SpeechTranscriptionException> {
+                    SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "key")
+                }
+                assertEquals(TranscriptionErrorCode.REQUEST_REJECTED, error.code)
+            }
+        }
+        var sent = false
+        HttpClient(MockEngine { sent = true; respond("{}", HttpStatusCode.OK) }).use { client ->
+            assertFailsWith<SpeechTranscriptionException> {
+                SpeechTranscriptionApi(client).fetchBailianModels("http://dashscope.aliyuncs.com", "key")
+            }
+            assertFailsWith<SpeechTranscriptionException> {
+                SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "bad key")
+            }
+        }
+        assertFalse(sent)
+    }
+
+    @Test fun bailianModelsRefreshRejectsIncompletePagination() = runBlocking {
+        val cases = listOf(
+            "early-empty" to { page: Int ->
+                if (page == 1) modelsPageJson(21, (0 until 20).map { "other-$it" }) else modelsPageJson(21, emptyList())
+            },
+            "short-page" to { _: Int -> modelsPageJson(40, (0 until 19).map { "short-$it" }) },
+            "repeated-page" to { _: Int -> modelsPageJson(40, (0 until 20).map { "same-$it" }) },
+            "changed-total" to { page: Int ->
+                modelsPageJson(if (page == 1) 40 else 41, (0 until 20).map { "changed-$page-$it" })
+            },
+        )
+        for ((name, bodyFor) in cases) {
+            val pages = mutableListOf<Int>()
+            HttpClient(MockEngine { request ->
+                val page = request.url.parameters["page_no"]!!.toInt().also { pages += it }
+                respond(bodyFor(page), HttpStatusCode.OK)
+            }).use { client ->
+                val error = assertFailsWith<SpeechTranscriptionException>(name) {
+                    SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "key")
+                }
+                assertEquals(TranscriptionErrorCode.REQUEST_REJECTED, error.code, name)
+            }
+            if (name == "early-empty") assertEquals(listOf(1, 2), pages, name)
+            if (name == "short-page") assertEquals(listOf(1), pages, name)
+            if (name == "repeated-page") assertEquals(listOf(1, 2), pages, name)
+        }
+    }
+
+    @Test fun bailianModelsRefreshRejectsPageNumberMismatchAndInvalidPageNumbers() = runBlocking {
+        val first = (0 until 20).map { "m-$it" }
+        val pages = mutableListOf<Int>()
+        HttpClient(MockEngine { request ->
+            val page = request.url.parameters["page_no"]!!.toInt().also { pages += it }
+            respond(modelsPageJson(40, if (page == 1) first else first.reversed(), pageNo = 1), HttpStatusCode.OK)
+        }).use { client ->
+            val error = assertFailsWith<SpeechTranscriptionException> {
+                SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "key")
+            }
+            assertEquals(TranscriptionErrorCode.REQUEST_REJECTED, error.code)
+        }
+        assertEquals(listOf(1, 2), pages)
+        val badBodies = listOf(
+            modelsPageJson(20, first, pageNo = 0),
+            modelsPageJson(20, first, pageNo = -1),
+            "{\"output\":{\"total\":20,\"page_no\":\"1\",\"models\":[{\"model\":\"m-0\"}]}}",
+            "{\"output\":{\"total\":20,\"page_no\":null,\"models\":[{\"model\":\"m-0\"}]}}",
+        )
+        for (body in badBodies) {
+            HttpClient(MockEngine { respond(body, HttpStatusCode.OK) }).use { client ->
+                val error = assertFailsWith<SpeechTranscriptionException> {
+                    SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "key")
+                }
+                assertEquals(TranscriptionErrorCode.REQUEST_REJECTED, error.code)
+            }
+        }
+    }
+
+    @Test fun bailianModelsRefreshRejectsReorderedRepeatedPage() = runBlocking {
+        val first = (0 until 20).map { "m-$it" }
+        val pages = mutableListOf<Int>()
+        HttpClient(MockEngine { request ->
+            val page = request.url.parameters["page_no"]!!.toInt().also { pages += it }
+            val models = if (page == 1) first else first.reversed()
+            respond(modelsPageJson(40, models, pageNo = page), HttpStatusCode.OK)
+        }).use { client ->
+            val error = assertFailsWith<SpeechTranscriptionException> {
+                SpeechTranscriptionApi(client).fetchBailianModels("https://dashscope.aliyuncs.com", "key")
+            }
+            assertEquals(TranscriptionErrorCode.REQUEST_REJECTED, error.code)
+        }
+        assertEquals(listOf(1, 2), pages)
+    }
+
+    private fun modelsPageJson(total: Int, models: List<String>, pageNo: Int? = null): String = buildJsonObject {
+        put("output", buildJsonObject {
+            put("total", total)
+            if (pageNo != null) put("page_no", pageNo)
+            putJsonArray("models") {
+                for (model in models) add(buildJsonObject { put("model", model) })
+            }
+        })
+    }.toString()
 }

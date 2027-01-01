@@ -17,7 +17,7 @@ data class SpeechConfig(val provider: String, val model: String, val apiAddress:
         if (!isSpeechEndpoint(apiAddress)) return "请填写有效的 HTTPS 服务地址"
         if (model.isBlank()) return "请选择语音转写模型"
         if (provider == "gemini" && model.trim().any { it in "/?#\\" || it.isWhitespace() }) return "请填写有效的转写模型 ID"
-        if (!service.customModels && model.trim() !in service.models) return "请选择列表中的语音转写模型"
+        if (!service.customModels && !service.acceptsModel(model)) return "请选择列表中的语音转写模型"
         if (apiKey.isBlank()) return "请填写 API Key"
         if (apiKey.trim().any { it.isWhitespace() }) return "API Key 不能包含空白字符"
         return null
@@ -27,7 +27,7 @@ data class SpeechConfig(val provider: String, val model: String, val apiAddress:
 }
 
 // Ktor also accepts relative URLs. A credential-bearing audio upload needs an explicit origin.
-private fun isSpeechEndpoint(value: String): Boolean {
+internal fun isSpeechEndpoint(value: String): Boolean {
     val address = value.trim()
     if (!address.startsWith("https://", ignoreCase = true) ||
         address.any { it.isWhitespace() || it in "?#\\" }) return false
