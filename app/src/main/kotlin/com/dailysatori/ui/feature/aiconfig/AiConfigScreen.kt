@@ -230,9 +230,9 @@ private fun LocalModelStatus(
             com.dailysatori.service.diary.TinyAsrCatalog.paraFile.compressedSize
     }
     Column(Modifier.fillMaxWidth().padding(vertical = Spacing.s), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        Hint(t("speech_local.model_status"))
+        Hint(t("speech_local_model_status"))
         if (!state.localSupported) {
-            Text(t("speech_local.unsupported"), style = MaterialTheme.typography.bodyMedium,
+            Text(t("speech_local_unsupported"), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error)
         } else {
             val status = state.localModelState
@@ -240,12 +240,12 @@ private fun LocalModelStatus(
                 state.localModelChecking -> Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     CircularProgressIndicator(Modifier.size(IconSize.s), strokeWidth = BorderWidth.l)
-                    Text(t("speech_local.checking"), style = MaterialTheme.typography.bodyMedium)
+                    Text(t("speech_local_checking"), style = MaterialTheme.typography.bodyMedium)
                 }
                 state.localDownloading -> {
                     val progress = state.localDownloadProgress
                     val percent = progress?.let { " " + ((it.coerceIn(0f, 1f) * 100).toInt()) + "%" }.orEmpty()
-                    Text(t("speech_local.downloading") + percent, style = MaterialTheme.typography.titleSmall)
+                    Text(t("speech_local_downloading") + percent, style = MaterialTheme.typography.titleSmall)
                     if (progress != null) {
                         LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     } else {
@@ -253,17 +253,17 @@ private fun LocalModelStatus(
                     }
                 }
                 status is com.dailysatori.service.diary.TinyAsrModelState.Ready ->
-                    Text(t("speech_local.ready"), style = MaterialTheme.typography.titleSmall,
+                    Text(t("speech_local_ready"), style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
                 status is com.dailysatori.service.diary.TinyAsrModelState.Failed ->
                     Text(localModelErrorText(status.errorCode, t), style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error)
-                else -> Text(t("speech_local.not_downloaded"), style = MaterialTheme.typography.bodyMedium,
+                else -> Text(t("speech_local_not_downloaded"), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (totalBytes != null) {
                 val mb = ((totalBytes + 512 * 1024) / (1024 * 1024)).toString()
-                Hint(i18n.t("models.speech_local.size", mb))
+                Hint(i18n.t("models.speech_local_size", mb))
             }
             if (!state.localModelChecking && !state.localDownloading && status !is com.dailysatori.service.diary.TinyAsrModelState.Ready) {
                 OutlinedButton(
@@ -272,7 +272,7 @@ private fun LocalModelStatus(
                     modifier = Modifier.fillMaxWidth().heightIn(min = Height.touchTarget),
                     shape = RoundedCornerShape(Radius.m),
                 ) {
-                    Text(t(if (status is com.dailysatori.service.diary.TinyAsrModelState.Failed) "speech_local.retry" else "speech_local.download"))
+                    Text(t(if (status is com.dailysatori.service.diary.TinyAsrModelState.Failed) "speech_local_retry" else "speech_local_download"))
                 }
             }
         }
@@ -288,8 +288,8 @@ private fun LocalPrivacySwitch(
     Row(Modifier.fillMaxWidth().padding(vertical = Spacing.s),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
-            Text(t("speech_local.ai_sharing"), style = MaterialTheme.typography.titleSmall)
-            Hint(t("speech_local.ai_sharing_note"), active = state.localAiSharing)
+            Text(t("speech_local_ai_sharing"), style = MaterialTheme.typography.titleSmall)
+            Hint(t("speech_local_ai_sharing_note"), active = state.localAiSharing)
         }
         Switch(
             checked = state.localAiSharing,
@@ -300,12 +300,12 @@ private fun LocalPrivacySwitch(
 }
 
 private fun localModelErrorText(code: String, t: (String) -> String): String = when (code) {
-    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_MODEL_DOWNLOAD_FAILED -> t("speech_local.error_download")
-    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_MODEL_CORRUPT -> t("speech_local.error_corrupt")
-    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_ENGINE_FAILED -> t("speech_local.error_engine")
-    com.dailysatori.service.diary.TranscriptionErrorCode.MODEL_UNSUPPORTED -> t("speech_local.error_model")
-    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_ROUTE_UNAVAILABLE -> t("speech_local.error_route")
-    else -> t("speech_local.error_generic")
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_MODEL_DOWNLOAD_FAILED -> t("speech_local_error_download")
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_MODEL_CORRUPT -> t("speech_local_error_corrupt")
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_ENGINE_FAILED -> t("speech_local_error_engine")
+    com.dailysatori.service.diary.TranscriptionErrorCode.MODEL_UNSUPPORTED -> t("speech_local_error_model")
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_ROUTE_UNAVAILABLE -> t("speech_local_error_route")
+    else -> t("speech_local_error_generic")
 }
 
 @Composable

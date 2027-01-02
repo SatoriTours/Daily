@@ -67,7 +67,10 @@ class AiConfigUnsupportedLayoutTest {
                     AiConfigScreen({}, text, voice, i18n)
                 }
             }
-            compose.waitUntil(10_000) { text.state.value.editable && voice.state.value.loaded }
+            compose.waitUntil(10_000) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                text.state.value.editable && voice.state.value.loaded
+            }
             compose.onNodeWithText("语音模型").performClick()
             compose.onNodeWithText("阿里云百炼").performScrollTo().performClick()
             compose.onNodeWithText("TinyASR（本地离线）").performClick()

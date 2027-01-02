@@ -1239,23 +1239,23 @@ models.tinyasr_en	English
 models.speech_local_provider	TinyASR (on-device)
 models.speech_local_note	No API key needed. Audio is transcribed on this device.
 models.speech_local_model_note	Downloads the model on demand and runs offline after verification.
-models.speech_local.model_status	Local model status
-models.speech_local.checking	Checking model…
-models.speech_local.not_downloaded	Not downloaded
-models.speech_local.downloading	Downloading model
-models.speech_local.ready	Model ready for offline transcription
-models.speech_local.download	Download model
-models.speech_local.retry	Retry download
-models.speech_local.size	About %s MB to download (TinyASR, Apache-2.0)
-models.speech_local.error_download	Model download failed. Check the network and try again.
-models.speech_local.error_corrupt	Model verification failed. Download it again.
-models.speech_local.error_engine	The on-device speech engine is unavailable.
-models.speech_local.error_model	This local model is unavailable.
-models.speech_local.error_generic	The local model is unavailable. Try again.
-models.speech_local.unsupported	On-device speech is not supported on this device architecture. Use a cloud speech service instead.
-models.speech_local.error_route	The local transcription task route is missing. It was stopped safely; please transcribe again.
-models.speech_local.ai_sharing	Send local transcripts to AI services
-models.speech_local.ai_sharing_note	Off by default. When enabled, automatic titles, thought summaries, knowledge extraction, tags and thread summaries may send the local transcript to your configured AI service and incur charges. When off, those automatic steps do not send it.
+models.speech_local_model_status	Local model status
+models.speech_local_checking	Checking model…
+models.speech_local_not_downloaded	Not downloaded
+models.speech_local_downloading	Downloading model
+models.speech_local_ready	Model ready for offline transcription
+models.speech_local_download	Download model
+models.speech_local_retry	Retry download
+models.speech_local_size	About %s MB to download (TinyASR, Apache-2.0)
+models.speech_local_error_download	Model download failed. Check the network and try again.
+models.speech_local_error_corrupt	Model verification failed. Download it again.
+models.speech_local_error_engine	The on-device speech engine is unavailable.
+models.speech_local_error_model	This local model is unavailable.
+models.speech_local_error_generic	The local model is unavailable. Try again.
+models.speech_local_unsupported	On-device speech is not supported on this device architecture. Use a cloud speech service instead.
+models.speech_local_error_route	The local transcription task route is missing. It was stopped safely; please transcribe again.
+models.speech_local_ai_sharing	Send local transcripts to AI services
+models.speech_local_ai_sharing_note	Off by default. When enabled, automatic titles, thought summaries, knowledge extraction, tags and thread summaries may send the local transcript to your configured AI service and incur charges. When off, those automatic steps do not send it.
 models.refresh_models	Refresh models
 models.refreshing_models	Refreshing…
 models.text_custom	OpenAI compatible

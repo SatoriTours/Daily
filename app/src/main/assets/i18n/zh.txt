@@ -1239,23 +1239,23 @@ models.tinyasr_en	English
 models.speech_local_provider	TinyASR（本地离线）
 models.speech_local_note	无需 API Key，音频只在本机转写。
 models.speech_local_model_note	首次使用按需下载模型，校验后离线可用。
-models.speech_local.model_status	本地模型状态
-models.speech_local.checking	正在检查模型…
-models.speech_local.not_downloaded	尚未下载
-models.speech_local.downloading	正在下载模型
-models.speech_local.ready	模型已就绪，可离线转写
-models.speech_local.download	下载模型
-models.speech_local.retry	重试下载
-models.speech_local.size	下载约 %s MB（TinyASR，Apache-2.0）
-models.speech_local.error_download	模型下载失败，请检查网络后重试。
-models.speech_local.error_corrupt	模型文件校验失败，请重试下载。
-models.speech_local.error_engine	本机暂不可用本地语音引擎。
-models.speech_local.error_model	当前本地模型不可用。
-models.speech_local.error_generic	本地模型暂不可用，请重试。
-models.speech_local.unsupported	当前设备架构不支持本地语音引擎，请改用云端语音服务。
-models.speech_local.error_route	本地转写任务缺少路由信息，已安全停止，请重新转写。
-models.speech_local.ai_sharing	允许将本地转写文本发送给 AI 服务
-models.speech_local.ai_sharing_note	默认关闭。开启后，自动生成标题、思想整理、知识提取、标签和续写汇总时可能把本地转写文本发送到你配置的 AI 服务并产生费用；关闭时这些自动步骤不会外发。
+models.speech_local_model_status	本地模型状态
+models.speech_local_checking	正在检查模型…
+models.speech_local_not_downloaded	尚未下载
+models.speech_local_downloading	正在下载模型
+models.speech_local_ready	模型已就绪，可离线转写
+models.speech_local_download	下载模型
+models.speech_local_retry	重试下载
+models.speech_local_size	下载约 %s MB（TinyASR，Apache-2.0）
+models.speech_local_error_download	模型下载失败，请检查网络后重试。
+models.speech_local_error_corrupt	模型文件校验失败，请重试下载。
+models.speech_local_error_engine	本机暂不可用本地语音引擎。
+models.speech_local_error_model	当前本地模型不可用。
+models.speech_local_error_generic	本地模型暂不可用，请重试。
+models.speech_local_unsupported	当前设备架构不支持本地语音引擎，请改用云端语音服务。
+models.speech_local_error_route	本地转写任务缺少路由信息，已安全停止，请重新转写。
+models.speech_local_ai_sharing	允许将本地转写文本发送给 AI 服务
+models.speech_local_ai_sharing_note	默认关闭。开启后，自动生成标题、思想整理、知识提取、标签和续写汇总时可能把本地转写文本发送到你配置的 AI 服务并产生费用；关闭时这些自动步骤不会外发。
 models.refresh_models	刷新模型
 models.refreshing_models	刷新中…
 models.text_custom	OpenAI 兼容服务

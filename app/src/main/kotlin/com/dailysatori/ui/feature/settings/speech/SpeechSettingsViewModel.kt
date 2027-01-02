@@ -353,7 +353,7 @@ class SpeechSettingsViewModel(
     fun testConfiguration(loadAudio: () -> Pair<ByteArray, String>) {
         val snapshot = _state.value
         if (snapshot.localSelected && !snapshot.localSupported) {
-            _state.update { it.copy(message = i18n.t("models.speech_local.unsupported"), isError = true) }
+            _state.update { it.copy(message = i18n.t("models.speech_local_unsupported"), isError = true) }
             return
         }
         if (!snapshot.canTest) return
@@ -467,7 +467,7 @@ class SpeechSettingsViewModel(
         val snapshot = _state.value
         if (!snapshot.editable) return
         if (snapshot.localSelected && !snapshot.localSupported) {
-            _state.update { it.copy(message = i18n.t("models.speech_local.unsupported"), isError = true) }
+            _state.update { it.copy(message = i18n.t("models.speech_local_unsupported"), isError = true) }
             return
         }
         snapshot.config.validationError()?.let { error ->
