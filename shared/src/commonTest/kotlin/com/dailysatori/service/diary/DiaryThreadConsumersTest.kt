@@ -95,6 +95,38 @@ class DiaryThreadConsumersTest {
     }
 
     @Test
+    fun protectedLocalTranscriptIsExcludedFromAutomaticThoughts() = withFixture { fixture ->
+        val protectedRoot = fixture.root("本地私密转写")
+        val visibleRoot = fixture.root("普通日记")
+        val attachmentId = fixture.attachments.create(
+            protectedRoot,
+            DiaryAttachmentDraft(DiaryAttachmentKind.audio, "/audio/local.m4a"),
+        )
+        fixture.attachments.persistTranscriptAndDiary(
+            attachmentId, "本地转写正文", DiaryTranscriptionCoordinator.AUTO_TRANSCRIBING_BODY, "## 语音转写",
+            SpeechTranscriptOrigin.LOCAL,
+        )
+        val prompts = mutableListOf<String>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val job = scope.coroutineContext[kotlinx.coroutines.Job]!!
+        val service = DiaryThoughtService(
+            fixture.threads,
+            DiaryThoughtRepository(SettingRepository(fixture.db)),
+            DiaryThoughtGenerator { prompt, _ -> prompts.add(prompt); "{\"thoughts\":[]}" },
+        )
+        try {
+            service.start(scope) {}
+            withTimeout(8_000) { service.runPendingRefresh() }
+            assertTrue(prompts.any { it.contains("普通日记") })
+            assertTrue(prompts.none { it.contains("本地私密转写") })
+            assertTrue(prompts.none { it.contains("\"diaryId\":$protectedRoot") })
+            assertTrue(prompts.any { it.contains("\"diaryId\":$visibleRoot") })
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun thoughtChatRejectsArchiveBeforeReply() = withFixture { fixture ->
         val rootId = fixture.root("原始想法")
         val createdAt = fixture.diaries.getById(rootId)!!.created_at

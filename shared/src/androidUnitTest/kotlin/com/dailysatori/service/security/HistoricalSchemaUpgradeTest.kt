@@ -27,7 +27,7 @@ class HistoricalSchemaUpgradeTest {
         repeat(2) { upgrade.upgrade() }
         jdbc(db).use { driver ->
             before.requirePreserved(driver)
-            assertEquals("70", settings(driver).get(SettingKeys.schemaVersion))
+            assertEquals(DatabaseConfig.currentSchemaVersion.toString(), settings(driver).get(SettingKeys.schemaVersion))
             assertEquals(listOf("1"), sqlStrings(driver, "SELECT rowid FROM diary_fts WHERE diary_fts MATCH '旧标签'"))
             fun write(sql: String) = driver.execute(null, sql, 0)
             fun tags(id: Int, expected: String?) {
@@ -710,6 +710,8 @@ class HistoricalSchemaUpgradeTest {
         }
         if (version >= 69) driver.execute(null, "ALTER TABLE remote_feed_staged_article ADD COLUMN source_description TEXT", 0)
         if (version >= 70) DatabaseMigration(driver, settings(driver)).migrateV69ToV70()
+        if (version >= 71) driver.execute(null, "ALTER TABLE diary_attachment ADD COLUMN transcript_origin TEXT NOT NULL DEFAULT ''", 0)
+        if (version >= 72) driver.execute(null, "CREATE TABLE IF NOT EXISTS diary_local_transcript (root_diary_id INTEGER PRIMARY KEY NOT NULL REFERENCES diary(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)", 0)
         settings(driver).upsert(SettingKeys.schemaVersion, version.toString())
         DatabaseSchemaInventory.validate(driver, version)
     }

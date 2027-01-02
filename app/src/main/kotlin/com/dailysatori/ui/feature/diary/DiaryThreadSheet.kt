@@ -241,10 +241,12 @@ private fun DiaryThreadSummarySection(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
-                            TextButton(onClick = onRetrySummary) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(IconSize.xs))
-                                Spacer(modifier = Modifier.size(Spacing.xxs))
-                                Text(stringResource(R.string.diary_thread_summary_retry))
+                            if (summaryUiState.canRetry) {
+                                TextButton(onClick = onRetrySummary) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(IconSize.xs))
+                                    Spacer(modifier = Modifier.size(Spacing.xxs))
+                                    Text(stringResource(R.string.diary_thread_summary_retry))
+                                }
                             }
                         }
                         is DiaryThreadSummaryUiState.Ready -> {

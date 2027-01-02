@@ -120,6 +120,85 @@ class SpeechSettingsTest {
         assertEquals(SpeechConfig("minimax", "asr-1.0", "https://api.minimax.cn/v1", "key"), service.load())
     }
 
+    @Test fun localModelIsSelectableWithoutCredentialsAndClearsStrayFields() {
+        val fresh = speechProviders.single { it.id == TinyAsrCatalog.PROVIDER_ID }.newConfig()
+        assertEquals("zh-Hans", fresh.model)
+        assertEquals("", fresh.apiAddress)
+        assertEquals("", fresh.apiKey)
+        assertNull(fresh.validationError())
+        assertNotNull(fresh.copy(model = "ja").validationError())
+        assertNotNull(fresh.copy(apiKey = "stray").validationError())
+        service.save(fresh.copy(apiAddress = "https://ignored.example", apiKey = "stray"))
+        assertEquals(fresh, service.load())
+        assertFailsWith<IllegalArgumentException> { service.save(fresh.copy(model = "missing")) }
+        val english = fresh.copy(model = "en")
+        service.save(english)
+        assertEquals(english, SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db))).load())
+        assertFalse(service.isLocalAiSharingEnabled())
+        service.setLocalAiSharingEnabled(true)
+        assertTrue(SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db))).isLocalAiSharingEnabled())
+        service.setLocalAiSharingEnabled(false)
+        assertFalse(service.isLocalAiSharingEnabled())
+    }
+
+    @Test fun localSavePreservesCloudSlotAndRestartResolvesSelection() {
+        val cloud = SpeechConfig("minimax", "asr-1.0", "https://proxy.example/v1", "cloud-key")
+        service.save(cloud)
+        val local = SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "en", "", "")
+        service.save(local)
+        assertEquals(local, service.load())
+        assertEquals(cloud, service.loadCloudConfig())
+        assertTrue(settings.get(SettingKeys.speechConfig)!!.contains("cloud-key"))
+        assertEquals("en", settings.get(SettingKeys.speechLocalSelection))
+        assertFalse(settings.get(SettingKeys.speechLocalSelection)!!.contains("cloud-key"))
+
+        val reopened = SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db)))
+        assertEquals(local, reopened.load())
+        assertEquals(cloud, reopened.loadCloudConfig())
+
+        // Saving a cloud config again clears the local marker and restores the active cloud selection.
+        reopened.save(cloud)
+        assertNull(settings.get(SettingKeys.speechLocalSelection))
+        assertEquals(cloud, reopened.load())
+
+        // Old builds stored local selection in speech_config; keep loading it and migrate on next save.
+        val legacyLocal = SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "zh-Hans", "", "")
+        settings.upsert(SettingKeys.speechConfig, kotlinx.serialization.json.Json.encodeToString(legacyLocal))
+        val legacy = SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db)))
+        assertEquals(legacyLocal, legacy.load())
+        assertNull(legacy.loadCloudConfig())
+        legacy.save(local)
+        assertNull(settings.get(SettingKeys.speechConfig))
+        assertEquals("en", settings.get(SettingKeys.speechLocalSelection))
+        assertEquals(local, legacy.load())
+    }
+
+    @Test fun localSaveNeverMovesCloudCredentialsIntoLocalMarker() {
+        val cloud = SpeechConfig("openai", "whisper-1", "https://proxy.example/v1", "secret-key")
+        service.save(cloud)
+        val dirtyLocal = SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "zh-Hans", "https://proxy.example/v1", "secret-key")
+        assertNotNull(dirtyLocal.validationError())
+        service.save(dirtyLocal)
+        assertEquals(TinyAsrCatalog.PROVIDER_ID, service.load()?.provider)
+        assertEquals("", service.load()?.apiKey)
+        assertEquals(cloud, service.loadCloudConfig())
+        assertEquals("zh-Hans", settings.get(SettingKeys.speechLocalSelection))
+        assertEquals(cloud, service.loadCloudConfig())
+        assertFalse(settings.get(SettingKeys.speechLocalSelection)!!.contains("secret-key"))
+        assertTrue(settings.get(SettingKeys.speechConfig)!!.contains("secret-key"))
+    }
+
+    @Test fun legacyCloudConfigSurvivesLocalSaveAndDatabaseReopen() {
+        aiConfigs.insert("openai", "https://api.openai.com/v1", "fixture-legacy", "gpt-4o-mini", 1)
+        settings.upsert(SettingKeys.speechModel, "whisper-1")
+        val legacyCloud = assertNotNull(service.load())
+        assertEquals("fixture-legacy", legacyCloud.apiKey)
+        service.save(SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "en", "", ""))
+        val reopened = SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db)))
+        assertEquals(SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "en", "", ""), reopened.load())
+        assertEquals(legacyCloud, reopened.loadCloudConfig())
+    }
+
     @Test fun oldEncryptedSpeechConfigurationIsStrictlyConvertedOnce() {
         val config = SpeechConfig("minimax", "asr-1.0", "https://api.minimax.cn/v1", "speech-key")
         settings.upsert(SettingKeys.speechConfig, TestCipher.encrypt(kotlinx.serialization.json.Json.encodeToString(config)))

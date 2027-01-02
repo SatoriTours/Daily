@@ -49,7 +49,8 @@ bookkeeping_entry:id,encrypted_payload,created_at,updated_at
 chat_conversation:id,session_id,role,content,search_results,steps,created_at
 diary:id,content,mood,created_at,updated_at,parent_diary_id
 diary_record:id,content,tags,mood,images,created_at,updated_at,parent_diary_id
-diary_attachment:id,diary_id,kind,local_path,position,remote_url,display_name,mime_type,size_bytes,duration_ms,transcript,transcript_status,knowledge_status,error_message,created_at,updated_at
+diary_attachment:id,diary_id,kind,local_path,position,remote_url,display_name,mime_type,size_bytes,duration_ms,transcript,transcript_status,knowledge_status,error_message,created_at,updated_at,transcript_origin
+diary_local_transcript:root_diary_id,created_at,updated_at
 diary_fts:content,tags
 diary_fts_content:docid,c0content,c1tags
 diary_fts_docsize:docid,size
@@ -170,6 +171,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
 
     internal fun validateColumns(driver: SqlDriver, version: Long, includeProjection: Boolean = true) {
         val required = columns.filterKeys { (version>=49 || it !in setOf("remote_feed_staged_article","remote_feed_scan_node")) &&
+            (version>=72 || it!="diary_local_transcript") &&
             (version>=67 || !it.startsWith("assistant_feature_")) &&
             (version>=68 || !it.startsWith("assistant_vector_")) &&
             (version>=55 || !it.startsWith("opportunity_")) &&
@@ -235,7 +237,8 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
                 version<44 && table=="memory_entry" -> all-"content_origin"
                 version<43 && table=="idea_topic_source" && "snapshot_id" !in found -> all-"snapshot_id"+"snapshot_json"
                 version<43 && table=="idea_topic_event" -> all-"payload_version"
-                version<40 && table=="diary_attachment" -> all-setOf("position","remote_url")
+                version<40 && table=="diary_attachment" -> all-setOf("position","remote_url","transcript_origin")
+                version<71 && table=="diary_attachment" -> all-"transcript_origin"
                 version<42 && table=="reminder" && "policy_snapshot_id" !in found -> all-"policy_snapshot_id"+"profile_json"
                 version<42 && table=="reminder_ai_draft" && "state" !in found -> all-setOf("state","revision")+setOf("confirmed","discarded","confirmation_state")
                 else -> all
@@ -272,6 +275,7 @@ weekly_summary:id,week_start_date,week_end_date,content,article_count,diary_coun
             (version<42 && (name.substringAfter(':').startsWith("reminder_policy_") ||
                 name=="view:reminder_record" || name=="index:idx_reminder_policy_hash" || name=="index:idx_reminder_ai_draft_reminder")) ||
             (version<40 && name=="index:idx_diary_attachment_position") ||
+            (version<72 && name=="table:diary_local_transcript") ||
                 (version<41 && (name.substringAfter(':').startsWith("diary_tag_") ||
                     name=="index:idx_diary_tag_history_revision" || name=="view:diary_active_tags")))
         }

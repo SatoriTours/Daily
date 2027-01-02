@@ -32,7 +32,7 @@ class DiaryKnowledgeCoordinator(
                     it.transcript.isNotBlank()
             }
             .forEach {
-            attachmentRepository.updateKnowledgeStatus(it.id, DiaryAttachmentProcessingStatus.queued)
+                attachmentRepository.updateKnowledgeStatus(it.id, DiaryAttachmentProcessingStatus.queued)
             }
         return taskRepository.enqueue(
             type = type,
@@ -53,6 +53,12 @@ class DiaryKnowledgeCoordinator(
             ?: return AsyncTaskExecutionResult.PermanentFailure("diary_missing", "Diary $recordId not found")
         val snapshot = threads.getSnapshot(rootId)
             ?: return AsyncTaskExecutionResult.PermanentFailure("diary_missing", "Diary $rootId not found")
+        if (!attachmentRepository.canRunAutomaticAi(rootId)) {
+            snapshot.attachments
+                .filter { it.knowledge_status != DiaryAttachmentProcessingStatus.none }
+                .forEach { attachmentRepository.updateKnowledgeStatus(it.id, DiaryAttachmentProcessingStatus.none) }
+            return AsyncTaskExecutionResult.Success()
+        }
         val participating = snapshot.attachments
             .filter { it.transcript_status == DiaryAttachmentProcessingStatus.completed && it.transcript.isNotBlank() }
         return try {
@@ -77,6 +83,8 @@ class DiaryKnowledgeCoordinator(
         }
     }
 }
+
+const val SKIPPED_TASK_ID = -1L
 
 @Serializable
 private data class KnowledgePayload(val diaryId: Long)

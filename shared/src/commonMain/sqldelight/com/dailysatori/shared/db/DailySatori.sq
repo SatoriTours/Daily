@@ -407,7 +407,8 @@ CREATE TABLE diary_attachment (
     knowledge_status TEXT NOT NULL DEFAULT 'none',
     error_message TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    transcript_origin TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_diary_attachment_position
@@ -421,6 +422,12 @@ ON diary_attachment(transcript_status, updated_at ASC);
 
 CREATE INDEX IF NOT EXISTS idx_diary_attachment_knowledge_status
 ON diary_attachment(knowledge_status, updated_at ASC);
+
+CREATE TABLE diary_local_transcript (
+    root_diary_id INTEGER PRIMARY KEY NOT NULL REFERENCES diary(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 
 CREATE TABLE diary_month_summary (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2446,6 +2453,13 @@ UPDATE diary_attachment SET local_path = local_path WHERE 0;
 selectDiaryAttachmentById:
 SELECT * FROM diary_attachment WHERE id = ?;
 
+selectDiaryLocalTranscriptMarker:
+SELECT COUNT(*) FROM diary_local_transcript WHERE root_diary_id = ?;
+
+insertDiaryLocalTranscriptMarker:
+INSERT OR IGNORE INTO diary_local_transcript(root_diary_id, created_at, updated_at)
+VALUES (?, ?, ?);
+
 markDiaryAttachmentRecordingStarted:
 UPDATE diary_attachment
 SET error_message = 'recording_active', updated_at = ?
@@ -2460,6 +2474,11 @@ WHERE kind = 'audio' AND local_path = '' AND error_message = 'recording_active'
 updateDiaryAttachmentTranscriptStatus:
 UPDATE diary_attachment
 SET transcript = ?, transcript_status = ?, error_message = ?, updated_at = ?
+WHERE id = ?;
+
+updateDiaryAttachmentTranscriptCompleted:
+UPDATE diary_attachment
+SET transcript = ?, transcript_status = 'completed', transcript_origin = ?, error_message = '', updated_at = ?
 WHERE id = ?;
 
 updateDiaryAttachmentKnowledgeStatus:

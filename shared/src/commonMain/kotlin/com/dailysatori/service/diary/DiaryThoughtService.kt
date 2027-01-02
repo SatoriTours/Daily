@@ -62,7 +62,7 @@ class DiaryThoughtService(
             try {
                 _state.value = DiaryThoughtState(corrections = repository.corrections(), useInChat = repository.useInChat())
                 threads.observeSources().map { sources ->
-                    sources.filter { it.content.isNotBlank() }
+                    sources.filter { it.content.isNotBlank() && threads.canRunAutomaticAi(it.rootId) }
                         .map { DiaryThoughtSource(it.rootId, it.content, it.createdAt) }
                 }.distinctUntilChanged().combine(requests) { sources, revision -> sources to revision }
                     .collectLatest { (sources, revision) -> updatePendingRefresh(sources, revision, scheduleRefresh) }
@@ -149,8 +149,23 @@ class DiaryThoughtService(
 
     /** @return 是否真的执行了生成（快照未变化时为 false，代表确实没有待处理工作）。 */
     private suspend fun refresh(sources: List<DiaryThoughtSource>, corrections: String, force: Boolean): Boolean {
-        val stored = repository.load().supportedBy(sources)
-        val fingerprint = diaryThoughtFingerprint(sources, corrections)
+        val initiallyAllowed = sources.filter { threads.canRunAutomaticAi(it.id) }
+        if (sources.isNotEmpty() && initiallyAllowed.isEmpty()) {
+            _state.update {
+                it.copy(isUpdating = false, progress = "", error = LOCAL_PRIVACY_BLOCKED_MESSAGE)
+            }
+            return false
+        }
+        val stored = repository.load().supportedBy(initiallyAllowed)
+        val fingerprint = diaryThoughtFingerprint(initiallyAllowed, corrections)
+        if (initiallyAllowed.isEmpty()) {
+            val empty = DiaryThoughtArchive(fingerprint = fingerprint)
+            repository.save(empty)
+            _state.update {
+                it.copy(archive = empty, isUpdating = false, isStale = false, progress = "", error = null)
+            }
+            return false
+        }
         val rebuild = force && stored.fingerprint == fingerprint
         val previous = if (rebuild) stored.copy(fingerprint = "", mergeCheckpoint = null) else stored
         val stale = previous.fingerprint != fingerprint
@@ -173,17 +188,30 @@ class DiaryThoughtService(
         return true
     }
 
-    /** 每次重试重新读取已持久化的读取和合并断点。 */
+    /** 每次重试重新读取已持久化的读取和合并断点，并在实际调用 AI 前核验当前授权。 */
     private suspend fun generateArchive(sources: List<DiaryThoughtSource>, corrections: String, attempt: Int): Boolean {
         try {
+            val allowed = sources.filter { threads.canRunAutomaticAi(it.id) }
+            if (allowed.isEmpty()) {
+                _state.update {
+                    it.copy(isUpdating = false, progress = "", error = LOCAL_PRIVACY_BLOCKED_MESSAGE)
+                }
+                return true
+            }
             _state.update { it.copy(error = null) }
-            val archive = generator.generate(sources, corrections, repository.load(),
+            val archive = generator.generate(allowed, corrections, repository.load(),
                 onProgress = { progress -> _state.update { it.copy(progress = progress) } },
                 onCheckpoint = repository::save,
+                authorize = { sourceIds -> sourceIds.all { threads.canRunAutomaticAi(it) } },
             )
             coroutineContext.ensureActive()
             repository.save(archive)
             _state.update { it.copy(archive = archive, isUpdating = false, isStale = false, progress = "", error = null) }
+            return true
+        } catch (_: DiaryThoughtPrivacyRevokedException) {
+            _state.update {
+                it.copy(isUpdating = false, progress = "", error = LOCAL_PRIVACY_BLOCKED_MESSAGE)
+            }
             return true
         } catch (error: Exception) {
             // AI 超时不代表任务被取消；系统停止任务/新快照取消仍须立即传播。

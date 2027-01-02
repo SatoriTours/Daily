@@ -471,5 +471,12 @@ internal fun transcriptionErrorText(errorCode: String): String = when (errorCode
     TranscriptionErrorCode.AUDIO_TOO_LARGE -> "录音文件过大，暂时无法转写"
     TranscriptionErrorCode.REQUEST_REJECTED -> "转写请求被服务拒绝"
     TranscriptionErrorCode.SERVICE_UNAVAILABLE -> "转写服务暂时不可用，可重试"
+    TranscriptionErrorCode.AUDIO_DECODE_FAILED -> "无法读取音频文件，请检查格式"
+    TranscriptionErrorCode.LOCAL_MODEL_DOWNLOAD_FAILED -> "本地转写模型下载失败，请重试"
+    TranscriptionErrorCode.LOCAL_MODEL_CORRUPT -> "本地转写模型校验失败，请重试"
+    TranscriptionErrorCode.LOCAL_ENGINE_FAILED -> "本机暂不可用本地语音引擎"
+    TranscriptionErrorCode.LOCAL_ROUTE_UNAVAILABLE -> "本地转写任务缺少路由信息，已安全停止"
+    TranscriptionErrorCode.MANUAL_RETRY_REQUIRED -> "历史转写任务缺少明确路由，已保留音频，请按当前语音设置手动重试"
+    TranscriptionErrorCode.LOCAL_NO_SPEECH -> "未识别到清晰语音，请靠近麦克风说话后重新录音"
     else -> "转写失败，可重试"
 }

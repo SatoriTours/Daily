@@ -7,6 +7,7 @@ data class SpeechProvider(
     val models: List<String>,
     val hint: String,
     val customModels: Boolean = false,
+    val local: Boolean = false,
 ) {
     fun newConfig(): SpeechConfig = SpeechConfig(id, models.first(), apiAddress, "")
 
@@ -48,6 +49,10 @@ val speechProviders: List<SpeechProvider> = listOf(
         "compatible", "自定义（OpenAI 兼容）", "", listOf("whisper-1"),
         "填写支持音频转写接口的服务地址、模型名称和对应 API Key。", customModels = true,
     ),
+    SpeechProvider(
+        TinyAsrCatalog.PROVIDER_ID, "TinyASR（本地离线）", "", TinyAsrCatalog.modelIds,
+        "本机离线转写 · 模型按需下载", local = true,
+    ),
 )
 
 val speechSettingsProviders: List<SpeechProvider> = speechProviders
@@ -66,6 +71,8 @@ fun speechModelDisplayName(model: String): String = when (model) {
     "whisper-1" -> "Whisper 1"
     "gemini-2.5-flash" -> "Gemini 2.5 Flash"
     "gemini-2.5-pro" -> "Gemini 2.5 Pro"
+    "zh-Hans" -> "中文（简体）"
+    "en" -> "English"
     else -> model
 }
 

@@ -6,6 +6,7 @@ import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import com.dailysatori.platform.FileManager
 import com.dailysatori.service.diary.DiaryPolishedTranscript
+import com.dailysatori.service.diary.SpeechTranscriptOrigin
 import kotlinx.serialization.json.Json
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.Diary_attachment
@@ -106,6 +107,14 @@ class DiaryAttachmentRepository(
     fun getForDiary(diaryId: Long): List<Diary_attachment> =
         q.selectAttachmentsForDiary(diaryId).executeAsList()
 
+    /** True when this diary/thread has a durable local transcript protection marker. */
+    fun hasLocalTranscriptInThread(rootId: Long): Boolean =
+        DiaryTranscriptPrivacy(db).hasProtectedLocalTranscript(rootId)
+
+    /** Automatic AI processing is allowed for the whole thread only if local transcripts are consented. */
+    fun canRunAutomaticAi(rootId: Long): Boolean =
+        DiaryTranscriptPrivacy(db).canRunAutomaticAi(rootId)
+
     fun polishedTranscripts(diaryId: Long): Map<Long, DiaryPolishedTranscript> =
         getForDiary(diaryId).mapNotNull { attachment ->
             val raw = SettingRepository(db).get("diary_polished_transcript_v1:${attachment.id}")
@@ -128,10 +137,25 @@ class DiaryAttachmentRepository(
         }
     }
 
-    fun persistTranscriptAndDiary(id: Long, transcript: String, autoBody: String, transcriptHeading: String) {
+    fun persistTranscriptAndDiary(
+        id: Long,
+        transcript: String,
+        autoBody: String,
+        transcriptHeading: String,
+        transcriptOrigin: String = "",
+    ) {
         q.transaction {
             val attachment = requireNotNull(q.selectDiaryAttachmentById(id).executeAsOneOrNull())
             val diary = requireNotNull(q.selectDiaryById(attachment.diary_id).executeAsOneOrNull())
+            val now = Clock.System.now().toEpochMilliseconds()
+            if (transcriptOrigin == SpeechTranscriptOrigin.LOCAL) {
+                // Durable root-level protection is committed in the same transaction as transcript text.
+                q.insertDiaryLocalTranscriptMarker(
+                    root_diary_id = diary.parent_diary_id ?: diary.id,
+                    created_at = now,
+                    updated_at = now,
+                )
+            }
             if (
                 attachment.transcript_status == DiaryAttachmentProcessingStatus.completed &&
                 attachment.transcript == transcript
@@ -141,12 +165,10 @@ class DiaryAttachmentRepository(
                     .filter { it.isNotBlank() }
                     .joinToString("\n\n")
             }
-            val now = Clock.System.now().toEpochMilliseconds()
             q.updateDiary(content, diary.mood, now, diary.id)
-            q.updateDiaryAttachmentTranscriptStatus(
+            q.updateDiaryAttachmentTranscriptCompleted(
                 transcript = transcript,
-                transcript_status = DiaryAttachmentProcessingStatus.completed,
-                error_message = "",
+                transcript_origin = transcriptOrigin,
                 updated_at = now,
                 id = id,
             )

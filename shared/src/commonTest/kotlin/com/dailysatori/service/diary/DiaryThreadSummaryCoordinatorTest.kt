@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -285,6 +286,41 @@ class DiaryThreadSummaryCoordinatorTest {
         } finally {
             job.cancelAndJoin()
         }
+    }
+
+    @Test
+    fun unconsentedLocalTranscriptMarksSummaryFailedAndClosesOldQueueWithoutSending() = withFixture { fixture ->
+        val rootId = fixture.root("本地转写")
+        fixture.reply(rootId, "本地续写")
+        val attachmentId = fixture.attachments.create(
+            rootId,
+            DiaryAttachmentDraft(DiaryAttachmentKind.audio, "/audio/local.m4a"),
+        )
+        fixture.attachments.persistTranscriptAndDiary(
+            attachmentId, "本地转写正文", DiaryTranscriptionCoordinator.AUTO_TRANSCRIBING_BODY, "## 语音转写",
+            SpeechTranscriptOrigin.LOCAL,
+        )
+        var calls = 0
+        val coordinator = coordinator(fixture) { _, _ -> calls++; error("must not send local transcript") }
+        assertNull(coordinator.enqueue(rootId))
+        assertNull(coordinator.enqueue(rootId, force = true))
+        val summary = fixture.threads.getSnapshot(rootId)!!.summary!!
+        assertEquals(DiaryThreadSummaryStatus.failed, summary.status)
+        assertEquals(LOCAL_PRIVACY_BLOCKED_MESSAGE, summary.errorMessage)
+        assertFalse(fixture.threads.pendingSummaryRootIds().contains(rootId))
+        assertEquals(0, calls)
+
+        val rev = fixture.threads.getSnapshot(rootId)!!.revision
+        val oldTask = fixture.tasks.enqueue(
+            coordinator.type,
+            "{\"rootId\":" + rootId + ",\"revision\":" + rev + "}",
+        )
+        val result = coordinator.execute(oldTask, fixture.tasks.getById(oldTask)!!.payload_json, "", NoopReporter)
+        assertTrue(result is AsyncTaskExecutionResult.Success)
+        assertEquals(0, calls)
+        val after = fixture.threads.getSnapshot(rootId)!!.summary!!
+        assertEquals(DiaryThreadSummaryStatus.failed, after.status)
+        assertEquals(LOCAL_PRIVACY_BLOCKED_MESSAGE, after.errorMessage)
     }
 
     private fun coordinator(

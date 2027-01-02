@@ -10,8 +10,13 @@ import com.dailysatori.service.diary.SpeechSettingsService
 import com.dailysatori.service.diary.SpeechTranscriptionApi
 import com.dailysatori.service.diary.OpenAiCompatibleSpeechTranscriptionClient
 import com.dailysatori.service.diary.SpeechTranscriptionException
+import com.dailysatori.service.diary.TinyAsrCatalog
+import com.dailysatori.service.diary.TinyAsrModelState
+import com.dailysatori.service.diary.TinyAsrRuntime
+import com.dailysatori.service.diary.TranscriptionErrorCode
 import com.dailysatori.platform.FileManager
 import com.dailysatori.service.i18n.I18nService
+import com.dailysatori.ui.feature.diary.transcriptionErrorText
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -272,6 +277,202 @@ class SpeechSettingsViewModelTest {
         assertEquals("saved-key", model.state.value.config.apiKey)
     }
 
+    @Test fun localProviderDefaultsToMandarinWithoutKeyAndPersistsLanguageSwitch() = withModel { model, service ->
+        model.selectProvider(TinyAsrCatalog.PROVIDER_ID)
+        assertTrue(model.state.value.config.provider == TinyAsrCatalog.PROVIDER_ID)
+        assertEquals("zh-Hans", model.state.value.config.model)
+        assertEquals("", model.state.value.config.apiAddress)
+        assertEquals("", model.state.value.config.apiKey)
+        assertTrue(model.state.value.canTest)
+        assertTrue(model.state.value.canSave)
+        model.setModel("en")
+        assertEquals("en", model.state.value.config.model)
+        val saved = CompletableDeferred<Unit>()
+        model.save { saved.complete(Unit) }
+        withTimeout(5_000) { saved.await() }
+        val result = withTimeout(5_000) { model.state.first { !it.saving && it.message != null } }
+        assertFalse(result.isError)
+        assertEquals(SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "en", "", ""), service.load())
+    }
+
+    @Test fun localTestUsesRuntimeProgressAndNeverCallsHttp() {
+        val runtime = FakeTinyAsrRuntime()
+        withModel(runtime = runtime, engine = MockEngine { error("Local test must not send HTTP") }) { model, service ->
+            model.selectProvider(TinyAsrCatalog.PROVIDER_ID)
+            model.testConfiguration { byteArrayOf(1, 2, 3) to "sample.m4a" }
+            val result = withTimeout(5_000) { model.state.first { !it.testing && it.message != null } }
+            assertFalse(result.isError)
+            assertTrue(result.message.orEmpty().contains("本地转写结果"))
+            assertEquals(listOf("zh-Hans"), runtime.ensureCalls)
+            assertEquals(listOf("sample.m4a" to "zh-Hans"), runtime.byteCalls)
+            assertTrue(result.localModelState is TinyAsrModelState.Ready)
+            assertNull(service.load())
+        }
+    }
+
+    @Test fun localDownloadFailureIsSafeAndRetryable() {
+        val runtime = FakeTinyAsrRuntime()
+        withModel(runtime = runtime) { model, _ ->
+            model.selectProvider(TinyAsrCatalog.PROVIDER_ID)
+            runtime.ensureFailure = SpeechTranscriptionException(
+                TranscriptionErrorCode.LOCAL_MODEL_CORRUPT, retryable = true, message = "raw /secret/path",
+            )
+            model.downloadLocalModel()
+            val failed = withTimeout(5_000) {
+                model.state.first { !it.localDownloading && it.localModelState is TinyAsrModelState.Failed }
+            }
+            val state = failed.localModelState as TinyAsrModelState.Failed
+            assertEquals(TranscriptionErrorCode.LOCAL_MODEL_CORRUPT, state.errorCode)
+            assertFalse(failed.message.orEmpty().contains("secret"))
+            assertTrue(failed.editable)
+            runtime.ensureFailure = null
+            model.downloadLocalModel()
+            val ready = withTimeout(5_000) {
+                model.state.first { !it.localDownloading && it.localModelState is TinyAsrModelState.Ready }
+            }
+            assertTrue(ready.localModelState is TinyAsrModelState.Ready)
+            assertEquals(2, runtime.ensureCalls.size)
+        }
+    }
+
+    @Test fun localNoSpeechUsesAccurateMessageAndCloudRejectionStaysUnchanged() {
+        val runtime = FakeTinyAsrRuntime()
+        withModel(runtime = runtime) { model, _ ->
+            model.selectProvider(TinyAsrCatalog.PROVIDER_ID)
+            runtime.transcribeFailure = SpeechTranscriptionException(
+                TranscriptionErrorCode.LOCAL_NO_SPEECH, retryable = false, message = "No speech recognized",
+            )
+            model.testConfiguration { byteArrayOf(1) to "silence.wav" }
+            val result = withTimeout(5_000) { model.state.first { !it.testing && it.message != null } }
+            assertTrue(result.isError)
+            assertTrue(result.message.orEmpty().contains("未识别到清晰语音"))
+            assertFalse(result.message.orEmpty().contains("服务拒绝"))
+            assertEquals(
+                "未识别到清晰语音，请靠近麦克风说话后重新录音",
+                transcriptionErrorText(TranscriptionErrorCode.LOCAL_NO_SPEECH),
+            )
+            assertEquals("转写请求被服务拒绝", transcriptionErrorText(TranscriptionErrorCode.REQUEST_REJECTED))
+        }
+    }
+
+    @Test fun localTestFailureHidesRawErrorAndPrivacySwitchPersists() {
+        val runtime = FakeTinyAsrRuntime()
+        withModel(runtime = runtime) { model, service ->
+            model.selectProvider(TinyAsrCatalog.PROVIDER_ID)
+            runtime.transcribeFailure = SpeechTranscriptionException(
+                TranscriptionErrorCode.LOCAL_ENGINE_FAILED, retryable = false, message = "raw engine error",
+            )
+            model.testConfiguration { byteArrayOf(1) to "sample.wav" }
+            val failed = withTimeout(5_000) { model.state.first { !it.testing && it.message != null } }
+            assertTrue(failed.isError)
+            assertFalse(failed.message.orEmpty().contains("raw engine error"))
+            assertFalse(failed.localAiSharing)
+            assertFalse(service.isLocalAiSharingEnabled())
+            model.setLocalAiSharing(true)
+            val enabled = withTimeout(5_000) { model.state.first { it.localAiSharing && !it.localAiSharingBusy } }
+            assertTrue(enabled.localAiSharing)
+            assertTrue(service.isLocalAiSharingEnabled())
+            model.setLocalAiSharing(false)
+            withTimeout(5_000) { model.state.first { !it.localAiSharing && !it.localAiSharingBusy } }
+            assertFalse(service.isLocalAiSharingEnabled())
+        }
+    }
+
+    @Test fun switchingBackToCloudKeepsCloudDraftAndSavedConfig() = withModel(
+        initial = SpeechConfig("minimax", "asr-1.0", "https://proxy.example/v1", "saved-key"),
+    ) { model, service ->
+        model.selectProvider(TinyAsrCatalog.PROVIDER_ID)
+        assertEquals("zh-Hans", model.state.value.config.model)
+        model.selectProvider("minimax")
+        val state = model.state.value
+        assertEquals("minimax", state.config.provider)
+        assertEquals("asr-1.0", state.config.model)
+        assertEquals("https://proxy.example/v1", state.config.apiAddress)
+        assertEquals("", state.config.apiKey)
+        val saved = service.load()!!
+        assertEquals("minimax", saved.provider)
+        assertEquals("asr-1.0", saved.model)
+        assertEquals("https://proxy.example/v1", saved.apiAddress)
+        assertEquals("saved-key", saved.apiKey)
+    }
+
+    @Test fun unsupportedRuntimeBlocksLocalActionsButKeepsCloudAvailable() {
+        val runtime = FakeTinyAsrRuntime().apply { version = 0 }
+        withModel(
+            initial = SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "zh-Hans", "", ""),
+            runtime = runtime,
+        ) { model, service ->
+            assertFalse(model.state.value.localSupported)
+            assertFalse(model.state.value.canTest)
+            assertFalse(model.state.value.canSave)
+            model.downloadLocalModel()
+            assertTrue(runtime.ensureCalls.isEmpty())
+            model.testConfiguration { error("Unsupported local engine must not read audio") }
+            assertTrue(model.state.value.isError)
+            assertTrue(model.state.value.message.orEmpty().contains("不支持"))
+            model.save()
+            assertTrue(model.state.value.isError)
+            assertTrue(runtime.ensureCalls.isEmpty() && runtime.byteCalls.isEmpty())
+
+            model.selectProvider("minimax")
+            model.setApiKey("cloud-key")
+            assertTrue(model.state.value.canTest && model.state.value.canSave)
+            val saved = CompletableDeferred<Unit>()
+            model.save { saved.complete(Unit) }
+            withTimeout(5_000) { saved.await() }
+            val stored = service.load()
+            assertEquals("minimax", stored?.provider)
+            assertEquals("cloud-key", stored?.apiKey)
+        }
+    }
+
+    @Test fun savingLocalKeepsCloudConfigAndRestartRestoresOnlySameCloudService() = runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        val client = HttpClient(MockEngine { error("Unexpected speech request") })
+        val created = mutableListOf<SpeechSettingsViewModel>()
+        try {
+            DailySatoriDatabase.Schema.create(driver)
+            val db = DailySatoriDatabase(driver)
+            val service = SpeechSettingsService(SettingRepository(db), AiConfigService(AIConfigRepository(db)))
+            val cloud = SpeechConfig("minimax", "asr-1.0", "https://proxy.example/v1", "saved-key")
+            service.save(cloud)
+            val i18n = I18nService(SettingRepository(db)).apply {
+                loadTranslation("zh", File("../shared/src/commonMain/resources/i18n/zh.yaml").readText())
+                init("zh")
+            }
+            val runtime = FakeTinyAsrRuntime()
+            fun open(): SpeechSettingsViewModel =
+                SpeechSettingsViewModel(service, SpeechTranscriptionApi(client), i18n, runtime).also { created += it }
+            val first = open()
+            withTimeout(5_000) { first.state.first { it.loaded } }
+            first.selectProvider(TinyAsrCatalog.PROVIDER_ID)
+            first.setModel("en")
+            val saved = CompletableDeferred<Unit>()
+            first.save { saved.complete(Unit) }
+            withTimeout(5_000) { saved.await() }
+            assertEquals(SpeechConfig(TinyAsrCatalog.PROVIDER_ID, "en", "", ""), service.load())
+            assertEquals(cloud, service.loadCloudConfig())
+
+            val second = open()
+            val loaded = withTimeout(5_000) { second.state.first { it.loaded } }
+            assertEquals("en", loaded.config.model)
+            second.selectProvider("minimax")
+            assertEquals(cloud, second.state.value.config)
+            second.selectProvider("openai")
+            assertEquals("", second.state.value.config.apiKey)
+            second.selectProvider("minimax")
+            assertEquals(cloud.copy(apiKey = ""), second.state.value.config)
+            second.setAddress("https://other.example/v1")
+            assertEquals("", second.state.value.config.apiKey)
+        } finally {
+            created.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
+            client.close()
+            driver.close()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun bailianRefreshMergesModelsAndPreservesBuiltinsSelectedAndSavedConfig() = withModel(
         initial = SpeechConfig("dashscope", "qwen-audio-5.0-asr",
             "https://ws123.cn-beijing.maas.aliyuncs.com/api/v1", "saved-key"),
@@ -413,6 +614,7 @@ class SpeechSettingsViewModelTest {
     private fun withModel(
         initial: SpeechConfig? = null,
         engine: MockEngine = MockEngine { error("Unexpected speech request") },
+        runtime: FakeTinyAsrRuntime = FakeTinyAsrRuntime(),
         test: suspend (SpeechSettingsViewModel, SpeechSettingsService) -> Unit,
     ) = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -428,7 +630,7 @@ class SpeechSettingsViewModelTest {
                 loadTranslation("zh", File("../shared/src/commonMain/resources/i18n/zh.yaml").readText())
                 init("zh")
             }
-            val viewModel = SpeechSettingsViewModel(service, SpeechTranscriptionApi(client), i18n).also { model = it }
+            val viewModel = SpeechSettingsViewModel(service, SpeechTranscriptionApi(client), i18n, runtime).also { model = it }
             withTimeout(5_000) { viewModel.state.first { it.loaded } }
             test(viewModel, service)
         } finally {
@@ -436,6 +638,41 @@ class SpeechSettingsViewModelTest {
             driver.close()
             client.close()
             Dispatchers.resetMain()
+        }
+    }
+
+    private class FakeTinyAsrRuntime : TinyAsrRuntime {
+        val states = mutableMapOf<String, TinyAsrModelState>()
+        val ensureCalls = mutableListOf<String>()
+        val transcribeCalls = mutableListOf<String>()
+        val byteCalls = mutableListOf<Pair<String, String>>()
+        var ensureFailure: SpeechTranscriptionException? = null
+        var transcribeFailure: SpeechTranscriptionException? = null
+        var result = "本地转写结果"
+        var version = 10
+        override fun libraryVersion(): Int = version
+        override suspend fun modelState(language: String): TinyAsrModelState =
+            states[language] ?: TinyAsrModelState.NotDownloaded
+        override suspend fun ensureModel(language: String, onProgress: ((Float) -> Unit)?) {
+            ensureCalls += language
+            onProgress?.invoke(0.25f)
+            onProgress?.invoke(0.5f)
+            ensureFailure?.let { throw it }
+            states[language] = TinyAsrModelState.Ready
+            onProgress?.invoke(1f)
+        }
+        override suspend fun deleteModel(language: String) { states.remove(language) }
+        override suspend fun transcribeFile(localPath: String, language: String, onProgress: ((Float) -> Unit)?): String {
+            transcribeCalls += localPath
+            transcribeFailure?.let { throw it }
+            return result
+        }
+        override suspend fun transcribeBytes(
+            bytes: ByteArray, fileName: String, language: String, onProgress: ((Float) -> Unit)?,
+        ): String {
+            byteCalls += fileName to language
+            transcribeFailure?.let { throw it }
+            return result
         }
     }
 

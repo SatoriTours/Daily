@@ -149,21 +149,41 @@ private fun SpeechFields(vm: SpeechSettingsViewModel, t: (String) -> String, i18
     val config = state.config
     val provider = speechProviders.first { it.id == config.provider }
     val custom = provider.id == "compatible"
+    val local = provider.local
     val models = state.modelOptions
+    val display: (String) -> String = { model ->
+        if (local) when (model) {
+            "zh-Hans" -> t("tinyasr_zh")
+            "en" -> t("tinyasr_en")
+            else -> speechModelDisplayName(model)
+        } else speechModelDisplayName(model)
+    }
     FormCard {
-        Selector(t("provider"), if (provider.id == "compatible") t("speech_custom") else provider.name,
-            speechProviders.map { if (it.id == "compatible") t("speech_custom") else it.name }, state.editable,
-            note = customHost(config.apiAddress, provider.apiAddress)) {
+        Selector(t("provider"),
+            when {
+                custom -> t("speech_custom")
+                local -> t("speech_local_provider")
+                else -> provider.name
+            },
+            speechProviders.map {
+                when {
+                    it.id == "compatible" -> t("speech_custom")
+                    it.local -> t("speech_local_provider")
+                    else -> it.name
+                }
+            }, state.editable,
+            note = if (local) t("speech_local_note") else customHost(config.apiAddress, provider.apiAddress)) {
             vm.selectProvider(speechProviders[it].id)
         }
         if (custom) AddressField(config.apiAddress, state.editable, t, vm::setAddress, required = true)
         Rule()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
-                Selector(t("asr"), speechModelDisplayName(config.model), models.map(::speechModelDisplayName),
-                    state.editable, config.model, provider.modelHint(config.model)) { vm.setModel(models[it]) }
+                Selector(t("asr"), display(config.model), models.map(display),
+                    state.editable, config.model,
+                    if (local) t("speech_local_model_note") else provider.modelHint(config.model)) { vm.setModel(models[it]) }
             }
-            if (provider.id == "dashscope") {
+            if (!local && provider.id == "dashscope") {
                 TextButton(
                     onClick = vm::refreshModels,
                     enabled = state.editable && !state.refreshingModels,
@@ -172,18 +192,120 @@ private fun SpeechFields(vm: SpeechSettingsViewModel, t: (String) -> String, i18
                 }
             }
         }
-        if (provider.id == "dashscope") {
+        if (!local && provider.id == "dashscope") {
             state.refreshMessage?.let { Hint(it, active = !state.refreshError, error = state.refreshError) }
         }
-        Rule()
-        KeyField(config.apiKey, state.savedConfig?.apiKey, state.editable, t, vm::setApiKey)
+        if (local) {
+            Rule()
+            LocalModelStatus(state, vm, t, i18n)
+            Rule()
+            LocalPrivacySwitch(state, vm, t)
+        } else {
+            Rule()
+            KeyField(config.apiKey, state.savedConfig?.apiKey, state.editable, t, vm::setApiKey)
+        }
     }
-    Advanced(config.apiAddress, config.model.takeIf { it !in models }.orEmpty(),
-        config.model.takeIf { it in models } ?: models.firstOrNull().orEmpty(),
-        state.editable, t, vm::setAddress, vm::setCustomModel, restricted = !provider.customModels, inlineAddress = custom)
+    if (!local) {
+        Advanced(config.apiAddress, config.model.takeIf { it !in models }.orEmpty(),
+            config.model.takeIf { it in models } ?: models.firstOrNull().orEmpty(),
+            state.editable, t, vm::setAddress, vm::setCustomModel, restricted = !provider.customModels, inlineAddress = custom)
+    }
     val warning = if (state.hasChanges) config.validationError() else null
     TestAction(i18n.t(if (state.testing) "speech_test.testing" else "speech_test.button"),
-        i18n.t("speech_test.hint"), state.canTest, pick, state.message ?: warning, state.isError || warning != null)
+        i18n.t(if (local) "speech_test.local_hint" else "speech_test.hint"), state.canTest, pick,
+        state.message ?: warning, state.isError || warning != null)
+}
+
+@Composable
+private fun LocalModelStatus(
+    state: com.dailysatori.ui.feature.settings.speech.SpeechSettingsState,
+    vm: SpeechSettingsViewModel,
+    t: (String) -> String,
+    i18n: I18nService,
+) {
+    val model = com.dailysatori.service.diary.TinyAsrCatalog.model(state.config.model)
+    val totalBytes = model?.let { info ->
+        info.file.compressedSize +
+            com.dailysatori.service.diary.TinyAsrCatalog.vadFile.compressedSize +
+            com.dailysatori.service.diary.TinyAsrCatalog.paraFile.compressedSize
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = Spacing.s), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        Hint(t("speech_local.model_status"))
+        if (!state.localSupported) {
+            Text(t("speech_local.unsupported"), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error)
+        } else {
+            val status = state.localModelState
+            when {
+                state.localModelChecking -> Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+                    CircularProgressIndicator(Modifier.size(IconSize.s), strokeWidth = BorderWidth.l)
+                    Text(t("speech_local.checking"), style = MaterialTheme.typography.bodyMedium)
+                }
+                state.localDownloading -> {
+                    val progress = state.localDownloadProgress
+                    val percent = progress?.let { " " + ((it.coerceIn(0f, 1f) * 100).toInt()) + "%" }.orEmpty()
+                    Text(t("speech_local.downloading") + percent, style = MaterialTheme.typography.titleSmall)
+                    if (progress != null) {
+                        LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                status is com.dailysatori.service.diary.TinyAsrModelState.Ready ->
+                    Text(t("speech_local.ready"), style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary)
+                status is com.dailysatori.service.diary.TinyAsrModelState.Failed ->
+                    Text(localModelErrorText(status.errorCode, t), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error)
+                else -> Text(t("speech_local.not_downloaded"), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (totalBytes != null) {
+                val mb = ((totalBytes + 512 * 1024) / (1024 * 1024)).toString()
+                Hint(i18n.t("models.speech_local.size", mb))
+            }
+            if (!state.localModelChecking && !state.localDownloading && status !is com.dailysatori.service.diary.TinyAsrModelState.Ready) {
+                OutlinedButton(
+                    onClick = vm::downloadLocalModel,
+                    enabled = state.editable,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = Height.touchTarget),
+                    shape = RoundedCornerShape(Radius.m),
+                ) {
+                    Text(t(if (status is com.dailysatori.service.diary.TinyAsrModelState.Failed) "speech_local.retry" else "speech_local.download"))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalPrivacySwitch(
+    state: com.dailysatori.ui.feature.settings.speech.SpeechSettingsState,
+    vm: SpeechSettingsViewModel,
+    t: (String) -> String,
+) {
+    Row(Modifier.fillMaxWidth().padding(vertical = Spacing.s),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+            Text(t("speech_local.ai_sharing"), style = MaterialTheme.typography.titleSmall)
+            Hint(t("speech_local.ai_sharing_note"), active = state.localAiSharing)
+        }
+        Switch(
+            checked = state.localAiSharing,
+            onCheckedChange = vm::setLocalAiSharing,
+            enabled = state.loaded && !state.saving && !state.testing && !state.localAiSharingBusy,
+        )
+    }
+}
+
+private fun localModelErrorText(code: String, t: (String) -> String): String = when (code) {
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_MODEL_DOWNLOAD_FAILED -> t("speech_local.error_download")
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_MODEL_CORRUPT -> t("speech_local.error_corrupt")
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_ENGINE_FAILED -> t("speech_local.error_engine")
+    com.dailysatori.service.diary.TranscriptionErrorCode.MODEL_UNSUPPORTED -> t("speech_local.error_model")
+    com.dailysatori.service.diary.TranscriptionErrorCode.LOCAL_ROUTE_UNAVAILABLE -> t("speech_local.error_route")
+    else -> t("speech_local.error_generic")
 }
 
 @Composable

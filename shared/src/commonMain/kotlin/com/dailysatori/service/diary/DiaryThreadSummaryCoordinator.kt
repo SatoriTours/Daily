@@ -37,6 +37,10 @@ class DiaryThreadSummaryCoordinator(
     fun enqueue(rootId: Long, force: Boolean = false): Long? {
         val snapshot = threads.getSnapshot(rootId) ?: return null
         if (snapshot.entries.size <= 1 && !force) return null
+        if (!threads.canRunAutomaticAi(rootId)) {
+            threads.markSummaryState(rootId, snapshot.revision, DiaryThreadSummaryStatus.failed, LOCAL_PRIVACY_BLOCKED_MESSAGE)
+            return null
+        }
         if (!configured()) {
             // 配置缺失也必须留下同版本可解释状态，否则界面只能无限显示生成中。
             threads.markSummaryState(rootId, snapshot.revision, DiaryThreadSummaryStatus.failed, MISSING_AI_MESSAGE)
@@ -100,6 +104,10 @@ class DiaryThreadSummaryCoordinator(
         if (snapshot.entries.size <= 1) return AsyncTaskExecutionResult.Success()
         // 只有录音占位正文时不用占位文本生成汇总；转写完成后原文版本变化会再次触发。
         if (chunkThreadEntries(snapshot.entries).isEmpty()) return AsyncTaskExecutionResult.Success()
+        if (!threads.canRunAutomaticAi(payload.rootId)) {
+            threads.markSummaryState(payload.rootId, snapshot.revision, DiaryThreadSummaryStatus.failed, LOCAL_PRIVACY_BLOCKED_MESSAGE)
+            return AsyncTaskExecutionResult.Success()
+        }
         if (snapshot.revision != payload.revision) {
             // 过期任务快速退出，并确保最新版本有待执行任务。
             enqueue(payload.rootId)
@@ -108,6 +116,10 @@ class DiaryThreadSummaryCoordinator(
         threads.markSummaryState(payload.rootId, payload.revision, DiaryThreadSummaryStatus.running)
         return try {
             reporter.report(0, 1, "正在整理日记续写")
+            if (!threads.canRunAutomaticAi(payload.rootId)) {
+                threads.markSummaryState(payload.rootId, snapshot.revision, DiaryThreadSummaryStatus.failed, LOCAL_PRIVACY_BLOCKED_MESSAGE)
+                return AsyncTaskExecutionResult.Success()
+            }
             val summary = generator.generate(snapshot, checkpointJson) { checkpoint ->
                 reporter.report(0, 1, "正在整理日记续写", checkpoint)
             }
@@ -143,3 +155,4 @@ class DiaryThreadSummaryCoordinator(
 private data class SummaryPayload(val rootId: Long, val revision: Long)
 
 internal const val MISSING_AI_MESSAGE = "未配置默认 AI 模型，配置后可重试"
+const val LOCAL_PRIVACY_BLOCKED_MESSAGE = "本地转写内容尚未授权发送给 AI 服务，可在语音转写设置中开启授权"

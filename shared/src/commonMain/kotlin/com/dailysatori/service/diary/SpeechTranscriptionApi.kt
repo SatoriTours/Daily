@@ -15,6 +15,9 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 class SpeechTranscriptionApi(private val httpClient: HttpClient) {
     suspend fun transcribe(config: SpeechConfig, bytes: ByteArray, fileName: String): String {
         config.validationError()?.let { throw speechFailure(TranscriptionErrorCode.CONFIG_INVALID, it) }
+        if (config.provider == TinyAsrCatalog.PROVIDER_ID) {
+            throw speechFailure(TranscriptionErrorCode.CONFIG_INVALID, "Local transcription is not sent to cloud")
+        }
         if (bytes.isEmpty()) throw speechFailure(TranscriptionErrorCode.AUDIO_EMPTY, "Audio file is empty")
         if (bytes.size > speechAudioLimit(config)) throw speechFailure(TranscriptionErrorCode.AUDIO_TOO_LARGE, "Audio exceeds upload limit")
         val format = fileName.substringAfterLast('.', "m4a").lowercase()
@@ -230,7 +233,13 @@ private fun speechMimeType(format: String): String = when (format) {
 }
 
 internal fun speechFailure(code: String, message: String): SpeechTranscriptionException =
-    SpeechTranscriptionException(code, retryable = code == TranscriptionErrorCode.SERVICE_UNAVAILABLE, message = message)
+    SpeechTranscriptionException(
+        code,
+        retryable = code == TranscriptionErrorCode.SERVICE_UNAVAILABLE ||
+            code == TranscriptionErrorCode.LOCAL_MODEL_DOWNLOAD_FAILED ||
+            code == TranscriptionErrorCode.LOCAL_MODEL_CORRUPT,
+        message = message,
+    )
 
 internal fun transcriptionFailureForHttpStatus(statusCode: Int, responseBody: String): SpeechTranscriptionException {
     val body = responseBody.lowercase()

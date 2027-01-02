@@ -4,6 +4,7 @@ import com.dailysatori.service.diary.DiaryThreadOverview
 import com.dailysatori.service.diary.DiaryThreadSummary
 import com.dailysatori.service.diary.DiaryThreadSummaryStatus
 import com.dailysatori.service.diary.DiaryTranscriptionCoordinator
+import com.dailysatori.service.diary.LOCAL_PRIVACY_BLOCKED_MESSAGE
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.test.Test
@@ -59,6 +60,22 @@ class DiaryThreadPresentationTest {
         assertTrue(state is DiaryThreadSummaryUiState.Ready)
         assertFalse(state.isStale)
         assertEquals("最新汇总正文", state.text)
+    }
+
+    @Test
+    fun privacyBlockedSummaryShowsFailureWithoutRetryInsteadOfGenerating() {
+        val summary = DiaryThreadSummary(
+            text = "",
+            sourceRevision = 4L,
+            summaryRevision = 0L,
+            status = DiaryThreadSummaryStatus.failed,
+            errorMessage = LOCAL_PRIVACY_BLOCKED_MESSAGE,
+            generatedAt = null,
+        )
+        val state = resolveDiaryThreadSummaryUiState(summary, revision = 4L, pendingAttachmentCount = 0L)
+        assertTrue(state is DiaryThreadSummaryUiState.Failed)
+        assertFalse(state.canRetry)
+        assertEquals(LOCAL_PRIVACY_BLOCKED_MESSAGE, state.errorMessage)
     }
 
     @Test

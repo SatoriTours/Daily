@@ -62,14 +62,17 @@ class DiaryMonthSummaryService(
     }
 
     private suspend fun generateAndStore(monthKey: String, diaries: List<com.dailysatori.shared.db.SelectDiaryMonthInputs>, existingSummary: String, config: com.dailysatori.shared.db.Ai_config, nowMs: Long) {
-        val latestUpdatedAt = diaries.maxOf { it.updated_at }
+        val allowed = diaries.filter { threads.canRunAutomaticAi(it.id) }
+        if (allowed.isEmpty()) return
+        val latestUpdatedAt = allowed.maxOf { it.updated_at }
         try {
+            if (allowed.any { !threads.canRunAutomaticAi(it.id) }) return
             val summary = aiService.summarize(
                 content = buildDiaryMonthSummaryPrompt(
                     monthKey,
-                    diaryMonthPromptTexts(diaries.asSequence().map { threads.getSource(it.id)?.content.orEmpty() }),
-                    diaries.flatMap { diary -> parseDiaryTags(diary.tags) }.distinct().take(8),
-                    diaries.mapNotNull { it.mood?.trim()?.takeIf { mood -> mood.isNotBlank() && mood != "null" } }.distinct().take(8),
+                    diaryMonthPromptTexts(allowed.asSequence().map { threads.getSource(it.id)?.content.orEmpty() }),
+                    allowed.flatMap { diary -> parseDiaryTags(diary.tags) }.distinct().take(8),
+                    allowed.mapNotNull { it.mood?.trim()?.takeIf { mood -> mood.isNotBlank() && mood != "null" } }.distinct().take(8),
                 ),
                 systemPrompt = "你是 Daily Satori 的日记整理助手，只根据用户日记内容写克制、温柔、真实的一句中文月度总结。",
                 apiAddress = config.api_address,
@@ -78,10 +81,10 @@ class DiaryMonthSummaryService(
                 provider = config.provider,
                 purpose = AiPurpose.REFLECTION,
             ).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-            summaryRepo.upsert(monthKey, summary, diaries.size.toLong(), latestUpdatedAt, DIARY_MONTH_SUMMARY_SUCCESS, null, nowMs)
+            summaryRepo.upsert(monthKey, summary, allowed.size.toLong(), latestUpdatedAt, DIARY_MONTH_SUMMARY_SUCCESS, null, nowMs)
         } catch (e: Exception) {
             log.w(e) { "Diary month summary generation failed for $monthKey" }
-            summaryRepo.upsert(monthKey, existingSummary, diaries.size.toLong(), latestUpdatedAt, DIARY_MONTH_SUMMARY_FAILED, e.message, nowMs)
+            summaryRepo.upsert(monthKey, existingSummary, allowed.size.toLong(), latestUpdatedAt, DIARY_MONTH_SUMMARY_FAILED, e.message, nowMs)
         }
     }
 

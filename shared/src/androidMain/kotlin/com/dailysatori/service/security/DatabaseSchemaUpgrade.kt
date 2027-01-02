@@ -117,7 +117,7 @@ internal class DatabaseSchemaUpgrade(
 
     /** Only shapes the installed releases are known to produce qualify; anything else keeps the copy path. */
     private fun knownLocalUpgrade(driver: SqlDriver, sourceSchema: Long): Boolean =
-        DatabaseConfig.currentSchemaVersion == NEWS_ONLY_TARGET && sourceSchema in NEWS_ONLY_SOURCES && runCatching {
+        DatabaseConfig.currentSchemaVersion in NEWS_ONLY_TARGETS && sourceSchema in NEWS_ONLY_SOURCES && runCatching {
             check(DatabaseSchemaInventory.missingObjects(driver, sourceSchema).isEmpty())
             DatabaseSchemaInventory.validateColumns(driver, sourceSchema)
             // Existing objects do not prove the writes stay local: a trigger on a write target can
@@ -180,7 +180,9 @@ internal class DatabaseSchemaUpgrade(
         // V68 only installs empty, explicitly populated vector tables and delete triggers.
         // V69 adds a nullable RSS staging column; it does not rewrite rows or fire triggers.
         // V70 replaces a view and its FTS triggers. It writes no diary or search rows.
-        private const val NEWS_ONLY_TARGET = 70L
+        // V71 adds the attachment transcript origin column; V72 creates the diary local marker table
+        // and backfills it without rewriting news rows or existing diary content.
+        private val NEWS_ONLY_TARGETS = 70L..72L
         private val NEWS_ONLY_SOURCES = 56L..69L
         /**
          * The only tables V56-V62 touch; their constraints, references and rows are still verified.

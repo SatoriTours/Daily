@@ -344,7 +344,9 @@ class DiaryViewModel(
             }
 
             runPostSaveOperation {
-                if (content.isNotBlank()) {
+                val rootId = threadRepo?.rootId(persistedId) ?: persistedId
+                val automaticAllowed = threadRepo?.canRunAutomaticAi(rootId) ?: true
+                if (content.isNotBlank() && automaticAllowed) {
                     memoryExtractor.extractAndSave(
                         sourceType = "diary",
                         sourceId = persistedId,
@@ -402,7 +404,7 @@ class DiaryViewModel(
             }
             runPostSaveOperation {
                 val source = repository.getSource(rootId)?.content.orEmpty()
-                if (source.isNotBlank()) {
+                if (source.isNotBlank() && repository.canRunAutomaticAi(rootId)) {
                     memoryExtractor.extractAndSave(
                         sourceType = "diary",
                         sourceId = rootId,

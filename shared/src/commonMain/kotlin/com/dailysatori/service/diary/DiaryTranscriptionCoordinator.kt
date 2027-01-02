@@ -31,9 +31,13 @@ class DiaryTranscriptionCoordinator(
             attachment.transcript,
             DiaryAttachmentProcessingStatus.queued,
         )
+        val binding = transcriptionClient.bindingForNewTask()
+        val route = binding?.provider ?: SpeechTaskRoute.CLOUD
         return taskRepository.enqueue(
             type = type,
-            payloadJson = Json.encodeToString(TranscriptionPayload(attachmentId)),
+            payloadJson = Json.encodeToString(
+                TranscriptionPayload(attachmentId, route, binding?.model),
+            ),
             uniqueKey = "diary-transcribe:$attachmentId",
         )
     }
@@ -62,19 +66,28 @@ class DiaryTranscriptionCoordinator(
         checkpointJson: String,
         reporter: AsyncTaskProgressReporter,
     ): AsyncTaskExecutionResult {
-        val attachmentId = runCatching { Json.decodeFromString<TranscriptionPayload>(payloadJson).attachmentId }
+        val payload = runCatching { Json.decodeFromString<TranscriptionPayload>(payloadJson) }
             .getOrElse { return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", it.message.orEmpty()) }
+        val attachmentId = payload.attachmentId
         val attachment = attachmentRepository.getById(attachmentId)
             ?: return AsyncTaskExecutionResult.PermanentFailure("attachment_missing", "Attachment $attachmentId not found")
         if (
             attachment.transcript_status == DiaryAttachmentProcessingStatus.completed &&
             attachment.transcript.isNotBlank()
         ) {
-            generateTitleIfUnedited(attachment.diary_id, attachment.transcript)
-            diaryRepository.getById(attachment.diary_id)?.let { diary ->
-                knowledgeCoordinator?.enqueue(diary.id, diary.updated_at)
+            if (attachmentRepository.canRunAutomaticAi(attachment.diary_id)) {
+                generateTitleIfUnedited(attachment.diary_id, attachment.transcript)
+                diaryRepository.getById(attachment.diary_id)?.let { diary ->
+                    knowledgeCoordinator?.enqueue(diary.id, diary.updated_at)
+                }
             }
             return AsyncTaskExecutionResult.Success()
+        }
+        val binding = when {
+            payload.route == SpeechTaskRoute.CLOUD -> SpeechTaskBinding(SpeechTaskRoute.CLOUD, payload.model.orEmpty())
+            payload.route == SpeechTaskRoute.LOCAL && !payload.model.isNullOrBlank() ->
+                SpeechTaskBinding(SpeechTaskRoute.LOCAL, payload.model)
+            else -> return requireManualRetry(attachmentId, attachment)
         }
         return try {
             attachmentRepository.updateTranscriptStatus(
@@ -83,16 +96,20 @@ class DiaryTranscriptionCoordinator(
                 DiaryAttachmentProcessingStatus.processing,
             )
             reporter.report(0, 1, "正在转写")
-            val transcript = transcriptionClient.transcribe(attachment.local_path)
+            val outcome = transcriptionClient.transcribeWithBinding(attachment.local_path, binding)
+            val transcript = outcome.text
             attachmentRepository.persistTranscriptAndDiary(
                 id = attachmentId,
                 transcript = transcript,
                 autoBody = AUTO_TRANSCRIBING_BODY,
                 transcriptHeading = TRANSCRIPT_HEADING,
+                transcriptOrigin = outcome.origin,
             )
-            generateTitleIfUnedited(attachment.diary_id, transcript)
-            diaryRepository.getById(attachment.diary_id)?.let { diary ->
-                knowledgeCoordinator?.enqueue(diary.id, diary.updated_at)
+            if (attachmentRepository.canRunAutomaticAi(attachment.diary_id)) {
+                generateTitleIfUnedited(attachment.diary_id, transcript)
+                diaryRepository.getById(attachment.diary_id)?.let { diary ->
+                    knowledgeCoordinator?.enqueue(diary.id, diary.updated_at)
+                }
             }
             reporter.report(1, 1, "转写完成")
             AsyncTaskExecutionResult.Success()
@@ -119,12 +136,29 @@ class DiaryTranscriptionCoordinator(
         }
     }
 
+    private fun requireManualRetry(
+        attachmentId: Long,
+        attachment: com.dailysatori.shared.db.Diary_attachment,
+    ): AsyncTaskExecutionResult.PermanentFailure {
+        // Route-less/corrupt historical payloads cannot be attributed to local or cloud safely.
+        attachmentRepository.updateTranscriptStatus(
+            attachmentId, attachment.transcript, DiaryAttachmentProcessingStatus.failed,
+            TranscriptionErrorCode.MANUAL_RETRY_REQUIRED,
+        )
+        return AsyncTaskExecutionResult.PermanentFailure(
+            TranscriptionErrorCode.MANUAL_RETRY_REQUIRED,
+            "历史转写任务缺少明确路由，已保留音频，请按当前语音设置手动重试",
+        )
+    }
+
     private suspend fun generateTitleIfUnedited(diaryId: Long, transcript: String) {
         val generator = titleGenerator ?: return
         val diary = diaryRepository.getById(diaryId) ?: return
         // Only untouched, automatically populated bodies belong to this task; never retitle user content.
         if (transcript.isBlank() || diary.content != transcript ||
             Regex("^#{1,6}\\s+\\S").containsMatchIn(diary.content.trimStart())) return
+        // Consent is checked immediately before the external AI call, not from an earlier snapshot.
+        if (!attachmentRepository.canRunAutomaticAi(diaryId)) return
         try {
             val title = generator.generate(transcript)
             diaryRepository.prependGeneratedTitleIfUnchanged(diary, title)
@@ -148,4 +182,8 @@ sealed interface TranscriptionRetryResult {
 }
 
 @Serializable
-private data class TranscriptionPayload(val attachmentId: Long)
+private data class TranscriptionPayload(
+    val attachmentId: Long,
+    val route: String? = null,
+    val model: String? = null,
+)

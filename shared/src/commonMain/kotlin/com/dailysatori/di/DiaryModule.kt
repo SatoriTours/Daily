@@ -21,10 +21,13 @@ import com.dailysatori.service.diary.diaryTranscriptPolishCompletion
 import com.dailysatori.service.diary.DiaryTranscriptionCoordinator
 import com.dailysatori.service.diary.DiaryLinkContentExtractor
 import com.dailysatori.service.diary.DefaultDiaryLinkContentExtractor
+import com.dailysatori.service.diary.ConfiguredSpeechTranscriptionClient
 import com.dailysatori.service.diary.OpenAiCompatibleSpeechTranscriptionClient
 import com.dailysatori.service.diary.SpeechTranscriptionClient
 import com.dailysatori.service.diary.SpeechSettingsService
 import com.dailysatori.service.diary.SpeechTranscriptionApi
+import com.dailysatori.service.diary.TinyAsrRuntime
+import com.dailysatori.service.diary.TinyAsrSpeechTranscriptionClient
 import com.dailysatori.service.diary.diaryAssistantCompletion
 import com.dailysatori.service.parser.WebpageParserService
 import com.dailysatori.service.diary.DiaryMonthSummaryService
@@ -78,7 +81,15 @@ internal val diaryModule = module {
     single { DiaryKnowledgeCoordinator(get(), get(), get<MemoryExtractor>(), get()) }
     single { SpeechSettingsService(get(), get()) }
     single { SpeechTranscriptionApi(get()) }
-    single<SpeechTranscriptionClient> { OpenAiCompatibleSpeechTranscriptionClient(get(), get(), get()) }
+    single { OpenAiCompatibleSpeechTranscriptionClient(get(), get(), get()) }
+    single { TinyAsrSpeechTranscriptionClient(get(), get<TinyAsrRuntime>(), get()) }
+    single<SpeechTranscriptionClient> {
+        ConfiguredSpeechTranscriptionClient(
+            get(),
+            get<OpenAiCompatibleSpeechTranscriptionClient>(),
+            get<TinyAsrSpeechTranscriptionClient>(),
+        )
+    }
     single { DiaryTitleGenerator(diaryTitleCompletion(get(), get())) }
     single { DiaryTranscriptionCoordinator(get(), get(), get(), get(), get(), get()) }
     single<DiaryLinkContentExtractor> { DefaultDiaryLinkContentExtractor(get<WebpageParserService>()) }

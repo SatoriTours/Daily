@@ -16,7 +16,9 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DiaryCaptureTaskTest {
@@ -38,7 +40,7 @@ class DiaryCaptureTaskTest {
             val first = coordinator.enqueue(attachmentId)
             val duplicate = coordinator.enqueue(attachmentId)
             assertEquals(first, duplicate)
-            val result = coordinator.execute(first, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+            val result = coordinator.execute(first, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
 
             assertIs<AsyncTaskExecutionResult.Success>(result)
             assertEquals("用户已经修改\n\n## 语音转写\n\n转写内容", fixture.diaries.getById(diaryId)?.content)
@@ -46,7 +48,7 @@ class DiaryCaptureTaskTest {
             assertEquals("转写内容", attachment.transcript)
             assertEquals(DiaryAttachmentProcessingStatus.completed, attachment.transcript_status)
 
-            coordinator.execute(first, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+            coordinator.execute(first, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
             assertEquals("用户已经修改\n\n## 语音转写\n\n转写内容", fixture.diaries.getById(diaryId)?.content)
         }
     }
@@ -66,7 +68,7 @@ class DiaryCaptureTaskTest {
                 SpeechTranscriptionClient { error("network down") },
             )
 
-            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
 
             assertIs<AsyncTaskExecutionResult.RetryableFailure>(result)
             val attachment = fixture.db.dailySatoriQueries.selectDiaryAttachmentById(attachmentId).executeAsOne()
@@ -97,7 +99,7 @@ class DiaryCaptureTaskTest {
                 },
             )
 
-            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
 
             assertIs<AsyncTaskExecutionResult.PermanentFailure>(result)
             assertEquals(TranscriptionErrorCode.MODEL_UNSUPPORTED, result.code)
@@ -156,7 +158,7 @@ class DiaryCaptureTaskTest {
                 SpeechTranscriptionClient { "只有转写" },
             )
 
-            coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+            coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
 
             assertEquals("只有转写", fixture.diaries.getById(diaryId)?.content)
         }
@@ -176,13 +178,13 @@ class DiaryCaptureTaskTest {
                 titleGenerator = DiaryTitleGenerator { _, _ -> "{\"title\":\"公园散步后的轻松\"}" },
             )
 
-            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
 
             assertIs<AsyncTaskExecutionResult.Success>(result)
             val body = fixture.diaries.getById(diaryId)!!.content
             assertEquals("# 公园散步后的轻松\n\n$transcript", body)
             assertEquals(transcript, fixture.attachments.getById(attachmentId)?.transcript)
-            coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+            coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
             assertEquals(body, fixture.diaries.getById(diaryId)?.content)
         }
     }
@@ -203,7 +205,7 @@ class DiaryCaptureTaskTest {
                     titleGenerator = DiaryTitleGenerator(response),
                 )
 
-                val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+                val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
 
                 assertIs<AsyncTaskExecutionResult.Success>(result)
                 assertEquals("原始转写", fixture.diaries.getById(diaryId)?.content)
@@ -234,7 +236,7 @@ class DiaryCaptureTaskTest {
                 )
 
                 assertIs<AsyncTaskExecutionResult.Success>(
-                    coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter),
+                    coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter),
                 )
                 assertEquals("$body\n\n## 语音转写\n\n新录音", fixture.diaries.getById(diaryId)?.content)
                 assertEquals(0, titleRequests)
@@ -256,7 +258,7 @@ class DiaryCaptureTaskTest {
                 titleGenerator = DiaryTitleGenerator { _, _ -> titleRequests++; "{\"title\":\"不应生成\"}" },
             )
             assertIs<AsyncTaskExecutionResult.Success>(
-                coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter),
+                coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter),
             )
             assertEquals(transcript, fixture.diaries.getById(diaryId)?.content)
             assertEquals(0, titleRequests)
@@ -279,7 +281,7 @@ class DiaryCaptureTaskTest {
             )
 
             assertIs<AsyncTaskExecutionResult.Success>(
-                coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter),
+                coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter),
             )
             val diary = fixture.diaries.getById(diaryId)!!
             assertEquals("# 我自己的标题\n\n修改后的正文", diary.content)
@@ -308,14 +310,14 @@ class DiaryCaptureTaskTest {
                 },
             )
             assertFailsWith<kotlinx.coroutines.CancellationException> {
-                coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter)
+                coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
             }
             assertEquals("散步的原文", fixture.diaries.getById(diaryId)?.content)
             assertEquals(DiaryAttachmentProcessingStatus.completed, fixture.attachments.getById(attachmentId)?.transcript_status)
 
             cancelled = false
             assertIs<AsyncTaskExecutionResult.Success>(
-                coordinator.execute(1, "{\"attachmentId\":$attachmentId}", "", NoopReporter),
+                coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter),
             )
             assertEquals(1, transcriptions)
             assertEquals("# 散步时的思考\n\n散步的原文", fixture.diaries.getById(diaryId)?.content)
@@ -409,6 +411,131 @@ class DiaryCaptureTaskTest {
             val attachment = fixture.db.dailySatoriQueries.selectDiaryAttachmentById(attachmentId).executeAsOne()
             assertEquals(DiaryAttachmentProcessingStatus.failed, attachment.knowledge_status)
             assertEquals("/audio/test.m4a", attachment.local_path)
+        }
+    }
+
+    @Test
+    fun localTranscriptWithoutConsentSkipsTitleAndKnowledgeAndStoresOrigin() = runBlocking {
+        withFixture { fixture ->
+            val diaryId = fixture.diaries.create(DiaryTranscriptionCoordinator.AUTO_TRANSCRIBING_BODY)
+            val attachmentId = fixture.attachments.create(
+                diaryId, DiaryAttachmentDraft(DiaryAttachmentKind.audio, "/audio/local.m4a"),
+            )
+            var titleRequests = 0
+            var knowledgeCalls = 0
+            val knowledge = DiaryKnowledgeCoordinator(
+                fixture.attachments, fixture.tasks,
+                object : MemoryExtractor {
+                    override suspend fun extractAndSave(sourceType: String, sourceId: Long, title: String, content: String) {
+                        knowledgeCalls++
+                    }
+                }, fixture.threads,
+            )
+            val client = object : SpeechTranscriptionClient {
+                override suspend fun transcribe(localPath: String) = "本地转写"
+                override suspend fun transcribeWithPolicy(localPath: String) =
+                    SpeechTranscriptionOutcome("本地转写", SpeechTranscriptOrigin.LOCAL, false)
+                override fun allowsAutomaticAiEnrichment(origin: String) = origin != SpeechTranscriptOrigin.LOCAL
+            }
+            val coordinator = DiaryTranscriptionCoordinator(
+                fixture.attachments, fixture.diaries, fixture.tasks, client, knowledge,
+                DiaryTitleGenerator { _, _ -> titleRequests++; "{\"title\":\"不应外发\"}" },
+            )
+
+            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
+
+            assertIs<AsyncTaskExecutionResult.Success>(result)
+            assertEquals(0, titleRequests)
+            assertEquals(0, knowledgeCalls)
+            val attachment = fixture.attachments.getById(attachmentId)!!
+            assertEquals(SpeechTranscriptOrigin.LOCAL, attachment.transcript_origin)
+            assertEquals("本地转写", attachment.transcript)
+            assertEquals(DiaryAttachmentProcessingStatus.none, attachment.knowledge_status)
+            assertEquals("本地转写", fixture.diaries.getById(diaryId)?.content)
+        }
+    }
+
+    @Test
+    fun localTranscriptWithExplicitConsentRunsAutoAiEnrichment() = runBlocking {
+        withFixture { fixture ->
+            val diaryId = fixture.diaries.create(DiaryTranscriptionCoordinator.AUTO_TRANSCRIBING_BODY)
+            val attachmentId = fixture.attachments.create(
+                diaryId, DiaryAttachmentDraft(DiaryAttachmentKind.audio, "/audio/local.m4a"),
+            )
+            var titleRequests = 0
+            val knowledge = DiaryKnowledgeCoordinator(
+                fixture.attachments, fixture.tasks,
+                object : MemoryExtractor {
+                    override suspend fun extractAndSave(sourceType: String, sourceId: Long, title: String, content: String) = Unit
+                }, fixture.threads,
+            )
+            com.dailysatori.data.repository.SettingRepository(fixture.db)
+                .upsert(com.dailysatori.config.SettingKeys.speechLocalAiSharing, "true")
+            val client = object : SpeechTranscriptionClient {
+                override suspend fun transcribe(localPath: String) = "已授权本地转写"
+                override suspend fun transcribeWithPolicy(localPath: String) =
+                    SpeechTranscriptionOutcome("已授权本地转写", SpeechTranscriptOrigin.LOCAL, true)
+                override fun allowsAutomaticAiEnrichment(origin: String) = true
+            }
+            val coordinator = DiaryTranscriptionCoordinator(
+                fixture.attachments, fixture.diaries, fixture.tasks, client, knowledge,
+                DiaryTitleGenerator { _, _ -> titleRequests++; "{\"title\":\"本地标题\"}" },
+            )
+
+            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
+
+            assertIs<AsyncTaskExecutionResult.Success>(result)
+            assertEquals(1, titleRequests)
+            assertEquals("# 本地标题", fixture.diaries.getById(diaryId)?.content?.lineSequence()?.first())
+            val attachment = fixture.attachments.getById(attachmentId)!!
+            assertEquals(SpeechTranscriptOrigin.LOCAL, attachment.transcript_origin)
+            assertEquals(DiaryAttachmentProcessingStatus.queued, attachment.knowledge_status)
+        }
+    }
+
+    @Test
+    fun completedLocalTranscriptRetryNeverBecomesCloudConsent() = runBlocking {
+        withFixture { fixture ->
+            val diaryId = fixture.diaries.create(DiaryTranscriptionCoordinator.AUTO_TRANSCRIBING_BODY)
+            val attachmentId = fixture.attachments.create(
+                diaryId, DiaryAttachmentDraft(DiaryAttachmentKind.audio, "/audio/local.m4a"),
+            )
+            fixture.attachments.persistTranscriptAndDiary(
+                attachmentId, "已经保存的本地转写",
+                DiaryTranscriptionCoordinator.AUTO_TRANSCRIBING_BODY, "## 语音转写",
+                SpeechTranscriptOrigin.LOCAL,
+            )
+            var transcriptions = 0
+            var titleRequests = 0
+            var knowledgeCalls = 0
+            val knowledge = DiaryKnowledgeCoordinator(
+                fixture.attachments, fixture.tasks,
+                object : MemoryExtractor {
+                    override suspend fun extractAndSave(sourceType: String, sourceId: Long, title: String, content: String) {
+                        knowledgeCalls++
+                    }
+                }, fixture.threads,
+            )
+            val client = object : SpeechTranscriptionClient {
+                override suspend fun transcribe(localPath: String): String {
+                    transcriptions++
+                    return "must not transcribe again"
+                }
+            }
+            val coordinator = DiaryTranscriptionCoordinator(
+                fixture.attachments, fixture.diaries, fixture.tasks, client, knowledge,
+                DiaryTitleGenerator { _, _ -> titleRequests++; "{\"title\":\"不应外发\"}" },
+            )
+
+            val result = coordinator.execute(1, "{\"attachmentId\":$attachmentId,\"route\":\"cloud\"}", "", NoopReporter)
+
+            assertIs<AsyncTaskExecutionResult.Success>(result)
+            assertEquals(0, transcriptions)
+            assertFalse(fixture.attachments.canRunAutomaticAi(diaryId))
+            assertEquals(0, titleRequests)
+            assertEquals(0, knowledgeCalls)
+            assertEquals(DiaryAttachmentProcessingStatus.completed, fixture.attachments.getById(attachmentId)?.transcript_status)
+            assertEquals(SpeechTranscriptOrigin.LOCAL, fixture.attachments.getById(attachmentId)?.transcript_origin)
         }
     }
 

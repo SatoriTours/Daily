@@ -911,7 +911,7 @@ internal fun TaskCenterTaskRow(
     task: AsyncTaskListItem, title: String, onOpen: () -> Unit, offline: Boolean = false, occurrences: Int = 1,
 ) {
     val copy = taskCenterCopy()
-    val waitsForNetwork = offline && com.dailysatori.core.worker.isNetworkAsyncTask(task.type) &&
+    val waitsForNetwork = offline && com.dailysatori.core.worker.isNetworkAsyncTask(task.type, task.payloadJson) &&
         task.status in setOf(AsyncTaskStatus.queued.name, AsyncTaskStatus.retrying.name) &&
         (task.runAfterMs ?: 0L) <= Clock.System.now().toEpochMilliseconds()
     val row = taskCenterRowText(task, copy.strings)

@@ -14,6 +14,8 @@ import com.dailysatori.service.ai.AiConfigService
 import com.dailysatori.service.ai.AiService
 import com.dailysatori.service.diary.SpeechSettingsService
 import com.dailysatori.service.diary.SpeechTranscriptionApi
+import com.dailysatori.service.diary.TinyAsrModelState
+import com.dailysatori.service.diary.TinyAsrRuntime
 import com.dailysatori.service.i18n.I18nService
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.ui.feature.settings.speech.SpeechSettingsViewModel
@@ -50,7 +52,21 @@ class AiConfigLayoutTest {
         val requests = AtomicInteger()
         val client = HttpClient(MockEngine { requests.incrementAndGet(); error("Unexpected request") })
         val text = AiConfigEditViewModel(repo, AiService(client), i18n)
-        val voice = SpeechSettingsViewModel(SpeechSettingsService(settings, AiConfigService(repo)), SpeechTranscriptionApi(client), i18n)
+        val voice = SpeechSettingsViewModel(
+            SpeechSettingsService(settings, AiConfigService(repo)), SpeechTranscriptionApi(client), i18n,
+            object : TinyAsrRuntime {
+                override fun libraryVersion(): Int = 10
+                override suspend fun modelState(language: String): TinyAsrModelState = TinyAsrModelState.NotDownloaded
+                override suspend fun ensureModel(language: String, onProgress: ((Float) -> Unit)?) = Unit
+                override suspend fun deleteModel(language: String) = Unit
+                override suspend fun transcribeFile(
+                    localPath: String, language: String, onProgress: ((Float) -> Unit)?,
+                ): String = "fixture"
+                override suspend fun transcribeBytes(
+                    bytes: ByteArray, fileName: String, language: String, onProgress: ((Float) -> Unit)?,
+                ): String = "fixture"
+            },
+        )
         val dark = mutableStateOf(false)
         var left = false
         try {
@@ -101,6 +117,63 @@ class AiConfigLayoutTest {
                 assertEquals(0, requests.get())
                 assertEquals(1, repo.getAllSync().size)
             }
+        } finally {
+            text.viewModelScope.cancel()
+            voice.viewModelScope.cancel()
+            client.close()
+            driver.close()
+        }
+    }
+
+    @Test fun localTinyAsrProviderShowsModelStatusSizeAndPrivacyWithoutRawKeys() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val driver = AndroidSqliteDriver(DailySatoriDatabase.Schema, app, null)
+        val db = DailySatoriDatabase(driver)
+        val repo = AIConfigRepository(db)
+        val settings = SettingRepository(db)
+        val i18n = I18nService(settings).apply {
+            loadTranslation("zh", File("src/main/assets/i18n/zh.yaml").readText())
+            init("zh")
+        }
+        val client = HttpClient(MockEngine { error("Unexpected request") })
+        val text = AiConfigEditViewModel(repo, AiService(client), i18n)
+        val voice = SpeechSettingsViewModel(
+            SpeechSettingsService(settings, AiConfigService(repo)), SpeechTranscriptionApi(client), i18n,
+            object : TinyAsrRuntime {
+                override fun libraryVersion(): Int = 10
+                override suspend fun modelState(language: String): TinyAsrModelState = TinyAsrModelState.NotDownloaded
+                override suspend fun ensureModel(language: String, onProgress: ((Float) -> Unit)?) = Unit
+                override suspend fun deleteModel(language: String) = Unit
+                override suspend fun transcribeFile(
+                    localPath: String, language: String, onProgress: ((Float) -> Unit)?,
+                ): String = "fixture"
+                override suspend fun transcribeBytes(
+                    bytes: ByteArray, fileName: String, language: String, onProgress: ((Float) -> Unit)?,
+                ): String = "fixture"
+            },
+        )
+        val dark = mutableStateOf(false)
+        try {
+            compose.setContent {
+                DailySatoriTheme(darkTheme = dark.value) {
+                    AiConfigScreen({}, text, voice, i18n)
+                }
+            }
+            compose.waitUntil(10_000) { text.state.value.editable && voice.state.value.loaded }
+            compose.onNodeWithText("语音模型").performClick()
+            compose.onNodeWithText("阿里云百炼").performScrollTo().performClick()
+            compose.onNodeWithText("TinyASR（本地离线）").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("无需 API Key，音频只在本机转写。").assertIsDisplayed()
+            compose.onNodeWithText("中文（简体）").assertIsDisplayed()
+            compose.onNodeWithText("下载模型").assertExists()
+            compose.onNodeWithText("允许将本地转写文本发送给 AI 服务").assertExists()
+            compose.onNodeWithText("下载约 38 MB（TinyASR，Apache-2.0）").assertExists()
+            compose.onNodeWithText("speech_local.size", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("API 密钥").assertDoesNotExist()
+            capture("speech-local")
+            compose.runOnIdle { dark.value = true }
+            capture("speech-local-dark")
         } finally {
             text.viewModelScope.cancel()
             voice.viewModelScope.cancel()

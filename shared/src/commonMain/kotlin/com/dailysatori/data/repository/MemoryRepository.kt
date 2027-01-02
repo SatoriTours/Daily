@@ -1,5 +1,7 @@
 package com.dailysatori.data.repository
 
+import com.dailysatori.config.SettingKeys
+import com.dailysatori.service.diary.SpeechTranscriptOrigin
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import com.dailysatori.shared.db.DailySatoriDatabase
@@ -13,6 +15,9 @@ class MemoryRepository(private val db: DailySatoriDatabase) {
 
     data class AutomaticWrite(val version:String,val existing:Memory_entry?)
     data class DiarySource(val rootId:Long,val content:String)
+    fun canRunAutomaticAiForDiary(rootId: Long): Boolean =
+        DiaryTranscriptPrivacy(db).canRunAutomaticAi(rootId)
+
     fun diarySource(diaryId:Long):DiarySource? = q.transactionWithResult {
         val diary=q.selectDiaryById(diaryId).executeAsOneOrNull() ?: return@transactionWithResult null
         val rootId=diary.parent_diary_id ?: diary.id

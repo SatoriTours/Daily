@@ -22,4 +22,15 @@ class SpeechTranscriptionFailureTest {
         assertEquals(TranscriptionErrorCode.SERVICE_UNAVAILABLE, unavailable.code)
         assertTrue(unavailable.retryable)
     }
+
+    @Test
+    fun localNoSpeechIsDistinctFromCloudRejectionAndNeverRetries() {
+        val local = localNoSpeechFailure()
+        val cloud = speechFailure(TranscriptionErrorCode.REQUEST_REJECTED, "cloud rejected")
+        assertEquals(TranscriptionErrorCode.LOCAL_NO_SPEECH, local.code)
+        assertEquals("transcription_local_no_speech", local.code)
+        assertFalse(local.retryable)
+        assertEquals(TranscriptionErrorCode.REQUEST_REJECTED, cloud.code)
+        assertFalse(cloud.retryable)
+    }
 }

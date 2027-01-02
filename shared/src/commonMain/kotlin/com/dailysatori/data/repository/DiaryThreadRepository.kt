@@ -5,6 +5,7 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
+import com.dailysatori.config.SettingKeys
 import com.dailysatori.service.diary.DiaryThreadOverview
 import com.dailysatori.service.diary.DiaryThreadSnapshot
 import com.dailysatori.service.diary.DiaryThreadSource
@@ -12,6 +13,7 @@ import com.dailysatori.service.diary.DiaryThreadSummary
 import com.dailysatori.service.diary.DiaryThreadSummaryStatus
 import com.dailysatori.service.diary.hasRenderableThreadContent
 import com.dailysatori.service.diary.pendingThreadAttachmentCount
+import com.dailysatori.service.diary.SpeechTranscriptOrigin
 import com.dailysatori.service.diary.renderDiaryThreadContent
 import com.dailysatori.shared.db.DailySatoriDatabase
 import com.dailysatori.shared.db.Diary_record as Diary
@@ -40,6 +42,10 @@ class DiaryThreadRepository(
         ?.let { it.parent_diary_id ?: it.id }
 
     fun getSnapshot(rootId: Long): DiaryThreadSnapshot? = q.transactionWithResult { readSnapshot(rootId) }
+
+    /** Thread-wide privacy gate shared by all automatic AI consumers. */
+    fun canRunAutomaticAi(rootId: Long): Boolean =
+        DiaryTranscriptPrivacy(db).canRunAutomaticAi(rootId)
 
     /** 同步快照必须在一次事务里读完原文、附件、版本与汇总。 */
     private fun readSnapshot(rootId: Long): DiaryThreadSnapshot? {

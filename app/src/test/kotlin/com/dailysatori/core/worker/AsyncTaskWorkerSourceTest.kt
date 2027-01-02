@@ -21,6 +21,44 @@ class AsyncTaskWorkerSourceTest {
     }
 
     @Test
+    fun onlyExplicitCloudDiaryTranscriptionRequiresNetwork() {
+        val localPayload = """{"attachmentId":1,"route":"tinyasr","model":"zh-Hans"}"""
+        val cloudPayload = """{"attachmentId":2,"route":"cloud"}"""
+        val legacyPayload = """{"attachmentId":3}"""
+        val corruptPayload = """{"attachmentId":4,"route":"broken"}"""
+        assertEquals(
+            androidx.work.NetworkType.NOT_REQUIRED,
+            buildAsyncTaskWorkRequest(1L, "diary_attachment_transcribe", payloadJson = localPayload)
+                .workSpec.constraints.requiredNetworkType,
+        )
+        assertEquals(
+            androidx.work.NetworkType.NOT_REQUIRED,
+            buildAsyncTaskWorkRequest(
+                2L, "diary_attachment_transcribe", initialDelayMs = 5_000L, payloadJson = localPayload,
+            ).workSpec.constraints.requiredNetworkType,
+        )
+        assertEquals(
+            androidx.work.NetworkType.CONNECTED,
+            buildAsyncTaskWorkRequest(3L, "diary_attachment_transcribe", payloadJson = cloudPayload)
+                .workSpec.constraints.requiredNetworkType,
+        )
+        assertEquals(
+            androidx.work.NetworkType.CONNECTED,
+            buildAsyncTaskWorkRequest(
+                4L, "diary_attachment_transcribe", initialDelayMs = 5_000L, payloadJson = cloudPayload,
+            ).workSpec.constraints.requiredNetworkType,
+        )
+        for ((index, payload) in listOf(legacyPayload, corruptPayload, null).withIndex()) {
+            assertEquals(
+                androidx.work.NetworkType.NOT_REQUIRED,
+                buildAsyncTaskWorkRequest(10L + index, "diary_attachment_transcribe", payloadJson = payload)
+                    .workSpec.constraints.requiredNetworkType,
+                payload.orEmpty(),
+            )
+        }
+    }
+
+    @Test
     fun genericWorkerWritesTaskLifecycleLogs() {
         val source = File("src/main/kotlin/com/dailysatori/core/worker/AsyncTaskWorker.kt").readText()
 

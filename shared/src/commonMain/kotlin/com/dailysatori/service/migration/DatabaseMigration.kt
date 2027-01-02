@@ -45,7 +45,7 @@ class DatabaseMigration(
             ::migrateV56ToV57, ::migrateV57ToV58, ::migrateV58ToV59, ::migrateV59ToV60,
             ::migrateV60ToV61, ::migrateV61ToV62, ::migrateV62ToV63, ::migrateV63ToV64,
             ::migrateV64ToV65, ::migrateV65ToV66, ::migrateV66ToV67, ::migrateV67ToV68,
-            ::migrateV68ToV69, ::migrateV69ToV70,
+            ::migrateV68ToV69, ::migrateV69ToV70, ::migrateV70ToV71, ::migrateV71ToV72,
         )
     }
 
@@ -1309,6 +1309,37 @@ class DatabaseMigration(
             addColumnIfMissing("remote_feed_staged_article", "source_description", "TEXT")
         } catch (error: Exception) {
             log.e(error) { "V68 -> V69: remote feed source description" }
+        }
+    }
+
+    private fun migrateV71ToV72() {
+        // v71 persisted local provenance only on diary_attachment rows. If an attachment was deleted
+        // before this upgrade and no other deterministic trace exists, its origin is unrecoverable:
+        // do not guess from ordinary diary text or global local-provider selection.
+        try {
+            runSql("""CREATE TABLE IF NOT EXISTS diary_local_transcript (
+                root_diary_id INTEGER PRIMARY KEY NOT NULL REFERENCES diary(id) ON DELETE CASCADE,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )""")
+            runSql("""INSERT OR IGNORE INTO diary_local_transcript(root_diary_id, created_at, updated_at)
+                SELECT r.id, MIN(a.created_at), MAX(a.updated_at)
+                FROM diary_attachment a
+                JOIN diary d ON d.id = a.diary_id
+                JOIN diary r ON r.id = CASE WHEN d.parent_diary_id IS NULL THEN d.id ELSE d.parent_diary_id END
+                WHERE a.transcript_origin = 'local' AND a.transcript_status = 'completed' AND a.transcript <> ''
+                GROUP BY r.id""")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V71 -> V72: local transcript markers" }
+            throw error
+        }
+    }
+
+    private fun migrateV70ToV71() {
+        try {
+            addColumnIfMissing("diary_attachment", "transcript_origin", "TEXT NOT NULL DEFAULT ''")
+        } catch (error: Exception) {
+            log.e(error) { "Migration V70 -> V71: diary transcript origin" }
         }
     }
 

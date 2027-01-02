@@ -30,6 +30,7 @@ class DiaryTagCoordinator(
 
     fun enqueue(id: Long, force: Boolean = false, missingOnly: Boolean = false): Long? {
         if (!configured()) return null
+        if (!force && !threads.canRunAutomaticAi(threads.rootId(id) ?: id)) return null
         val snapshot = tags.prepare(id, force) ?: return null
         if (missingOnly && parseDiaryTags(snapshot.tags).isNotEmpty()) return null
         val payload = TagPayload(id, diaryTagFingerprint(snapshot.content), snapshot.state.revision, snapshot.policy, force, missingOnly)
@@ -57,6 +58,9 @@ class DiaryTagCoordinator(
     private suspend fun executePending(payloadJson: String, reporter: AsyncTaskProgressReporter): AsyncTaskExecutionResult {
         val payload = runCatching { Json.decodeFromString<TagPayload>(payloadJson) }.getOrNull()
             ?: return AsyncTaskExecutionResult.PermanentFailure("invalid_payload", "标签任务无效")
+        if (!payload.force && !threads.canRunAutomaticAi(threads.rootId(payload.diaryId) ?: payload.diaryId)) {
+            return AsyncTaskExecutionResult.Success()
+        }
         val snapshot = tags.prepare(payload.diaryId, payload.force) ?: return AsyncTaskExecutionResult.Success()
         if (diaryTagFingerprint(snapshot.content) != payload.fingerprint || snapshot.state.revision != payload.revision ||
             snapshot.policy != payload.policy || (payload.missingOnly && parseDiaryTags(snapshot.tags).isNotEmpty())) {
@@ -64,6 +68,10 @@ class DiaryTagCoordinator(
         }
         return try {
             reporter.report(0, 1, "正在生成日记标签")
+            val rootId = threads.rootId(payload.diaryId) ?: payload.diaryId
+            if (!payload.force && !threads.canRunAutomaticAi(rootId)) {
+                return AsyncTaskExecutionResult.Success()
+            }
             val vocabulary = tags.vocabulary()
             val result = generator.generate(snapshot.content, vocabulary.names, vocabulary.aliases)
             if (tags.apply(snapshot, result.tags)) {

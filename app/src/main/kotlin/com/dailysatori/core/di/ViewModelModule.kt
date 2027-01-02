@@ -341,7 +341,7 @@ val viewModelModule: Module = module {
             postProcessingScheduler = get(),
         )
     }
-    viewModel { SpeechSettingsViewModel(get(), get(), get()) }
+    viewModel { SpeechSettingsViewModel(get(), get(), get(), get()) }
     viewModel { com.dailysatori.ui.feature.settings.hotnews.HotNewsSettingsViewModel(get(), get(), get()) }
     viewModel {
         RemoteNewsSettingsViewModel(

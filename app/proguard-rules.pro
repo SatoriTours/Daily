@@ -45,6 +45,12 @@
 # LangChain4j ships a JDK HTTP client that references java.net.http, but Android uses OkHttp.
 -dontwarn java.net.http.**
 
+# TinyASR JNI entry points are resolved by native symbol name.
+-keep class com.dailysatori.platform.TinyAsrNative { *; }
+-keepclasseswithmembernames class com.dailysatori.platform.TinyAsrNative {
+    native <methods>;
+}
+
 # General
 -keepattributes Signature
 -keepattributes *Annotation*

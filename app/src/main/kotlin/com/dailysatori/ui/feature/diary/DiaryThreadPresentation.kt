@@ -5,6 +5,7 @@ import com.dailysatori.service.diary.DiaryThreadOverview
 import com.dailysatori.service.diary.DiaryThreadSummary
 import com.dailysatori.service.diary.DiaryThreadSummaryStatus
 import com.dailysatori.service.diary.DiaryTranscriptionCoordinator
+import com.dailysatori.service.diary.LOCAL_PRIVACY_BLOCKED_MESSAGE
 import com.dailysatori.shared.db.Diary_record as Diary
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -68,7 +69,7 @@ fun resolveDiaryThreadSummaryUiState(
             errorMessage = summary.errorMessage,
             oldText = oldText,
             isStale = isStale,
-            canRetry = true,
+            canRetry = summary.errorMessage != LOCAL_PRIVACY_BLOCKED_MESSAGE,
             hasPendingAudio = hasPendingAudio,
         )
         summary.status in listOf(DiaryThreadSummaryStatus.pending, DiaryThreadSummaryStatus.running) -> DiaryThreadSummaryUiState.Generating(

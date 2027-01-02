@@ -25,7 +25,7 @@ object BackupConfig {
 
 object DatabaseConfig {
     const val name = "daily_satori.db"
-    const val currentSchemaVersion = 70L
+    const val currentSchemaVersion = 72L
 }
 
 object DirectoryConfig {
@@ -118,4 +118,6 @@ object SettingKeys {
     const val speechModel = "speech_model"
     const val speechLegacyUnresolved = "speech_legacy_unresolved"
     const val speechConfig = "speech_config"
+    const val speechLocalAiSharing = "speech_local_ai_sharing"
+    const val speechLocalSelection = "speech_local_selection"
 }

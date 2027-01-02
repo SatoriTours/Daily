@@ -36,6 +36,7 @@ import com.dailysatori.service.asynctask.AsyncTaskStatus
 import com.dailysatori.service.asynctask.AsyncTaskType
 import com.dailysatori.service.asynctask.isSerialAsyncTaskType
 import com.dailysatori.service.asynctask.NoopAsyncTaskLogger
+import com.dailysatori.service.diary.isCloudSpeechTaskPayload
 import com.dailysatori.shared.db.Async_task
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
@@ -139,7 +140,9 @@ class AsyncTaskScheduler(private val context: Context) {
         WorkManager.getInstance(context).enqueueUniqueWork(
             name,
             ExistingWorkPolicy.KEEP,
-            buildAsyncTaskWorkRequest(task.id, task.type, initialDelayMs = delayMs),
+            buildAsyncTaskWorkRequest(
+                task.id, task.type, initialDelayMs = delayMs, payloadJson = task.payload_json,
+            ),
         )
 
     fun enqueueSequential(chainName: String, taskIds: List<Long>) {
@@ -375,6 +378,7 @@ internal fun buildAsyncTaskWorkRequest(
     taskType: String? = null,
     continueChainOnFailure: Boolean = false,
     initialDelayMs: Long = 0L,
+    payloadJson: String? = null,
 ): OneTimeWorkRequest {
     val builder = OneTimeWorkRequestBuilder<GenericAsyncTaskWorker>()
         .addTag(asyncTaskWorkTag(taskId))
@@ -385,7 +389,7 @@ internal fun buildAsyncTaskWorkRequest(
                 GenericAsyncTaskWorker.KEY_CONTINUE_CHAIN_ON_FAILURE to continueChainOnFailure,
             ),
         )
-    if (isNetworkAsyncTask(taskType)) {
+    if (isNetworkAsyncTask(taskType, payloadJson)) {
         builder.setConstraints(
             Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -432,7 +436,10 @@ private fun asyncTaskNotificationText(taskType: String): String = when (taskType
     else -> "正在执行后台任务…"
 }
 
-internal fun isNetworkAsyncTask(type: String?) = type in NETWORK_TASK_TYPES
+internal fun isNetworkAsyncTask(type: String?, payloadJson: String? = null): Boolean = when {
+    type == "diary_attachment_transcribe" -> isCloudSpeechTaskPayload(payloadJson)
+    else -> type in NETWORK_TASK_TYPES
+}
 
 private val NETWORK_TASK_TYPES = setOf(
     "article_ai",

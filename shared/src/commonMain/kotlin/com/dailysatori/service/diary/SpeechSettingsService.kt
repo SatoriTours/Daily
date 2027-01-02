@@ -14,6 +14,11 @@ import kotlinx.serialization.json.Json
 data class SpeechConfig(val provider: String, val model: String, val apiAddress: String, val apiKey: String) {
     fun validationError(): String? {
         val service = speechProviders.firstOrNull { it.id == provider } ?: return "请选择支持语音转写的提供商"
+        if (service.local) {
+            if (model.trim() !in service.models) return "请选择可用的本地转写模型"
+            if (apiAddress.isNotBlank() || apiKey.isNotBlank()) return "本地转写不使用服务地址或 API Key"
+            return null
+        }
         if (!isSpeechEndpoint(apiAddress)) return "请填写有效的 HTTPS 服务地址"
         if (model.isBlank()) return "请选择语音转写模型"
         if (provider == "gemini" && model.trim().any { it in "/?#\\" || it.isWhitespace() }) return "请填写有效的转写模型 ID"
@@ -46,21 +51,64 @@ class SpeechSettingsService(
     private val aiConfigs: AiConfigService,
 ) {
     fun load(): SpeechConfig? = settings.transaction {
+        val localSelection = settings.get(SettingKeys.speechLocalSelection)?.trim().orEmpty()
+        if (localSelection.isNotEmpty()) {
+            return@transaction SpeechConfig(TinyAsrCatalog.PROVIDER_ID, localSelection, "", "")
+        }
         val stored = settings.get(SettingKeys.speechConfig)
         if (stored == null) aiConfigs.getSpeechConfig()
         else runCatching { Json.decodeFromString<SpeechConfig>(stored) }.getOrNull()
     }
 
-    fun hasSavedConfig(): Boolean = settings.get(SettingKeys.speechConfig) != null ||
+    /** Existing cloud configuration (including recognized legacy config) is preserved while local is active. */
+    fun loadCloudConfig(): SpeechConfig? = settings.transaction {
+        val stored = settings.get(SettingKeys.speechConfig)?.let {
+            runCatching { Json.decodeFromString<SpeechConfig>(it) }.getOrNull()
+        }
+        if (stored != null && stored.provider != TinyAsrCatalog.PROVIDER_ID) {
+            return@transaction stored
+        }
+        aiConfigs.getSpeechConfig()
+    }
+
+    fun hasSavedConfig(): Boolean = !settings.get(SettingKeys.speechLocalSelection).isNullOrBlank() ||
+        settings.get(SettingKeys.speechConfig) != null ||
         !settings.get(SettingKeys.speechModel).isNullOrBlank()
 
     fun save(config: SpeechConfig) {
-        val normalized = config.copy(
-            model = config.model.trim(), apiAddress = config.apiAddress.trim().trimEnd('/'), apiKey = config.apiKey.trim(),
-        )
+        val service = speechProviders.firstOrNull { it.id == config.provider }
+        val normalized = if (service?.local == true) {
+            config.copy(model = config.model.trim(), apiAddress = "", apiKey = "")
+        } else {
+            config.copy(
+                model = config.model.trim(), apiAddress = config.apiAddress.trim().trimEnd('/'), apiKey = config.apiKey.trim(),
+            )
+        }
         require(normalized.validationError() == null) { normalized.validationError().orEmpty() }
-        // One JSON value keeps the independent provider and credentials atomic inside the encrypted database.
-        settings.upsert(SettingKeys.speechConfig, Json.encodeToString(normalized))
+        if (service?.local == true) {
+            settings.transaction {
+                val storedCloud = settings.get(SettingKeys.speechConfig)?.let {
+                    runCatching { Json.decodeFromString<SpeechConfig>(it) }.getOrNull()
+                }
+                // Legacy builds stored local selection in the cloud slot; move it to the marker.
+                if (storedCloud?.provider == TinyAsrCatalog.PROVIDER_ID) {
+                    settings.delete(SettingKeys.speechConfig)
+                }
+                settings.upsert(SettingKeys.speechLocalSelection, normalized.model)
+            }
+        } else {
+            settings.transaction {
+                // One encrypted JSON value keeps the independent provider and credentials atomic.
+                settings.upsert(SettingKeys.speechConfig, Json.encodeToString(normalized))
+                settings.delete(SettingKeys.speechLocalSelection)
+            }
+        }
+    }
+
+    fun isLocalAiSharingEnabled(): Boolean = settings.get(SettingKeys.speechLocalAiSharing) == "true"
+
+    fun setLocalAiSharingEnabled(enabled: Boolean) {
+        settings.upsert(SettingKeys.speechLocalAiSharing, if (enabled) "true" else "false")
     }
 }
 

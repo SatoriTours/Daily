@@ -28,7 +28,11 @@ class MemoryExtractService(
         title: String,
         content: String,
     ) {
-        val diary=if(sourceType=="diary") memoryRepo.diarySource(sourceId) ?: return else null
+        val diary = if (sourceType == "diary") {
+            val source = memoryRepo.diarySource(sourceId) ?: return
+            if (!memoryRepo.canRunAutomaticAiForDiary(source.rootId)) return
+            source
+        } else null
         extractCanonical(sourceType,diary?.rootId ?: sourceId,if(diary==null) title else "日记",diary?.content ?: content)
     }
 
@@ -52,6 +56,7 @@ class MemoryExtractService(
                 },
             )
 
+            if (sourceType == "diary" && !memoryRepo.canRunAutomaticAiForDiary(sourceId)) return
             val response = aiService.chatCompletion(
                 messages = messages,
                 apiAddress = config.api_address,

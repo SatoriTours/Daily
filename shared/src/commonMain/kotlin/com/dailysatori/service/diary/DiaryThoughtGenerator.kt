@@ -5,6 +5,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.datetime.Clock
 import kotlin.coroutines.coroutineContext
 
+internal class DiaryThoughtPrivacyRevokedException : Exception("Local diary sharing permission was revoked")
+
 class DiaryThoughtGenerator(private val complete: suspend (String, String) -> String) {
     suspend fun generate(
         sources: List<DiaryThoughtSource>,
@@ -13,15 +15,17 @@ class DiaryThoughtGenerator(private val complete: suspend (String, String) -> St
         force: Boolean = false,
         onProgress: (String) -> Unit = {},
         onCheckpoint: (DiaryThoughtArchive) -> Unit = {},
+        authorize: suspend (Set<Long>) -> Boolean = { true },
     ): DiaryThoughtArchive {
         val diaries = sources.filter { it.content.isNotBlank() }.sortedWith(compareBy({ it.createdAt }, { it.id }))
         val fingerprint = diaryThoughtFingerprint(diaries, corrections)
         if (!force && previous.fingerprint == fingerprint) return previous
         if (diaries.isEmpty()) return DiaryThoughtArchive(fingerprint = fingerprint)
         val base = if (force) previous.copy(fingerprint = "", mergeCheckpoint = null) else previous
-        val chunks = extractChunks(diaries, base, onProgress, onCheckpoint)
+        val chunks = extractChunks(diaries, base, onProgress, onCheckpoint, authorize)
         val thoughts = mergeThoughts(chunks.flatMap { it.thoughts }, diaries, corrections,
             base.mergeCheckpoint?.takeIf { it.fingerprint == fingerprint }, onProgress,
+            authorize,
         ) { checkpoint ->
             onCheckpoint(base.supportedBy(diaries).copy(fingerprint = "", chunks = chunks, mergeCheckpoint = checkpoint))
         }
@@ -34,6 +38,7 @@ class DiaryThoughtGenerator(private val complete: suspend (String, String) -> St
         previous: DiaryThoughtArchive,
         onProgress: (String) -> Unit,
         onCheckpoint: (DiaryThoughtArchive) -> Unit,
+        authorize: suspend (Set<Long>) -> Boolean,
     ): List<DiaryThoughtChunk> {
         val parts = diaries.flatMap { diary -> diary.content.chunked(4_000).map { diary.copy(content = it) } }
         val keys = parts.map { diaryThoughtFingerprint(listOf(it), "") }
@@ -42,16 +47,24 @@ class DiaryThoughtGenerator(private val complete: suspend (String, String) -> St
             coroutineContext.ensureActive()
             onProgress("已阅读 $index/${parts.size} 段 · 正在阅读第 ${index + 1} 段")
             val key = keys[index]
-            val chunk = cache[key] ?: extractChunk(part, key).also { chunk ->
-                cache[key] = chunk
-                onCheckpoint(previous.supportedBy(diaries).copy(chunks = cache.values.toList()))
+            val chunk = cache[key] ?: run {
+                if (!authorize(setOf(part.id))) throw DiaryThoughtPrivacyRevokedException()
+                extractChunk(part, key, authorize).also { chunk ->
+                    cache[key] = chunk
+                    onCheckpoint(previous.supportedBy(diaries).copy(chunks = cache.values.toList()))
+                }
             }
             onProgress("已阅读 ${index + 1}/${parts.size} 段 · 接下来归纳思想")
             chunk
         }
     }
 
-    private suspend fun extractChunk(source: DiaryThoughtSource, key: String): DiaryThoughtChunk {
+    private suspend fun extractChunk(
+        source: DiaryThoughtSource,
+        key: String,
+        authorize: suspend (Set<Long>) -> Boolean,
+    ): DiaryThoughtChunk {
+        if (!authorize(setOf(source.id))) throw DiaryThoughtPrivacyRevokedException()
         val response = complete(diaryThoughtExtractPrompt(source), diaryThoughtSystemPrompt)
         coroutineContext.ensureActive()
         return DiaryThoughtChunk(key, parseDiaryThoughts(response, listOf(source)))
@@ -63,6 +76,7 @@ class DiaryThoughtGenerator(private val complete: suspend (String, String) -> St
         corrections: String,
         checkpoint: DiaryThoughtMergeCheckpoint?,
         onProgress: (String) -> Unit,
+        authorize: suspend (Set<Long>) -> Boolean,
         onCheckpoint: (DiaryThoughtMergeCheckpoint) -> Unit,
     ): List<DiaryThought> {
         val batches = thoughts.chunked(6)
@@ -75,6 +89,11 @@ class DiaryThoughtGenerator(private val complete: suspend (String, String) -> St
             onProgress("已整理 $index/${batches.size} 批 · 第 ${index + 1} 批等待 AI 响应")
             val batch = batches[index]
             val allowedEvidence = (merged + batch).flatMap { it.evidence }.distinct()
+            val sourceIds = buildSet {
+                addAll(diaries.map { it.id })
+                allowedEvidence.forEach { add(it.diaryId) }
+            }
+            if (!authorize(sourceIds)) throw DiaryThoughtPrivacyRevokedException()
             val response = complete(diaryThoughtMergePrompt(merged, batch, corrections), diaryThoughtMergeSystemPrompt)
             coroutineContext.ensureActive()
             merged = parseDiaryThoughtMerge(response, diaries, allowedEvidence)

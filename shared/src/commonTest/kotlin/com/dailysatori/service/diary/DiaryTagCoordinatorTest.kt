@@ -1,6 +1,7 @@
 package com.dailysatori.service.diary
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.dailysatori.config.SettingKeys
 import com.dailysatori.data.repository.*
 import com.dailysatori.service.asynctask.*
 import com.dailysatori.shared.db.DailySatoriDatabase
@@ -62,15 +63,40 @@ class DiaryTagCoordinatorTest {
         }
     }
 
-    private class Fixture(complete: suspend (String, String) -> String) : AutoCloseable {
+    @Test
+    fun unconsentedLocalTranscriptSkipsAutomaticTagsButAllowsExplicitRetry() {
+        Fixture { _, _ -> """{"tags":[{"name":"读书"}]}""" }.use { fixture ->
+            val attachment = fixture.attachments.create(
+                fixture.id,
+                DiaryAttachmentDraft(DiaryAttachmentKind.audio, "/audio/local.m4a"),
+            )
+            fixture.attachments.persistTranscriptAndDiary(
+                attachment, "本地转写", DiaryTranscriptionCoordinator.AUTO_TRANSCRIBING_BODY, "## 语音转写",
+                SpeechTranscriptOrigin.LOCAL,
+            )
+            assertNull(fixture.coordinator.enqueue(fixture.id))
+            assertNotNull(fixture.coordinator.enqueue(fixture.id, force = true))
+            SettingRepository(fixture.db).upsert(SettingKeys.speechLocalAiSharing, "true")
+            assertNotNull(fixture.coordinator.enqueue(fixture.id))
+        }
+    }
+
+    private class Fixture(
+        complete: suspend (String, String) -> String,
+    ) : AutoCloseable {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         init { DailySatoriDatabase.Schema.create(driver) }
-        private val db = DailySatoriDatabase(driver)
+        val db = DailySatoriDatabase(driver)
         val diaries = DiaryRepository(db, driver)
-        val tags = DiaryTagRepository(db, com.dailysatori.data.repository.DiaryThreadRepository(db, driver))
+        val threads = com.dailysatori.data.repository.DiaryThreadRepository(db, driver)
+        val attachments = DiaryAttachmentRepository(db, driver)
+        val tags = DiaryTagRepository(db, threads)
         val tasks = AsyncTaskRepository(db)
         val id = runBlocking { diaries.create("私密正文") }
-        val coordinator = DiaryTagCoordinator(tags, tasks, DiaryTagGenerator(complete), com.dailysatori.data.repository.DiaryThreadRepository(db, driver)) { true }
+        val coordinator = DiaryTagCoordinator(
+            tags, tasks, DiaryTagGenerator(complete), threads,
+            configured = { true },
+        )
         suspend fun execute(id: Long): AsyncTaskExecutionResult = coordinator.execute(id,
             assertNotNull(tasks.getById(id)).payload_json, "", object : AsyncTaskProgressReporter {
                 override suspend fun report(current: Long, total: Long, message: String, checkpointJson: String) {}
